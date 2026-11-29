@@ -30,11 +30,11 @@ jobs:
       - name: Reject Windows-invalid path characters
         run: |
           # 仓库曾因包含 '?' 的文件名导致 Windows 无法 checkout。
-          if git ls-files | grep -E '[?*<>|"]' ; then
+          if git -c core.quotepath=false ls-files | grep -E '[?*<>|"]' ; then
             echo "Found files with Windows-invalid characters" >&2
             exit 1
           fi
-          if git ls-files | grep -E ':$' ; then
+          if git -c core.quotepath=false ls-files | grep -E ':$' ; then
             echo "Found files ending with a colon" >&2
             exit 1
           fi
