@@ -99,6 +99,50 @@ export interface TaskRunSummary {
   updated_at?: string;
 }
 
+/** E-1 观测记录：讨论侧与任务侧共用同一 schema（docs/OBSERVATION.md）。 */
+export interface Observation {
+  obs_id: string;
+  run_id: string;
+  seq: number;
+  subject_type: 'run' | 'stage' | 'task' | 'agent' | 'model_call';
+  subject_id: string;
+  obs_type: 'state_change' | 'input' | 'output' | 'error' | 'metric';
+  occurred_at: string;
+  stage?: string | null;
+  context: {
+    plan_version?: string | null;
+    input_snapshot?: string | null;
+    attempt_id?: number | null;
+    baseline_sha256?: string | null;
+  };
+  payload: Record<string, unknown>;
+}
+
+/** E-1 模型调用（一等主体）。 */
+export interface ModelCall {
+  call_id: string;
+  run_id: string;
+  seq: number;
+  attempt_id?: number | null;
+  node_id: string;
+  role: string;
+  provider: string;
+  model: string;
+  input_hash: string;
+  output_hash?: string | null;
+  usage: { input_tokens: number; output_tokens: number } | null;
+  latency_ms: number;
+  status: 'success' | 'budget_exhausted' | 'needs_input' | 'failed';
+  error_code?: string | null;
+  occurred_at: string;
+}
+
+export interface ObservationQuery {
+  subject?: Observation['subject_type'];
+  after?: number;
+  limit?: number;
+}
+
 export interface CreateDiscussionPayload {
   idea: string;
   constraints?: string;
@@ -198,4 +242,49 @@ export function confirmDiscussionByConsensus(
 /** 任务运行列表：展示项目阶段与完成进度的真实来源。 */
 export function listTaskRuns(baseUrl: string, signal?: AbortSignal): Promise<{ runs: TaskRunSummary[] }> {
   return fetchJson(`${baseOf(baseUrl)}/api/task-runs`, signal);
+}
+
+/** E-2：任务侧观测查询（增量游标 + 主体过滤）。 */
+export function listObservations(
+  baseUrl: string,
+  runId: string,
+  query: ObservationQuery = {},
+  signal?: AbortSignal,
+): Promise<{ observations: Observation[] }> {
+  const params = new URLSearchParams();
+  if (query.subject) params.set('subject', query.subject);
+  if (query.after !== undefined) params.set('after', String(query.after));
+  if (query.limit !== undefined) params.set('limit', String(query.limit));
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  return fetchJson(`${baseOf(baseUrl)}/api/task-runs/${encodeURIComponent(runId)}/observations${suffix}`, signal);
+}
+
+/** E-2：模型调用查询；output_hash 用于因果级回溯。 */
+export function listModelCalls(
+  baseUrl: string,
+  runId: string,
+  options: { after?: number; limit?: number; output_hash?: string } = {},
+  signal?: AbortSignal,
+): Promise<{ model_calls: ModelCall[] }> {
+  const params = new URLSearchParams();
+  if (options.after !== undefined) params.set('after', String(options.after));
+  if (options.limit !== undefined) params.set('limit', String(options.limit));
+  if (options.output_hash) params.set('output_hash', options.output_hash);
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  return fetchJson(`${baseOf(baseUrl)}/api/task-runs/${encodeURIComponent(runId)}/model-calls${suffix}`, signal);
+}
+
+/** E-2：讨论侧观测查询（与任务侧同一 schema）。 */
+export function listDiscussionObservations(
+  baseUrl: string,
+  runId: string,
+  query: ObservationQuery = {},
+  signal?: AbortSignal,
+): Promise<{ observations: Observation[] }> {
+  const params = new URLSearchParams();
+  if (query.subject) params.set('subject', query.subject);
+  if (query.after !== undefined) params.set('after', String(query.after));
+  if (query.limit !== undefined) params.set('limit', String(query.limit));
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/observations${suffix}`, signal);
 }

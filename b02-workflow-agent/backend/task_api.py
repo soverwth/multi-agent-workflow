@@ -39,13 +39,16 @@ def _ensure_blocks_on_path() -> None:
 
 
 def default_stack(db_path: Path, *, execution_mode: str = "mock", scenario: dict[str, Any] | None = None):
-    """装配 (store, orchestrator)；失败时抛出 WorkflowError，由调用方决定是否回退。"""
+    """装配 (store, orchestrator, observation)；失败时抛出 WorkflowError，由调用方决定是否回退。"""
     _ensure_blocks_on_path()
     try:
         from b03_implementation.task_state import TaskStateStore  # type: ignore[import-not-found]
+        from b03_implementation.observation import ObservationStore  # type: ignore[import-not-found]
     except ModuleNotFoundError as error:
         raise WorkflowError(f"B03 任务状态库不可用: {error}", 500) from error
     store = TaskStateStore(db_path)
+    # E-2：观测表与任务状态共用同一 SQLite 文件，但表互相独立。
+    observation = ObservationStore(db_path)
     executor = None
     reviewer = None
     try:
@@ -61,7 +64,10 @@ def default_stack(db_path: Path, *, execution_mode: str = "mock", scenario: dict
         reviewer = review_task
     except ModuleNotFoundError:
         reviewer = None
-    return store, TaskOrchestrator(store, executor=executor, reviewer=reviewer)
+    orchestrator = TaskOrchestrator(
+        store, executor=executor, reviewer=reviewer, on_observation=observation.record
+    )
+    return store, orchestrator, observation
 
 
 class TaskApi:
@@ -79,8 +85,11 @@ class TaskApi:
             self.orchestrator = orchestrator
             self.store = orchestrator.store
             self.execution_mode = execution_mode
+            # 显式注入编排器时（测试用），观测库按同路径自建，保证查询接口可用。
+            from b03_implementation.observation import ObservationStore  # type: ignore[import-not-found]
+            self.observation = ObservationStore(db_path)
         else:
-            self.store, self.orchestrator = default_stack(
+            self.store, self.orchestrator, self.observation = default_stack(
                 db_path, execution_mode=execution_mode, scenario=scenario
             )
             self.execution_mode = execution_mode
@@ -497,6 +506,38 @@ class TaskApi:
 
     def restore(self, run_id: str) -> dict[str, Any]:
         return {"restore": self.store.restore_run(run_id)}
+
+    # ---------- E-2 观测查询 ----------
+
+    @staticmethod
+    def _positive_int(raw: Any, name: str, default: int, maximum: int = 5000) -> int:
+        if raw is None:
+            return default
+        try:
+            value = int(raw)
+        except (TypeError, ValueError) as error:
+            raise WorkflowError(f"{name} 必须是整数。", 400) from error
+        if value < 0 or value > maximum:
+            raise WorkflowError(f"{name} 必须在 0—{maximum} 之间。", 400)
+        return value
+
+    def task_observations(self, run_id: str, query: dict[str, list[str]]) -> dict[str, Any]:
+        """GET /api/task-runs/{id}/observations。"""
+        subject = (query.get("subject") or [None])[0]
+        after = self._positive_int((query.get("after") or [None])[0], "after", 0)
+        limit = self._positive_int((query.get("limit") or [None])[0], "limit", 200)
+        return {"observations": self.observation.list_observations(
+            run_id, subject_type=subject, after=after, limit=limit
+        )}
+
+    def model_calls(self, run_id: str, query: dict[str, list[str]]) -> dict[str, Any]:
+        """GET /api/task-runs/{id}/model-calls。"""
+        after = self._positive_int((query.get("after") or [None])[0], "after", 0)
+        limit = self._positive_int((query.get("limit") or [None])[0], "limit", 200)
+        output_hash = (query.get("output_hash") or [None])[0]
+        return {"model_calls": self.observation.list_model_calls(
+            run_id, after=after, limit=limit, output_hash=output_hash
+        )}
 
     def describe(self) -> dict[str, Any]:
         return {

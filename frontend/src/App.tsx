@@ -34,6 +34,7 @@ import {
   type DiscussionRun,
 } from './api/workbenchApi';
 import { useTaskRun } from './hooks/useTaskRun';
+import { useObservation } from './hooks/useObservation';
 import type { DataSource, Task } from './types/task';
 import {
   exportDefects,
@@ -138,6 +139,13 @@ function App() {
     runId: submittedRunId,
     enabled: isReal,
     pollIntervalMs: isReal ? 3000 : 0,
+  });
+  // E-3：观测页数据（仅真实来源轮询；无 runId 时为空，绝不填充模拟数据）。
+  const observation = useObservation({
+    baseUrl: apiBase,
+    runId: submittedRunId,
+    enabled: isReal && Boolean(submittedRunId),
+    pollIntervalMs: 3000,
   });
 
   const tasks = useMemo<Task[]>(
@@ -1043,7 +1051,16 @@ function App() {
 
           {stage === 'observation' && (
             <div className="page">
-              <ObservationView source={source} tasks={tasks} eventCount={activityEvents.length} />
+              <ObservationView
+                source={source}
+                tasks={tasks}
+                eventCount={activityEvents.length}
+                observations={observation.observations}
+                modelCalls={observation.modelCalls}
+                loading={observation.loading}
+                error={observation.error}
+                onReplay={isReal ? () => void real.replay() : undefined}
+              />
             </div>
           )}
 

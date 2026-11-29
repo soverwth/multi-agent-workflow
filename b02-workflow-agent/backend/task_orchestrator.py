@@ -185,16 +185,24 @@ def _assert_acyclic(tasks: Iterable[dict[str, Any]]) -> None:
 class TaskOrchestrator:
     """基于 B03 `TaskStateStore` 的任务编排状态机。"""
 
+    # E-2：这些关键状态事件在 task_run_events 之外再写一条"观测视角"记录，
+    # 只引用 event_seq，不复制事件全文（同一事实一条记录）。
+    OBSERVED_EVENTS = frozenset(
+        {"TASK_DISPATCHED", "TASK_ACCEPTED", "TASK_REJECTED", "TASK_BLOCKED", "TASK_COMPLETED", "TASK_FAILED"}
+    )
+
     def __init__(
         self,
         store,
         *,
         executor: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         reviewer: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_observation: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.store = store
         self.executor = executor or _default_executor
         self.reviewer = reviewer or _default_reviewer
+        self.on_observation = on_observation
         self._lock = threading.RLock()
 
     # ---------- 计划与运行 ----------
@@ -243,6 +251,8 @@ class TaskOrchestrator:
             tasks = self._task_map(plan)
             self._refresh_dependencies(run, plan, tasks)
             self._sync_run_status(run)
+            # E-2：运行创建作为 run 级观测的起点。
+            self._observe_run(run, "RUN_CREATED")
             return self.snapshot(identifier)
 
     def _require_run(self, run_id: str) -> dict[str, Any]:
@@ -287,7 +297,30 @@ class TaskOrchestrator:
             "payload": payload or {},
             "occurred_at": now_iso(),
         }
-        return self.store.append_run_event(event)
+        stored = self.store.append_run_event(event)
+        # E-2：把关键状态转折投影为一条观测，payload 只带 event_seq 引用。
+        # 钩子失败不影响编排主链路（观测是派生视图，不是事实本体）。
+        if event_type in self.OBSERVED_EVENTS and self.on_observation is not None:
+            try:
+                self.on_observation(
+                    {
+                        "run_id": run["run_id"],
+                        "subject_type": "task",
+                        "subject_id": task_id or run["run_id"],
+                        "obs_type": "state_change",
+                        "occurred_at": stored["occurred_at"],
+                        "stage": "execute",
+                        "context": {
+                            "plan_version": run["plan_version"],
+                            "input_snapshot": run["input_snapshot"],
+                            "attempt_id": attempt_id,
+                        },
+                        "payload": {"event_seq": stored["sequence"], "event_type": event_type},
+                    }
+                )
+            except Exception:
+                pass
+        return stored
 
     def _transition(
         self,
@@ -1039,6 +1072,32 @@ class TaskOrchestrator:
         if run["status"] != status:
             self.store.set_run_status(run["run_id"], status)
             run["status"] = status
+            # E-2：运行进入终态时记一条 run 级观测。
+            if status in ("SUCCEEDED", "FAILED", "BLOCKED"):
+                self._observe_run(run, "RUN_COMPLETED")
+
+    def _observe_run(self, run: dict[str, Any], event_type: str) -> None:
+        """E-2：run 级观测钩子；失败不影响编排主链路。"""
+        if self.on_observation is None:
+            return
+        try:
+            self.on_observation(
+                {
+                    "run_id": run["run_id"],
+                    "subject_type": "run",
+                    "subject_id": run["run_id"],
+                    "obs_type": "state_change",
+                    "occurred_at": now_iso(),
+                    "stage": "orchestrate",
+                    "context": {
+                        "plan_version": run["plan_version"],
+                        "input_snapshot": run["input_snapshot"],
+                    },
+                    "payload": {"event_type": event_type, "status": run["status"]},
+                }
+            )
+        except Exception:
+            pass
 
     # ---------- 快照 / DAG ----------
 

@@ -39,13 +39,23 @@ class ApplicationService:
         self.frontend_root = (frontend_root or root.parent / "frontend" / "dist").resolve()
         self.events = WorkflowEventHub()
         self.llm_client = OpenAICompatibleClient()
+        # 任务编排与讨论流程共用同一 HTTP 服务，但状态存于独立的任务库里。
+        self.task_api = TaskApi(task_root or (root / "data" / "task-state.db"))
+        # E-2：讨论侧事件桥接。复用 controller 已有的 on_event 钩子：既推 WebSocket，
+        # 也写一条观测（subject_type=stage/agent）。不改 controller.py 本体。
+        from .observation_bridge import make_discussion_observer
+
+        discussion_observer = make_discussion_observer(self.task_api.observation)
+
+        def _publish_and_observe(run: dict, event: dict) -> None:
+            self.events.publish(run, event)
+            discussion_observer(run, event)
+
         self.controller = DiscussionController(
             BlackboardStore(root / "data"),
             requirements=RequirementGateway(self.llm_client),
-            on_event=self.events.publish,
+            on_event=_publish_and_observe,
         )
-        # 任务编排与讨论流程共用同一 HTTP 服务，但状态存于独立的任务库里。
-        self.task_api = TaskApi(task_root or (root / "data" / "task-state.db"))
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -144,6 +154,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "replay":
                 self._json({"replay": service.controller.replay(parts[2])})
                 return
+            # E-2：讨论侧观测（与任务侧同一 schema）。
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "observations":
+                self._json(service.task_api.task_observations(parts[2], query))
+                return
             if self._task_get(parts, query):
                 return
             if path.startswith("/api/"):
@@ -183,6 +197,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return True
             if suffix == "restore":
                 self._json(api.restore(run_id))
+                return True
+            if suffix == "observations":
+                self._json(api.task_observations(run_id, query))
+                return True
+            if suffix == "model-calls":
+                self._json(api.model_calls(run_id, query))
                 return True
         return False
 

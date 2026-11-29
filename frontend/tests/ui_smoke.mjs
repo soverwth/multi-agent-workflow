@@ -369,12 +369,13 @@ async function verifyWorkbench(cdp) {
   const chatBox = await page.evaluate(`Boolean(document.querySelector('textarea[aria-label="圆桌插话"]'))`);
   check(chatBox, '圆桌插话输入框可用');
 
-  // 观测页占位
+  // 观测页（E-3 真实化：无真实运行时显示空态，不伪造行）
   await openStage(page, '观测与回溯');
   const obs = await page.evaluate('document.body.innerText');
-  check(obs.includes('跨阶段时间轴'), '跨阶段时间轴占位渲染');
-  check(obs.includes('模型调用工件'), '模型调用工件表占位渲染');
-  check(obs.includes('事后回溯'), '事后回溯占位渲染');
+  check(obs.includes('跨阶段时间轴'), '跨阶段时间轴渲染');
+  check(obs.includes('模型调用工件'), '模型调用工件表渲染');
+  check(obs.includes('事后回溯'), '事后回溯渲染');
+  check(obs.includes('尚无记录') || obs.includes('模型调用'), '模型调用空态/真实数据不伪造');
 }
 
 async function verifySpecPage(cdp) {

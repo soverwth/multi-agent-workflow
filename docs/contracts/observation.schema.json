@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://se-course.local/contracts/observation.schema.json",
+  "title": "Observation",
+  "description": "docs/OBSERVATION.md 的机器可读定义。讨论侧与任务侧事件进同一 schema，靠 subject_type 区分；模型调用是一等主体。改字段先改本 Schema，再改文档与 E-2 落库代码。",
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "minLength": 1,
+      "description": "带时区的 ISO 8601 字符串；无时区必须拒绝。"
+    },
+    "subjectType": {
+      "enum": ["run", "stage", "task", "agent", "model_call"]
+    },
+    "obsType": {
+      "enum": ["state_change", "input", "output", "error", "metric"]
+    },
+    "context": {
+      "type": "object",
+      "description": "可追溯上下文；字段名与 C-3 计划 Schema、B-2 基线、D-1 执行对齐。",
+      "properties": {
+        "plan_version": { "type": ["string", "null"] },
+        "input_snapshot": { "$ref": "#/$defs/sha256" },
+        "attempt_id": { "type": ["integer", "null"], "minimum": 0 },
+        "baseline_sha256": { "$ref": "#/$defs/sha256" }
+      },
+      "additionalProperties": false
+    },
+    "modelCall": {
+      "type": "object",
+      "description": "模型调用作为一等主体；由 B-4 在 llm.complete_json 埋点产生。",
+      "required": [
+        "call_id",
+        "run_id",
+        "node_id",
+        "role",
+        "provider",
+        "model",
+        "input_hash",
+        "latency_ms",
+        "status",
+        "occurred_at"
+      ],
+      "properties": {
+        "call_id": { "type": "string", "minLength": 1 },
+        "run_id": { "type": "string", "minLength": 1 },
+        "attempt_id": { "type": ["integer", "null"], "minimum": 0 },
+        "node_id": { "type": "string", "minLength": 1 },
+        "role": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "input_hash": { "$ref": "#/$defs/sha256" },
+        "output_hash": { "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "usage": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["input_tokens", "output_tokens"],
+              "properties": {
+                "input_tokens": { "type": "integer", "minimum": 0 },
+                "output_tokens": { "type": "integer", "minimum": 0 }
+              },
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        },
+        "latency_ms": { "type": "integer", "minimum": 0 },
+        "status": { "enum": ["success", "budget_exhausted", "needs_input", "failed"] },
+        "error_code": { "type": ["string", "null"] },
+        "occurred_at": { "$ref": "#/$defs/timestamp" }
+      },
+      "additionalProperties": false
+    },
+    "modelCallStatuses": {
+      "enum": ["success", "budget_exhausted", "needs_input", "failed"]
+    },
+    "subjectTypes": {
+      "enum": ["run", "stage", "task", "agent", "model_call"]
+    },
+    "obsTypes": {
+      "enum": ["state_change", "input", "output", "error", "metric"]
+    }
+  },
+  "type": "object",
+  "required": [
+    "obs_id",
+    "run_id",
+    "subject_type",
+    "subject_id",
+    "obs_type",
+    "occurred_at",
+    "context",
+    "payload"
+  ],
+  "properties": {
+    "obs_id": { "type": "string", "minLength": 1 },
+    "run_id": { "type": "string", "minLength": 1 },
+    "subject_type": { "$ref": "#/$defs/subjectType" },
+    "subject_id": { "type": "string", "minLength": 1 },
+    "obs_type": { "$ref": "#/$defs/obsType" },
+    "occurred_at": { "$ref": "#/$defs/timestamp" },
+    "stage": { "type": ["string", "null"] },
+    "seq": { "type": ["integer", "null"], "minimum": 1 },
+    "context": { "$ref": "#/$defs/context" },
+    "payload": { "type": "object" }
+  },
+  "additionalProperties": false
+}

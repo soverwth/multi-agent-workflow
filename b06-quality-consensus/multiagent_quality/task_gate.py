@@ -364,11 +364,52 @@ def _open_defects_for_findings(
         defects.open(task_id, item["code"], item["message"], item["severity"], item.get("ref"))
 
 
+def _check_evidence(
+    task: dict[str, Any],
+    run: dict[str, Any],
+    result: dict[str, Any],
+    findings: list[dict[str, Any]],
+    *,
+    evidence_verifier,
+) -> None:
+    """E-5：有 evidence envelope 时校验证据可信度。
+
+    - 校验函数由调用方注入（默认 None → 不校验，mock 路径不受影响）；
+    - 校验失败 → EVIDENCE_UNTRUSTED（blocking）；
+    - 未配置签名 key（verifier 返回 None）→ EVIDENCE_UNSIGNED（minor，不阻断）。
+    """
+    if evidence_verifier is None:
+        return
+    envelope = result.get("evidence")
+    if envelope is None:
+        return
+    try:
+        outcome = evidence_verifier(task=task, run=run, result=result, envelope=envelope)
+    except Exception as error:  # 校验器自身异常按不可信处理，绝不静默放行
+        findings.append(finding("EVIDENCE_UNTRUSTED", f"证据校验异常: {error}", ref=str(task.get("task_id") or "")))
+        return
+    if outcome is None:
+        findings.append(
+            finding("EVIDENCE_UNSIGNED", "未配置签名密钥，跳过证据校验（不阻断）", severity="minor", ref=str(task.get("task_id") or ""))
+        )
+        return
+    accepted = bool(outcome.get("accepted")) if isinstance(outcome, dict) else bool(outcome)
+    if not accepted:
+        reasons = outcome.get("reasons") if isinstance(outcome, dict) else []
+        detail = "；".join(str(item) for item in (reasons or [])) or "签名或上下文不匹配"
+        findings.append(finding("EVIDENCE_UNTRUSTED", f"证据不可信: {detail}", ref=str(task.get("task_id") or "")))
+    else:
+        findings.append(
+            finding("EVIDENCE_VERIFIED", "证据签名与上下文校验通过", severity="minor", ref=str(task.get("task_id") or ""))
+        )
+
+
 def review_task(
     payload: dict[str, Any],
     *,
     artifact_contents: dict[str, str] | None = None,
     log_contents: dict[str, str] | None = None,
+    evidence_verifier=None,
 ) -> dict[str, Any]:
     """对一个任务候选结果执行质量门。输入见 docs/TASK_ORCHESTRATION.md §6。
 
@@ -399,6 +440,8 @@ def review_task(
         artifact_contents=artifact_contents,
         log_contents=log_contents,
     )
+    # E-5：证据链校验（可选，默认关闭；mock 与现有调用不受影响）。
+    _check_evidence(task, run, result, findings, evidence_verifier=evidence_verifier)
 
     # 历史缺陷处理：
     # - 若本次尝试**不再复现**同一 code，说明缺陷已被修复 → 关闭（DEFECT_CLOSED）。

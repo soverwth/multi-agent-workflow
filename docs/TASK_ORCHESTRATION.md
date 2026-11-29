@@ -436,3 +436,25 @@ TASK_ACCEPTED TASK_REJECTED TASK_REVALIDATION_REQUIRED DEFECT_CREATED DEFECT_CLO
 ```
 
 并覆盖：失败→有限重试→阻断缺陷→后续任务 BLOCKED 的场景。
+
+## 9. 观测接口（E-1 冻结）
+
+全过程观测的统一定义见 [`OBSERVATION.md`](OBSERVATION.md) 与机器可读
+[`contracts/observation.schema.json`](contracts/observation.schema.json)。
+讨论侧与任务侧事件进同一 schema，靠 `subject_type` 区分；模型调用是一等主体。
+三条只读接口由 B02 单端口提供（E-2 实装）：
+
+```text
+GET /api/task-runs/{id}/observations?subject=<subject_type>&after=<seq>&limit=200
+GET /api/task-runs/{id}/model-calls?after=<seq>&limit=200&output_hash=<sha256>
+GET /api/runs/{id}/observations?subject=<subject_type>&after=<seq>&limit=200
+```
+
+- `after` 是 observation 的 `seq` 增量游标；`subject` 按 `subject_type` 过滤。
+- `output_hash` 过滤用于因果级回溯（产物 → 调用 → 输入版本）。
+- mock 运行不产生 `model_calls` 记录，接口返回空数组，不伪造数据。
+- 字段名 `plan_version / input_snapshot / attempt_id` 与 §2/§3 完全一致；
+  `baseline_sha256` 与 B-2 基线对象同源。
+
+E-1 已完成冻结：改动本节任一字段名须拉 B/C/D 开小会，并同步 Schema、文档与
+`workflow_runtime/check_schemas.py`。

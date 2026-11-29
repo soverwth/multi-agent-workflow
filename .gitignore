@@ -17,6 +17,7 @@ frontend/.vite/
 work/
 _measure.py
 .pytest_cache/
+.pytest_tmp/
 *.db
 *.sqlite3
 

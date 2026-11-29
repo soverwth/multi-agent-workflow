@@ -712,3 +712,22 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
   .app-main { flex-direction: column; }
   .detail-panel { width: 100%; flex: 1 1 auto; border-left: none; border-top: 1px solid var(--line-soft); }
 }
+
+/* E-3 观测页：所有新增类以 obs- 前缀命名，颜色一律走现有 token。 */
+:root {
+  --obs-run: #3b82f6;
+  --obs-stage: #8b5cf6;
+  --obs-task: #f59e0b;
+  --obs-agent: #22c55e;
+  --obs-model: #ec4899;
+}
+.obs-degraded { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; color: var(--muted); font-size: 12px; }
+.obs-badge-warn { background: var(--warning-bg); color: var(--warning); }
+.obs-badge-ok { background: var(--success-bg); color: var(--success); }
+.obs-badge-bad { background: var(--danger-bg); color: var(--danger); }
+.obs-call-row { cursor: pointer; }
+.obs-call-row:hover { background: var(--surface-muted); }
+.obs-trace { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--info-bg); border-radius: 8px; background: var(--info-bg); font-size: 11.5px; }
+.obs-trace code { font-family: ui-monospace, monospace; }
+.obs-hotspots { margin: 8px 0 0; padding-left: 18px; font-size: 11.5px; color: var(--muted); }
+.obs-hotspots li { padding: 1px 0; }
