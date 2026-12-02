@@ -154,12 +154,12 @@
 
 | 成员 | 组 | 个人文档 | 功能分支（属主） | 核心命题 |
 |---|---|---|---|---|
-| A | 1 | [A-讨论状态机与共识](team/A-讨论状态机与共识.md) | `feat/p1-agent-consensus`、`feat/p1-conversation-memory` | 拆三处人工门、六人确认→agent 共识、对话记忆表、圆桌后端 |
-| B | 1 | [B-设计规格与基线](team/B-设计规格与基线.md) | `feat/p1-design-spec`、`feat/p1-frontend-discussion` | 契约六块补全、基线对象（hash/父链）、阶段一前端、模型调用埋点、C2 案例 |
-| C | 2 | [C-计划编辑与契约](team/C-计划编辑与契约.md) | `feat/p2-plan-editing`、`feat/p2-contract-schema` | 契约 JSON Schema、**前端可编辑（第 1 周可演示）**、后端回写、CAS、**任务分解模块**、图节点语义、增量重算 |
-| D | 2 | [D-真实执行与案例](team/D-真实执行与案例.md) | `feat/p2-real-execution`、`feat/p2-cases` | 真实 runner（不伪提交）、网页产物与预览、写入范围、分档路由、L1→C3 案例 |
-| E | 3 | [E-观测与验收](team/E-观测与验收.md) | `feat/p3-observation`、`feat/p3-acceptance` | 观测 Schema（硬门禁）、埋点、观测页真实化、三类验收报告、签名证据链 |
-| F | 3 | [F-圆桌与统一框架](team/F-圆桌与统一框架.md) | `feat/p3-roundtable`、`feat/p3-unified-ui` | 圆桌前端、CAS 冲突 UI、预览按钮、样式规范、性能可达性基准 |
+| A | 1 | [A-讨论状态机与共识](team/A-discussion-state-machine-and-consensus.md) | `feat/p1-agent-consensus`、`feat/p1-conversation-memory` | 拆三处人工门、六人确认→agent 共识、对话记忆表、圆桌后端 |
+| B | 1 | [B-设计规格与基线](team/B-design-specification-and-baselines.md) | `feat/p1-design-spec`、`feat/p1-frontend-discussion` | 契约六块补全、基线对象（hash/父链）、阶段一前端、模型调用埋点、C2 案例 |
+| C | 2 | [C-计划编辑与契约](team/C-plan-editing-and-contracts.md) | `feat/p2-plan-editing`、`feat/p2-contract-schema` | 契约 JSON Schema、**前端可编辑（第 1 周可演示）**、后端回写、CAS、**任务分解模块**、图节点语义、增量重算 |
+| D | 2 | [D-真实执行与案例](team/D-real-execution-and-cases.md) | `feat/p2-real-execution`、`feat/p2-cases` | 真实 runner（不伪提交）、网页产物与预览、写入范围、分档路由、L1→C3 案例 |
+| E | 3 | [E-观测与验收](team/E-observability-and-acceptance.md) | `feat/p3-observation`、`feat/p3-acceptance` | 观测 Schema（硬门禁）、埋点、观测页真实化、三类验收报告、签名证据链 |
+| F | 3 | [F-圆桌与统一框架](team/F-roundtable-and-unified-framework.md) | `feat/p3-roundtable`、`feat/p3-unified-ui` | 圆桌前端、CAS 冲突 UI、预览按钮、样式规范、性能可达性基准 |
 
 ### 4.2 任务卡总表（38 张）
 

@@ -3,7 +3,7 @@
 职责：当任务有 required_test_ids 且产物目录下存在测试 suite 配置时，调用 B06 的
 受控 runner 跑测试、HMAC 签名 report，产出可交给 `check_evidence` 校验的 envelope。
 
-红线（docs/team/E-观测与验收.md E-5）：
+红线（docs/team/E-observability-and-acceptance.md E-5）：
 - mock 执行器不产签名（模拟不冒充真实）；
 - 签名 key 来自环境变量 `B06_EVIDENCE_KEY`，不入库、不进日志；
 - 未配置 key 时返回 None（调用方记 warning，不阻断）；

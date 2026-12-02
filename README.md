@@ -117,7 +117,7 @@ python -m workflow_runtime pipeline --scenario success   # 闭环冒烟，期望
 git switch -c task/a-1-remove-gates feat/p1-agent-consensus
 ```
 
-分工文档：[总纲](docs/TEAM_DIVISION.md) · 个人文档 [A](docs/team/A-讨论状态机与共识.md)、[B](docs/team/B-设计规格与基线.md)、[C](docs/team/C-计划编辑与契约.md)、[D](docs/team/D-真实执行与案例.md)、[E](docs/team/E-观测与验收.md)、[F](docs/team/F-圆桌与统一框架.md) —— **每人只读自己那份**。
+分工文档：[总纲](docs/TEAM_DIVISION.md) · 个人文档 [A](docs/team/A-discussion-state-machine-and-consensus.md)、[B](docs/team/B-design-specification-and-baselines.md)、[C](docs/team/C-plan-editing-and-contracts.md)、[D](docs/team/D-real-execution-and-cases.md)、[E](docs/team/E-observability-and-acceptance.md)、[F](docs/team/F-roundtable-and-unified-framework.md) —— **每人只读自己那份**。
 协作与分支流程见 [BRANCHING.md](docs/BRANCHING.md)。
 
 ### 各工作块独立验证
