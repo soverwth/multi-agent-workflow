@@ -214,6 +214,7 @@ R1 与设计规格分别形成父链。
 | POST | `/api/task-runs` | 由计划创建任务运行 |
 | GET | `/api/task-runs` | 运行列表 |
 | GET | `/api/task-runs/{run_id}` | 运行快照 |
+| GET | `/api/task-runs/{run_id}/download` | 下载通过验收的项目 EXE |
 | POST | `/api/task-runs/{run_id}/step` | 推进一个调度步 |
 | POST | `/api/task-runs/{run_id}/run` | 推进直到收敛、暂停、中止或步数上限 |
 | POST | `/api/task-runs/{run_id}/pause` | 暂停新派发 |
@@ -255,6 +256,8 @@ R1 与设计规格分别形成父链。
 两者成功时返回新 `plan`、`previous_plan_id` 和 `revision`，已有运行继续使用原计划。
 版本过期时返回 HTTP 409。 `error.code` 为 `REVISION_CONFLICT`，`error.current_revision` 为当前修订号。`GET /api/task-plans/{plan_id}?latest=true` 读取同一谱系的最新计划，供保留草稿并重新编辑。
 计划校验失败时返回 HTTP 422，`error.code` 为 `VALIDATION_FAILED`，校验细节位于 `error.details.findings`。
+
+工作台「任务分解」从计划文档读取需求基线和设计条目，按任务实际引用展示关联及依赖。可在节点详情修改目标、输入、预期输出、验收条件、测试编号和优先级。保存成功后会为新版计划创建并打开一个待执行的运行。
 
 `POST /api/task-runs/from-spec` 支持 `spec_path`、`spec_text` 或内嵌 `spec` 对象。
 `POST /api/task-runs/from-discussion` 接收 `discussion_run_id`，只允许状态为 `COMPLETED`
@@ -552,6 +555,8 @@ B04 输出（`TaskExecutionResult`）：
 - 同一 `required_test_id` 可拆成多条正向/负向声明，本地逐条执行并按 AND 聚合；任一失败即失败。计划外 `test_id`、缺失规定编号、空检查仍明确拒绝，不得以去重或忽略额外检查的方式放行。
 - 启动参数 `--execution-mode runner` 必须注入可用模型；若 B04 或 runner 模块缺失，服务明确报错，不得使用编排器的 simulated 占位实现。
 - 真实产物落在 `work/deliverables/<run_id>/`，通过同一 7100 服务的 `/preview/<run_id>/` 安全预览；运行快照与 `TASK_OUTPUT_SUBMITTED` 分别记录 `deliverable_url`、`execution_mode` 和 `simulated`。
+- 声明 `application.exe` 的交付任务由 Windows 构建机将生成的离线单页应用封装为 Windows x64 EXE，并核对内嵌内容。目标系统需要 .NET Framework 和 Microsoft Edge WebView2 Runtime。
+- 运行通过真实执行和独立验收后，快照提供 `delivery_package`。下载服务在发送附件前核对已验收产物的 SHA-256。
 - `TC-WEB-PREVIEW-01` 的本地静态检查通过不等于核心交互通过；只有浏览器实际操作验证后，案例才能登记为 C3。
 
 ## 6. B06 质量门（D27/D28/D29/D30）

@@ -9,11 +9,15 @@ from uuid import uuid4
 from .adapters import ROLES, ConsensusEvaluator, LocalAgentGateway, RequirementGateway, r1_content_hash, specification_texts
 from .contract_consistency import find_issues, repair
 from .errors import AgentExecutionError, InvalidTransition, WorkflowError
+from .history import OBSERVATION_TABLES, delete_history_record
 from .prd import current_prd_revision, prd_snapshot
 from .store import BlackboardStore
+from workflow_runtime.canonical import canonical_hash
 
 ROUNDTABLE_ACTIONS = ("call_on", "follow_up", "demand_evidence", "debate")
 MAX_CRITIQUE_ROUNDS = 5
+# 整合模型连续暂时性故障时允许的直接重试次数；超过后要求补充信息或检查模型配置。
+MAX_TRANSIENT_SCOPE_RETRIES = 2
 
 
 def now_iso() -> str:
@@ -32,6 +36,7 @@ class DiscussionController:
         on_event=None,
         conversation=None,
         baseline_history=None,
+        observation_store=None,
     ):
         self.store = store
         self.agents = agents or LocalAgentGateway()
@@ -40,7 +45,10 @@ class DiscussionController:
         self.on_event = on_event
         self.conversation = conversation
         self.baseline_history = baseline_history
+        self.observation_store = observation_store
         self._lock = threading.RLock()
+        # Messages and baseline reads can proceed during model calls, but must finish before removal.
+        self._history_lock = threading.RLock()
 
     def _record(self, run: dict, event_type: str, payload: dict | None = None) -> dict:
         event = {
@@ -95,6 +103,44 @@ class DiscussionController:
 
     def get(self, run_id: str) -> dict:
         return self.store.get(run_id)
+
+    def design_snapshot(self, run_id: str, *, require_spec: bool = True) -> tuple[dict, dict | None]:
+        from .phase_bridge import r1_to_design_spec
+
+        with self._history_lock:
+            run = self.store.get(run_id)
+            r1 = run["blackboard"].get("r1") or {}
+            if require_spec or (run["status"] == "COMPLETED" and r1.get("status") == "CONFIRMED"):
+                return run, r1_to_design_spec(run, self.baseline_history)
+            return run, None
+
+    def delete_run(self, run_id: str) -> dict:
+        if not self._lock.acquire(blocking=False):
+            raise InvalidTransition("讨论正在处理，请稍后重试删除。", 409)
+        try:
+            with self._history_lock:
+                try:
+                    run = self.store.get(run_id)
+                except WorkflowError as error:
+                    if error.status != 404:
+                        raise
+                    run = None
+                if run and run["run_id"] != run_id:
+                    raise WorkflowError("讨论编号与本地快照不一致。", 409)
+                delete_history_record(
+                    run_id,
+                    record_exists=run is not None,
+                    root=self.store.data_dir,
+                    local_names=self.store.history_filenames(run_id),
+                    stores=(
+                        (self.conversation, ("conversation_messages",)),
+                        (self.baseline_history, ("design_baselines", "r1_baselines")),
+                        (self.observation_store, OBSERVATION_TABLES),
+                    ),
+                )
+                return {"deleted": True, "run_id": run_id}
+        finally:
+            self._lock.release()
 
     def step(self, run_id: str) -> dict:
         with self._lock:
@@ -161,11 +207,16 @@ class DiscussionController:
             run["round"] = 1
             self._record(run, "ROUND_STARTED", {"round": 1})
         elif stage == "CRITIQUE":
+            if run["scenario"] == "normal":
+                self._prepare_discussion_scope(run)
             before = self._visual_snapshot(board)
             result = self.agents.critique(board, run["round"], run["scenario"], extra_context)
-            self._apply_critique(run, result)
+            addressed = self._apply_critique(run, result)
             self._record_visual_change(run, "critique_applied", before, f"第 {run['round']} 轮结构化批判已写入。")
-            self._complete(run, "CRITIQUE_COMPLETED", "EVALUATE", {"new_objections": len(board["objections"]) - len(before["objections"])})
+            self._complete(run, "CRITIQUE_COMPLETED", "EVALUATE", {
+                "new_objections": len(board["objections"]) - len(before["objections"]),
+                "addressed_objections": addressed,
+            })
         elif stage == "EVALUATE":
             self._evaluate_discussion(run)
         elif stage == "PROPOSAL_REVIEW":
@@ -173,16 +224,26 @@ class DiscussionController:
         else:
             raise InvalidTransition(f"阶段 {stage} 没有自动执行器。")
 
+    @staticmethod
+    def _can_review_open_objections(run: dict) -> bool:
+        return (
+            run["scenario"] == "normal"
+            and run["status"] == "STOPPED"
+            and run["stage"] == "EVALUATE"
+            and any(item["status"] == "open" for item in run["blackboard"]["objections"])
+        )
+
     def add_message(self, run_id: str, content: str) -> dict:
         if self.conversation is None:
             raise WorkflowError("对话记忆存储未配置。")
         content = str(content or "").strip()
         if not content:
             raise WorkflowError("插话内容不能为空。")
-        run = self.store.get(run_id)
-        if run["status"] in ("COMPLETED", "STOPPED", "BLOCKED"):
-            raise InvalidTransition("当前运行已结束，不能继续插入消息。")
-        return self.conversation.append(run_id=run_id, content=content, role="user", kind="user")
+        with self._history_lock:
+            run = self.store.get(run_id)
+            if run["status"] in ("COMPLETED", "STOPPED", "BLOCKED") and not self._can_review_open_objections(run):
+                raise InvalidTransition("当前运行已结束，不能继续插入消息。")
+            return self.conversation.append(run_id=run_id, content=content, role="user", kind="user")
 
     def add_roundtable_message(
         self,
@@ -206,65 +267,67 @@ class DiscussionController:
         content = str(content or "").strip()
         if not content:
             raise WorkflowError("圆桌指令内容不能为空。")
-        run = self.store.get(run_id)
-        if run["status"] in ("COMPLETED", "STOPPED", "BLOCKED"):
-            raise InvalidTransition("当前运行已结束，不能继续插入圆桌指令。")
-        if ref_id and not any(item["claim_id"] == ref_id for item in run["blackboard"]["claims"]):
-            raise WorkflowError("指定观点不存在于当前讨论。")
-        return self.conversation.append(
-            run_id=run_id,
-            content=content,
-            role=role,
-            kind="roundtable",
-            action=action,
-            target_role=target_role,
-            opponent_role=opponent_role,
-            ref_id=ref_id,
-        )
+        with self._history_lock:
+            run = self.store.get(run_id)
+            if run["status"] in ("COMPLETED", "STOPPED", "BLOCKED"):
+                raise InvalidTransition("当前运行已结束，不能继续插入圆桌指令。")
+            if ref_id and not any(item["claim_id"] == ref_id for item in run["blackboard"]["claims"]):
+                raise WorkflowError("指定观点不存在于当前讨论。")
+            return self.conversation.append(
+                run_id=run_id,
+                content=content,
+                role=role,
+                kind="roundtable",
+                action=action,
+                target_role=target_role,
+                opponent_role=opponent_role,
+                ref_id=ref_id,
+            )
 
     def clarify(self, run_id: str, answer: str | None = None) -> dict:
         """动态澄清：基于想法和已回答内容生成下一轮针对性问题，不改变阶段。"""
-        run = self.store.get(run_id)
-        if run["status"] in ("COMPLETED", "STOPPED", "BLOCKED"):
-            raise InvalidTransition("当前运行已结束，不能继续澄清。")
-        board = run["blackboard"]
-        context = list(board.get("user_context") or [])
-        answer = str(answer or "").strip()
-        if answer:
-            decision_id = f"D{len(board['decisions']) + 1:03d}"
-            response = self._response_to_feedback(answer)
-            board["decisions"].append({
-                "decision_id": decision_id,
-                "content": answer,
-                "response": response,
-                "writeback": self._writeback_feedback(run, answer, decision_id)["writeback"],
-                "applied_to": self._artifact_target(run),
+        with self._lock:
+            run = self.store.get(run_id)
+            if run["status"] in ("COMPLETED", "STOPPED", "BLOCKED"):
+                raise InvalidTransition("当前运行已结束，不能继续澄清。")
+            board = run["blackboard"]
+            context = list(board.get("user_context") or [])
+            answer = str(answer or "").strip()
+            if answer:
+                decision_id = f"D{len(board['decisions']) + 1:03d}"
+                response = self._response_to_feedback(answer)
+                board["decisions"].append({
+                    "decision_id": decision_id,
+                    "content": answer,
+                    "response": response,
+                    "writeback": self._writeback_feedback(run, answer, decision_id)["writeback"],
+                    "applied_to": self._artifact_target(run),
+                    "time": now_iso(),
+                    "decided_by": "user:clarification",
+                })
+                context.append(answer)
+                board["user_context"] = context
+            framed = self.agents.frame(
+                run["idea"], run["constraints"], context, run_id=run["run_id"]
+            )
+            board.setdefault("generation_sources", {})["clarification"] = framed.get(
+                "generation_source", "unknown"
+            )
+            board["open_questions"] = list(framed.get("open_questions") or [])
+            board["clarification_history"].append({
+                "round": len(board["clarification_history"]) + 1,
+                "answer": answer or None,
+                "questions": list(board["open_questions"]),
+                "generation_source": framed.get("generation_source", "unknown"),
                 "time": now_iso(),
-                "decided_by": "user:clarification",
             })
-            context.append(answer)
-            board["user_context"] = context
-        framed = self.agents.frame(
-            run["idea"], run["constraints"], context, run_id=run["run_id"]
-        )
-        board.setdefault("generation_sources", {})["clarification"] = framed.get(
-            "generation_source", "unknown"
-        )
-        board["open_questions"] = list(framed.get("open_questions") or [])
-        board["clarification_history"].append({
-            "round": len(board["clarification_history"]) + 1,
-            "answer": answer or None,
-            "questions": list(board["open_questions"]),
-            "generation_source": framed.get("generation_source", "unknown"),
-            "time": now_iso(),
-        })
-        self._record(run, "CLARIFICATION_UPDATED", {
-            "round": len(board["clarification_history"]),
-            "answer": answer or None,
-            "questions": list(board["open_questions"]),
-            "generation_source": framed.get("generation_source", "unknown"),
-        })
-        return run
+            self._record(run, "CLARIFICATION_UPDATED", {
+                "round": len(board["clarification_history"]),
+                "answer": answer or None,
+                "questions": list(board["open_questions"]),
+                "generation_source": framed.get("generation_source", "unknown"),
+            })
+            return run
 
     def refine_design(self, run_id: str) -> dict:
         """用真实模型细化契约，结构门通过后才登记新设计基线并使旧评审失效。"""
@@ -284,6 +347,10 @@ class DiscussionController:
                     or previous_review.get("status")
                     or "PENDING_AGENT_REVIEW"
                 )
+            current["design_context"] = {
+                "scope": (board.get("r1") or {}).get("scope") or {},
+                "proposal": board.get("proposal_draft") or "",
+            }
             refinement = self.agents.refine_design(
                 current, list(board.get("user_context") or [])
             )
@@ -640,7 +707,7 @@ class DiscussionController:
             if not all(claim.get(field) for field in ("claim", "reason", "evidence", "impact")):
                 raise AgentExecutionError(f"角色 {claim.get('role', '未知')} 的观点缺少理由、证据或影响。")
 
-    def _apply_critique(self, run: dict, result: dict) -> None:
+    def _apply_critique(self, run: dict, result: dict) -> list[str]:
         board = run["blackboard"]
         claims = {item["claim_id"] for item in board["claims"]}
 
@@ -663,19 +730,57 @@ class DiscussionController:
                 **objection, "objection_id": f"O{len(board['objections']) + 1:03d}",
                 "round": run["round"], "response": None, "resolution_ref": None,
             })
-        reasons = result.get("resolution_reasons", {})
-        for objection_id in result.get("resolved_ids", []):
-            target = next((item for item in board["objections"] if item["objection_id"] == objection_id), None)
-            if target:
-                target["status"] = "resolved"
-                target["response"] = reasons.get(objection_id) or "本地规则已完成本轮演示复核。"
         board["stances"] = result.get("stances", [])
         if {item.get("role") for item in board["stances"]} != set(ROLES):
             raise AgentExecutionError("本轮立场记录未覆盖四个角色。")
+        return self._apply_objection_resolutions(run, result)
+
+    @staticmethod
+    def _apply_objection_resolutions(run: dict, result: dict) -> list[str]:
+        board = run["blackboard"]
+        open_items = {item["objection_id"]: item for item in board["objections"] if item["status"] == "open"}
+        accepted = set(open_items).intersection(result.get("resolved_ids", []))
+        reasons = result.get("resolution_reasons", {})
+        scope = board.get("discussion_scope")
+        addressed = []
+        if scope:
+            accepted = {ref for ref in accepted if isinstance(reasons.get(ref), str) and reasons[ref].strip()}
+            for group in scope["decisions"]:
+                refs = group["objection_ids"]
+                if not accepted.issuperset(refs):
+                    continue
+                deferred = group["disposition"] == "defer"
+                decision_id = f"D{len(board['decisions']) + 1:03d}"
+                board["decisions"].append({
+                    "decision_id": decision_id, "kind": "scope_deferred" if deferred else "scope_adopted",
+                    "content": group["change"], "verification_needed": group["check"], "objection_refs": refs,
+                    "decided_by": "agent:scope_review", "round": run["round"],
+                })
+                for ref in refs:
+                    item = open_items[ref]
+                    item["status"] = "responded" if deferred else "resolved"
+                    item["resolution_ref"] = decision_id
+                    item["response"] = reasons[ref]
+                    if deferred:
+                        item["verification_needed"] = group["check"]
+                    addressed.append(ref)
+            if addressed:
+                board["proposal_draft"] = ""
+        else:
+            for ref, item in open_items.items():
+                if ref in accepted:
+                    item["status"] = "resolved"
+                    item["response"] = reasons.get(ref) or "本地规则已完成本轮演示复核。"
+                    addressed.append(ref)
+        return addressed
 
     def _evaluate_discussion(self, run: dict) -> None:
         board = run["blackboard"]
-        verdict = self.evaluator.evaluate_discussion(board, run["round"])
+        previous = self._previous_open_count(run)
+        critique = next((event["payload"] for event in reversed(run["events"]) if event["type"] == "CRITIQUE_COMPLETED"), {})
+        verdict = self.evaluator.evaluate_discussion(
+            board, run["round"], previous, len(critique.get("addressed_objections") or []),
+        )
         run["latest_consensus"] = verdict
         self._record_scorecard(run, "DISCUSSION", verdict)
         self._record(run, "CONSENSUS_EVALUATED", verdict)
@@ -686,6 +791,27 @@ class DiscussionController:
             for item in board["objections"] if item["status"] == "open"
         ):
             self._auto_debate(run)
+        elif verdict["open_count"] and board.get("discussion_scope") and not critique.get("addressed_objections"):
+            run["status"] = "STOPPED"
+            self._record(run, "DISCUSSION_REVIEW_STOPPED", {
+                "reason": "统一方案仍有异议。补充首版范围或已有证据后可继续复审。",
+                "open_count": verdict["open_count"],
+            })
+        elif verdict["conditional_convergence"]:
+            # 四位角色均已条件同意、无高影响阻断、开放数持续下降：再跑一轮不会改变结论。
+            # 剩余异议如实转成「待验证」而非「已解决」，随 R1 带入验证计划。
+            deferred = self._defer_open_objections(run)
+            self._complete(run, "DISCUSSION_CONVERGED", "PROPOSAL_REVIEW", {
+                "reason": verdict["conditional_reason"], "conditional": True, "deferred": deferred,
+            })
+        elif verdict["open_count"] and not critique.get("addressed_objections") and self._scope_unavailable_this_round(run):
+            # 本轮没能形成统一方案，各角色只能各自为政地重复提异议；再跑一轮不会改变结果。
+            # 立即停下，要求用户补充首版范围或证据，而不是空转到达 BUDGET_STOPPED。
+            run["status"] = "STOPPED"
+            self._record(run, "DISCUSSION_SCOPE_STOPPED", {
+                "reason": "未能整合出统一的首版方案，继续批判无法收敛。补充首版范围或已有证据后可继续。",
+                "open_count": verdict["open_count"],
+            })
         elif verdict["open_count"] > 0 and run["round"] < run["max_rounds"]:
             run["round"] += 1
             run["stage"] = "CRITIQUE"
@@ -697,11 +823,121 @@ class DiscussionController:
         else:
             self._complete(run, "DISCUSSION_CONVERGED", "PROPOSAL_REVIEW", {"reason": verdict["reason"]})
 
-    def _prepare_objection_guidance(self, run: dict, *, refresh: bool = False) -> None:
+    @staticmethod
+    def _previous_open_count(run: dict) -> int | None:
+        """上一轮 ``CONSENSUS_EVALUATED`` 时的开放异议数；没有则 None。"""
+        evaluated = [event for event in run["events"] if event["type"] == "CONSENSUS_EVALUATED"]
+        return evaluated[-1]["payload"]["open_count"] if evaluated else None
+
+    def _defer_open_objections(self, run: dict) -> list[str]:
+        """把剩余开放异议标为 ``deferred``：带条件放行、随 R1 进入验证计划，不冒充已解决。"""
+        board = run["blackboard"]
+        decision_id = f"D{len(board['decisions']) + 1:03d}"
+        deferred = [
+            item for item in board["objections"]
+            if item["status"] == "open"
+        ]
+        for item in deferred:
+            guidance = item.get("guidance") or {}
+            item["status"] = "deferred"
+            item["resolution_ref"] = decision_id
+            item["response"] = "有条件收敛：角色均已条件同意，转为待验证项。"
+            item["verification_needed"] = guidance.get("check") or guidance.get("proposal") or item["content"]
+        board["decisions"].append({
+            "decision_id": decision_id, "kind": "conditional_convergence",
+            "content": f"有条件收敛：{len(deferred)} 项开放异议转为待验证项，不阻断进入 Proposal 审阅。",
+            "verification_needed": "；".join(item["verification_needed"] for item in deferred),
+            "objection_refs": [item["objection_id"] for item in deferred],
+            "decided_by": "evaluator:conditional_convergence", "round": run["round"],
+        })
+        return [item["objection_id"] for item in deferred]
+
+    @staticmethod
+    def _last_scope_unavailable(run: dict) -> dict | None:
+        """最近一次 ``DISCUSSION_SCOPE_UNAVAILABLE`` 的 payload，没有则 None。"""
+        return next(
+            (event["payload"] for event in reversed(run["events"]) if event["type"] == "DISCUSSION_SCOPE_UNAVAILABLE"),
+            None,
+        )
+
+    @classmethod
+    def _stopped_on_scope(cls, run: dict) -> bool:
+        """最后一次停下是否因为整合失败。"""
+        return run["events"][-1]["type"] == "DISCUSSION_SCOPE_STOPPED"
+
+    @classmethod
+    def _scope_transient(cls, run: dict) -> bool:
+        """整合失败是否属于暂时性故障（连接/模型报错），重试可能成功。"""
+        return cls._stopped_on_scope(run) and bool((cls._last_scope_unavailable(run) or {}).get("transient"))
+
+    @classmethod
+    def _scope_rejected(cls, run: dict) -> bool:
+        """整合是否被确定性拒绝（结构无效/编号不存在）；同样输入重试不会改变结果。"""
+        return cls._stopped_on_scope(run) and not bool((cls._last_scope_unavailable(run) or {}).get("transient"))
+
+    @staticmethod
+    def _consecutive_transient_scope_failures(run: dict) -> int:
+        """从最近一次停下往回数，连续因暂时性故障停下的次数。"""
+        count = 0
+        for event in reversed(run["events"]):
+            if event["type"] == "DISCUSSION_SCOPE_UNAVAILABLE":
+                if event["payload"].get("transient"):
+                    count += 1
+                    continue
+                break
+            if event["type"] in ("DISCUSSION_SCOPE_PROPOSED", "DISCUSSION_CONVERGED", "DISCUSSION_REVIEW_STOPPED"):
+                break
+        return count
+
+    @staticmethod
+    def _scope_unavailable_this_round(run: dict) -> bool:
+        """最近一轮批判是否因整合失败而退化为各角色各自为政。
+
+        只看本轮 ``STAGE_STARTED{CRITIQUE}`` 之后的事件；此前轮次的失败不影响判断。
+        """
+        for event in reversed(run["events"]):
+            if event["type"] == "STAGE_STARTED" and event["payload"].get("stage") == "CRITIQUE":
+                return False
+            if event["type"] == "DISCUSSION_SCOPE_UNAVAILABLE":
+                return True
+        return False
+
+    def _prepare_discussion_scope(self, run: dict) -> None:
+        board = run["blackboard"]
+        objections = [item for item in board["objections"] if item["status"] == "open"]
+        if not objections:
+            return
+        self._prepare_objection_guidance(run)
+        inputs = canonical_hash({
+            "objection_ids": [item["objection_id"] for item in objections],
+            "user_context": board.get("user_context", []),
+        })
+        if (board.get("discussion_scope") or {}).get("input_hash") == inputs:
+            return
+        consolidated = self.agents.consolidate_objections(board, objections)
+        board.pop("discussion_scope", None)
+        if "unavailable" in consolidated:
+            # 整合失败不阻断讨论，但必须可见：否则会静默退化为各角色各自为政，
+            # 异议只增不减，最终 BUDGET_STOPPED 而无人知道原因。
+            self._record(run, "DISCUSSION_SCOPE_UNAVAILABLE", {
+                "reason": consolidated["unavailable"], "open_count": len(objections),
+                "transient": bool(consolidated.get("transient")),
+            })
+            return
+        scope = {"scope": consolidated["scope"], "decisions": consolidated["decisions"]}
+        board["discussion_scope"] = {**scope, "input_hash": inputs}
+        self._record(run, "DISCUSSION_SCOPE_PROPOSED", {
+            **scope,
+            "rejected": consolidated.get("rejected", 0),
+            "covering": sum(len(item["objection_ids"]) for item in scope["decisions"]),
+            "open_count": len(objections),
+        })
+
+    def _prepare_objection_guidance(self, run: dict) -> None:
         board = run["blackboard"]
         objections = [
             item for item in board["objections"]
-            if item["status"] == "open" and (refresh or not item.get("guidance"))
+            if item["status"] == "open" and not item.get("guidance")
         ]
         if not objections:
             return
@@ -1054,15 +1290,41 @@ class DiscussionController:
                 failure = run["failure"]
                 run["failure"] = None
                 self._record(run, "DISCUSSION_STAGE_RETRIED", {"previous_failure": failure})
-                return self.step(run_id)
-            if run["status"] != "STOPPED" or run["stage"] != "EVALUATE" or run["round"] >= MAX_CRITIQUE_ROUNDS:
+                return self.run_until_control_point(run_id)
+            if not self._can_review_open_objections(run):
                 raise InvalidTransition("当前阶段没有可用的复议轮次。", 409)
-            self._prepare_objection_guidance(run, refresh=True)
+            # 暂时性故障（连接/模型报错）重试即可，不算重复复议；但连续失败有上限，
+            # 避免 LLM 持续不可用时用户陷入无限重试。
+            transient_retries = self._consecutive_transient_scope_failures(run)
+            if not (self._scope_transient(run) and transient_retries <= MAX_TRANSIENT_SCOPE_RETRIES):
+                needs_new_context = (
+                    any(
+                        event["type"] == "DISCUSSION_RECONSIDERED" and event["payload"].get("scope_review")
+                        for event in run["events"]
+                    )
+                    or self._scope_rejected(run)
+                    or self._scope_transient(run)
+                )
+                known_context = {*run["blackboard"].get("user_context", []), ""}
+                pending = self.conversation.pending(run_id) if self.conversation is not None else []
+                has_new_context = any(
+                    item.get("kind") == "user" and str(item.get("content") or "").strip() not in known_context
+                    for item in pending
+                )
+                if needs_new_context and not has_new_context:
+                    if self._scope_transient(run):
+                        raise InvalidTransition(
+                            "整合模型连续多次不可用。请检查模型配置后再试，或补充首版范围或已有证据继续。", 409,
+                        )
+                    raise InvalidTransition("请先补充新的首版范围或已有证据，再复审同一组异议。", 409)
+            run["blackboard"].pop("discussion_scope", None)
             run["round"] += 1
             run["max_rounds"] = max(run["max_rounds"], run["round"])
             run["status"] = "READY"
             run["stage"] = "CRITIQUE"
-            self._record(run, "DISCUSSION_RECONSIDERED", {"round": run["round"], "max_rounds": run["max_rounds"]})
+            self._record(run, "DISCUSSION_RECONSIDERED", {
+                "round": run["round"], "max_rounds": run["max_rounds"], "scope_review": True,
+            })
             return self.run_until_control_point(run_id)
 
     def replay(self, run_id: str) -> dict:

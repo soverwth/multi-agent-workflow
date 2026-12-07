@@ -21,6 +21,14 @@ import type { DataSource } from '../types/task';
 import { downloadSpecification } from '../utils/export';
 import { SpecificationBlocks, SpecificationDocumentView } from './SpecificationDocumentView';
 
+/** 异议状态的中文文案；``deferred`` 是有条件收敛时带条件放行、待验证的异议。 */
+const OBJECTION_STATUS_LABEL: Record<string, string> = {
+  open: '待复核',
+  responded: '已回应 · 暂缓',
+  resolved: '已复核关闭',
+  deferred: '带条件放行 · 待验证',
+};
+
 interface Props {
   apiBase: string;
   source: DataSource;
@@ -545,7 +553,7 @@ export function RequirementsView({
               <section className="requirement-section">
                 <h3>异议与决定</h3>
                 <div className="requirement-grid">
-                  <div><b>异议处理</b>{board?.objections?.length ? <ul>{board.objections.map((item) => <li key={item.objection_id}><strong>{item.objection_id} · {item.content}</strong><br />{item.status || '未记录状态'}{item.response ? ` · ${item.response}` : ''}</li>)}</ul> : <p>暂无异议记录。</p>}</div>
+                  <div><b>异议处理</b>{board?.objections?.length ? <ul>{board.objections.map((item) => <li key={item.objection_id}><strong>{item.objection_id} · {item.content}</strong><br />{OBJECTION_STATUS_LABEL[item.status ?? ''] ?? item.status ?? '未记录状态'}{item.response ? ` · ${item.response}` : ''}{item.verification_needed ? <><br /><span className="muted">待验证：{item.verification_needed}</span></> : null}</li>)}</ul> : <p>暂无异议记录。</p>}</div>
                   <div><b>讨论决定</b>{board?.decisions?.length ? <ul>{board.decisions.map((item, index) => <li key={item.decision_id ?? index}>{item.decided_by ? `${item.decided_by}：` : ''}{item.content}{item.response && <><br />回应：{item.response}</>}</li>)}</ul> : <p>暂无决定记录。</p>}</div>
                 </div>
               </section>
@@ -574,7 +582,7 @@ export function RequirementsView({
                 <>
                   <div className="btn-row design-review-panel">
                     <button type="button" className="btn" onClick={() => void handleDesignReview('refine')} disabled={Boolean(reviewing) || !r1}>
-                      {reviewing === 'refine' ? '正在细化与复审…' : '细化契约并复审'}
+                      {reviewing === 'refine' ? '正在细化与复审…' : '细化设计并复审'}
                     </button>
                     <button type="button" className="btn" onClick={() => void handleDesignReview('review')} disabled={Boolean(reviewing) || !r1}>
                       {reviewing === 'review' ? '正在评审…' : '重新执行语义评审'}

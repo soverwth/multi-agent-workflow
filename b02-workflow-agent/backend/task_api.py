@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import sys
@@ -198,10 +199,18 @@ class TaskApi:
     def _save_plan_revision(
         self, plan_id: str, expected_revision: int, candidate: dict[str, Any]
     ) -> dict[str, Any]:
+        from b01.dynamic_planner import next_plan_version
+
         with self._plan_revision_lock:
             current = self._latest_in_lineage(plan_id).get("revision", 1)
             if current != expected_revision:
                 raise RevisionConflict(f"计划已更新到 v{current}", current)
+            version = candidate["plan_version"]
+            while self.store.find_plan_by_version(version) is not None:
+                version = next_plan_version(version, candidate["project_id"])
+            candidate["plan_version"] = version
+            if isinstance(candidate.get("traceability"), dict):
+                candidate["traceability"] = {**candidate["traceability"], "plan_version": version}
             return self.orchestrator.load_plan(candidate)
 
     def edit_plan(self, plan_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -531,11 +540,60 @@ class TaskApi:
     def list_runs(self) -> dict[str, Any]:
         return {"runs": self.store.list_runs()}
 
+    def delete_run(self, run_id: str) -> dict[str, Any]:
+        return self.orchestrator.delete_run(run_id, self.deliverables_root, self.observation)
+
     def get_run(self, run_id: str) -> dict[str, Any]:
         run = self.orchestrator.snapshot(run_id)
         if re.fullmatch(r"[A-Z0-9-]+", run_id) and (self.deliverables_root / run_id / "index.html").is_file():
             run["deliverable_url"] = f"/preview/{run_id}/"
+        package = self._accepted_package(run)
+        if package:
+            artifact, _ = package
+            run["delivery_package"] = {
+                "filename": f"{run_id}.exe",
+                "url": f"/api/task-runs/{run_id}/download",
+                "sha256": artifact["sha256"],
+                "bytes": artifact["bytes"],
+            }
         return {"run": run}
+
+    def _accepted_package(self, run: dict[str, Any]) -> tuple[dict[str, Any], Path] | None:
+        if run["status"] != "SUCCEEDED" or run["execution_mode"] != "runner":
+            return None
+        run_id = run["run_id"]
+        if not re.fullmatch(r"[A-Z0-9-]+", run_id):
+            return None
+        from b04.windows_package import WINDOWS_EXECUTABLE, WINDOWS_EXECUTABLE_KIND
+
+        expected = self.deliverables_root / run_id / WINDOWS_EXECUTABLE
+        for task in run["tasks"]:
+            if task["state"] != "SUCCEEDED" or WINDOWS_EXECUTABLE not in task["write_scope"]:
+                continue
+            for artifact in task["artifacts"]:
+                if artifact.get("path") != WINDOWS_EXECUTABLE or artifact.get("kind") != WINDOWS_EXECUTABLE_KIND:
+                    continue
+                if not re.fullmatch(r"[0-9a-f]{64}", str(artifact.get("sha256", ""))):
+                    continue
+                try:
+                    if expected.resolve() == expected and expected.is_file() and expected.stat().st_size == artifact.get("bytes"):
+                        return artifact, expected
+                except OSError:
+                    return None
+        return None
+
+    def download_run_package(self, run_id: str) -> tuple[str, bytes]:
+        package = self._accepted_package(self.orchestrator.snapshot(run_id))
+        if not package:
+            raise WorkflowError("该运行没有可下载的已验收 Windows EXE。", 404)
+        artifact, path = package
+        try:
+            body = path.read_bytes()
+        except OSError as error:
+            raise WorkflowError("交付包文件暂不可用。", 404) from error
+        if not body.startswith(b"MZ") or hashlib.sha256(body).hexdigest() != artifact["sha256"]:
+            raise WorkflowError("交付包文件与已验收版本不一致。", 409)
+        return f"{run_id}.exe", body
 
     def step(self, run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self.orchestrator.step(run_id)

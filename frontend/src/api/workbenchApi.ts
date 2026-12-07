@@ -132,6 +132,7 @@ export interface DiscussionObjection {
   severity?: string;
   status?: string;
   response?: string;
+  verification_needed?: string;
   guidance?: {
     plain_summary: string;
     proposal: string;
@@ -196,6 +197,16 @@ export interface Blackboard {
   }[];
   open_questions?: string[];
   proposal_draft?: string;
+  user_context?: string[];
+  discussion_scope?: {
+    scope: string;
+    decisions: {
+      objection_ids: string[];
+      disposition: 'adopt' | 'defer';
+      change: string;
+      check: string;
+    }[];
+  };
   signoffs?: DiscussionSignoff[];
   requirements_draft?: { requirements?: RequirementItem[] } | null;
   r1?: R1Result | null;
@@ -396,6 +407,21 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
 
 function baseOf(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
+}
+
+export interface HistoryRecordRef {
+  kind: 'discussion' | 'task';
+  run_id: string;
+}
+
+export interface HistoryDeleteResult {
+  deleted: HistoryRecordRef[];
+  missing: HistoryRecordRef[];
+  failed: (HistoryRecordRef & { status: number; error: string })[];
+}
+
+export function deleteHistory(baseUrl: string, entries: HistoryRecordRef[]): Promise<HistoryDeleteResult> {
+  return postJson(`${baseOf(baseUrl)}/api/history/delete`, { entries });
 }
 
 /** 讨论运行列表：项目总览与历史项目的数据源。 */

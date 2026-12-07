@@ -14,7 +14,7 @@ from .adapters import ROLES, LocalAgentGateway, RequirementGateway
 from .controller import DiscussionController
 from .errors import PlanValidationError, RevisionConflict, WorkflowError
 from .exporter import export_run
-from .phase_bridge import apply_semantic_review, r1_to_design_spec
+from .phase_bridge import apply_semantic_review
 from .specification_review import design_document, requirements_document
 from .llm import OpenAICompatibleClient
 from .prd import build_prd_document, export_prd
@@ -80,7 +80,60 @@ class ApplicationService:
             on_event=_publish_and_observe,
             conversation=self.conversation,
             baseline_history=self.baseline_history,
+            observation_store=self.observation_store,
         )
+
+    def delete_history(self, entries: Any) -> dict:
+        if not isinstance(entries, list) or not entries:
+            raise WorkflowError("请选择要删除的历史记录。")
+        removers = {"discussion": self.controller.delete_run, "task": self.task_api.delete_run}
+        targets: set[tuple[str, str]] = set()
+        ordered: list[tuple[str, str]] = []
+        for index, entry in enumerate(entries, 1):
+            if not isinstance(entry, dict):
+                raise WorkflowError(f"第 {index} 项历史记录格式无效。")
+            kind, run_id = entry.get("kind"), entry.get("run_id")
+            if not isinstance(kind, str) or kind not in removers or not isinstance(run_id, str) or not run_id.strip():
+                raise WorkflowError(f"第 {index} 项需要有效的记录类型和运行编号。")
+            reference = (kind, run_id)
+            if reference not in targets:
+                targets.add(reference)
+                ordered.append(reference)
+
+        result: dict[str, list[dict]] = {"deleted": [], "missing": [], "failed": []}
+        for kind, run_id in ordered:
+            record = {"kind": kind, "run_id": run_id}
+            try:
+                removers[kind](run_id)
+            except WorkflowError as error:
+                if error.status == 404:
+                    result["missing"].append(record)
+                else:
+                    result["failed"].append({**record, "status": error.status, "error": str(error)})
+            except Exception as error:
+                result["failed"].append({**record, "status": 500, "error": f"{type(error).__name__}: {error}"})
+            else:
+                result["deleted"].append(record)
+        return result
+
+
+class B02HTTPServer(ThreadingHTTPServer):
+    # ``HTTPServer.allow_reuse_address = 1`` 在 Windows 上等于 ``SO_REUSEADDR``，
+    # 允许多个进程同时绑定同一端口而不报错；旧进程会继续接走请求，
+    # 导致"重启后代码未生效"的假象。这里显式关闭，端口被占时直接失败。
+    allow_reuse_address = False
+
+    def __init__(self, address, handler_class):
+        self._requested_port = address[1]
+        super().__init__(address, handler_class)
+
+    def server_bind(self) -> None:
+        try:
+            super().server_bind()
+        except OSError as error:
+            raise SystemExit(
+                f"端口 {self._requested_port} 已被占用，请先停止旧进程再启动: {error}"
+            ) from error
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -99,7 +152,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         if origin:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept")
             self.send_header("Access-Control-Max-Age", "600")
 
@@ -182,14 +235,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._json({"prd": build_prd_document(service.controller.get(parts[2]))})
                 return
             if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] in ("design-spec", "specification-review"):
-                run = service.controller.get(parts[2])
-                confirmed = (run["blackboard"].get("r1") or {}).get("status") == "CONFIRMED"
-                spec = None
-                if parts[3] == "design-spec" or (run["status"] == "COMPLETED" and confirmed):
-                    spec = r1_to_design_spec(run, service.baseline_history)
-                    saved_review = run["blackboard"].get("semantic_review")
-                    if saved_review:
-                        spec = apply_semantic_review(spec, saved_review)
+                run, spec = service.controller.design_snapshot(parts[2], require_spec=parts[3] == "design-spec")
+                saved_review = run["blackboard"].get("semantic_review")
+                if spec and saved_review:
+                    spec = apply_semantic_review(spec, saved_review)
                 if parts[3] == "design-spec":
                     self._json({"design_spec": spec, "source_run_id": parts[2]})
                 else:
@@ -250,6 +299,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             return True
         if len(parts) == 4:
             suffix = parts[3]
+            if suffix == "download":
+                filename, body = api.download_run_package(run_id)
+                self._send_file_bytes(filename, body, attachment=True)
+                return True
             if suffix == "roundtable":
                 self._json(api.execution_messages(run_id))
                 return True
@@ -290,6 +343,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             path = urlparse(self.path).path
             payload = self._payload()
             controller = self.service.controller
+            if path == "/api/history/delete":
+                self._json(self.service.delete_history(payload.get("entries")))
+                return
             if path == "/api/runs":
                 run = controller.create_run(
                     str(payload.get("idea") or ""),
@@ -385,12 +441,26 @@ class RequestHandler(BaseHTTPRequestHandler):
         except Exception as error:
             self._error(error)
 
+    def do_DELETE(self) -> None:
+        try:
+            parts = urlparse(self.path).path.strip("/").split("/")
+            if len(parts) == 3 and parts[:2] == ["api", "runs"]:
+                self._json(self.service.controller.delete_run(unquote(parts[2])))
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "task-runs"]:
+                self._json(self.service.task_api.delete_run(unquote(parts[2])))
+                return
+            self._json({"error": "API endpoint not found"}, 404)
+        except Exception as error:
+            self._error(error)
+
     def _task_post(self, path: str, payload: dict) -> bool:
         """任务编排写接口；返回 True 表示已处理。"""
         api = self.service.task_api
         parts = path.strip("/").split("/")
         if path == "/api/llm/config":
-            changes = {key: payload[key] for key in ("base_url", "model", "api_key", "timeout_seconds", "enabled") if key in payload}
+            fields = ("base_url", "model", "api_key", "timeout_seconds", "enabled", "max_output_tokens", "extra_body")
+            changes = {key: payload[key] for key in fields if key in payload}
             if "enabled" in changes:
                 changes["enabled"] = bool(changes["enabled"])
             self.service.llm_client.configure(**changes)
@@ -409,8 +479,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._json(api.create_run_from_spec(payload), 201)
             return True
         if path == "/api/task-runs/from-discussion":
-            run = self.service.controller.get(str(payload.get("discussion_run_id") or ""))
-            spec = r1_to_design_spec(run, self.service.baseline_history)
+            _, spec = self.service.controller.design_snapshot(str(payload.get("discussion_run_id") or ""))
+            assert spec is not None
             self._json(api.create_run_from_spec({
                 **payload,
                 "spec": spec,
@@ -459,6 +529,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             inside_run = file_path.relative_to(run_root)
             if inside_run.parts and inside_run.parts[0].casefold() == ".b06-evidence":
                 raise ValueError("private evidence")
+            if file_path.name.rstrip(". ").casefold().endswith(".exe"):
+                raise ValueError("executable downloads require acceptance")
         except ValueError:
             self._json({"error": "Resource not found"}, 404)
             return
@@ -501,13 +573,19 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._send_file(file_path)
 
     def _send_file(self, file_path: Path) -> None:
-        body = file_path.read_bytes()
+        self._send_file_bytes(file_path.name, file_path.read_bytes())
+
+    def _send_file_bytes(self, filename: str, body: bytes, *, attachment: bool = False) -> None:
         self.send_response(200)
-        content_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        content_type = "application/octet-stream" if attachment else mimetypes.guess_type(filename)[0] or "application/octet-stream"
         if content_type.startswith("text/") or content_type == "application/javascript":
             content_type += "; charset=utf-8"
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
         self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
@@ -540,7 +618,7 @@ def main() -> None:
         execution_mode=args.execution_mode,
         deliverables_root=deliverables_root,
     )
-    server = ThreadingHTTPServer((args.host, args.port), RequestHandler)
+    server = B02HTTPServer((args.host, args.port), RequestHandler)
     server.daemon_threads = True
     print(f"B02 WorkflowAgent: http://{args.host}:{args.port}/")
     print(f"Project root: {root}")

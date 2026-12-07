@@ -1,0 +1,37 @@
+{
+  "schema_version": "arithmetic-worksheet-manifest.v1",
+  "platform": "windows-x64",
+  "file_count": 6,
+  "files": [
+    {
+      "path": ".gitattributes",
+      "bytes": 76,
+      "sha256": "d53abe58ff423a118d6d784cba151772b38d2721bdd6fce2fadc1ef3db56e025"
+    },
+    {
+      "path": "ArithmeticWorksheet.exe",
+      "bytes": 877056,
+      "sha256": "777a4f5a0a4bec50f02354c156a208a38d919e690f3703125a84967c66b32a06"
+    },
+    {
+      "path": "licenses/WebView2-LICENSE.txt",
+      "bytes": 1487,
+      "sha256": "9995174528dba139ca753d02d8667dbec49f65ab17e65c643a914f2b58cfb4a2"
+    },
+    {
+      "path": "licenses/WebView2-NOTICE.txt",
+      "bytes": 3894,
+      "sha256": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90"
+    },
+    {
+      "path": "README.md",
+      "bytes": 1229,
+      "sha256": "28a26840bfc6904017ee57cc71548846c9c819f45786c52cf82c44b6cdc3627f"
+    },
+    {
+      "path": "source/index.html",
+      "bytes": 15413,
+      "sha256": "e4e255e78b5f99fa716572dc9d03685a61bfc6472c09e9bf8fe52d78fc2185b5"
+    }
+  ]
+}

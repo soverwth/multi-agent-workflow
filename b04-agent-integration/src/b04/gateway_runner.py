@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .evidence_bridge import SIGNED_LOG_DIR, build_evidence, evidence_context
+from .windows_package import WINDOWS_EXECUTABLE, WINDOWS_EXECUTABLE_KIND, build_windows_executable
 
 _RUN_ID = re.compile(r"^[A-Z0-9-]+$")
 _GENERIC_ERROR = "MODEL_OUTPUT_INVALID"
@@ -131,7 +132,10 @@ class ModelFileRunner:
                     for item in test_results if item["status"] != "PASS"
                 )
                 raise RuntimeError(f"CHECKS_FAILED: 本地声明式检查未通过: {detail[:2000]}")
-            artifacts = self._write_atomically(files, request, run_root)
+            delivery_files: dict[str, str | bytes] = dict(files)
+            if WINDOWS_EXECUTABLE in (request.get("write_scope") or []):
+                delivery_files[WINDOWS_EXECUTABLE] = build_windows_executable(files["index.html"])
+            artifacts = self._write_atomically(delivery_files, request, run_root)
             digest_source = "|".join(f"{item['path']}:{item['sha256']}" for item in artifacts)
             candidate_commit = _sha256(f"{run_id}:{request['task_id']}:{request['attempt_id']}:{digest_source}")[:12]
             output = self._result(
@@ -199,14 +203,19 @@ class ModelFileRunner:
                 "未实测项标记 UNVERIFIED，不得仅凭计划或验收基线把缺陷写成 closed。"
             ) + checks
         if "index.html" in write_scope:
+            packaging = (
+                "本地构建器会把 index.html 打包成 Windows x64 EXE。禁止在 files 里生成 EXE，"
+                "声明式 checks 检查网页和说明，本地构建器会独立校验二进制。"
+                if WINDOWS_EXECUTABLE in write_scope else ""
+            )
             return common + (
-                "这是最终网页交付：必须生成完整可运行的单页应用，内联 CSS/JS，不依赖外部资源，"
+                "必须生成完整可运行的单页应用，内联 CSS/JS，不依赖外部资源，"
                 "用表单、按钮、导航和本地状态实现需求核心交互，并生成允许范围内的交付说明。"
                 "所有按钮必须有实际行为，操作后立即更新本地状态与视图，禁止静态模型冒充功能。"
                 "为控制输出预算，index.html 不超过 15000 字符，交付说明不超过 1000 字符，"
                 "全部 files 内容不超过 16000 字符。使用紧凑样式和原生 JavaScript，功能优先于装饰；"
                 "不要重复粘贴 existing_artifacts 的正文，不要复述需求或生成计划外文件。"
-            ) + checks
+            ) + packaging + checks
         return common + (
             "其他实现任务优先生成独立可打开的 .html 功能页；契约任务生成准确 JSON/Markdown 契约。"
         ) + checks
@@ -247,6 +256,8 @@ class ModelFileRunner:
                 raise ValueError(f"PATH_OUT_OF_SCOPE: {error}") from error
             if path.split("/", 1)[0].casefold() == SIGNED_LOG_DIR:
                 raise ValueError(f"PATH_OUT_OF_SCOPE: {path} 属于内部签名证据目录")
+            if path.rstrip(". ").casefold().endswith(".exe"):
+                raise ValueError(f"PATH_OUT_OF_SCOPE: {path} 必须由本地构建器生成")
             if not assert_in_scope(path, list(request.get("write_scope") or [])):
                 raise ValueError(f"PATH_OUT_OF_SCOPE: {path} 不在 write_scope 内")
             if not isinstance(content, str) or not content.strip():
@@ -257,7 +268,8 @@ class ModelFileRunner:
             files[path] = content
         if total > self.max_output_chars:
             raise ValueError("MODEL_TRUNCATED: 文件内容超过本次输出预算")
-        if "index.html" in (request.get("write_scope") or []) and "index.html" not in files:
+        scope = request.get("write_scope") or []
+        if ("index.html" in scope or WINDOWS_EXECUTABLE in scope) and "index.html" not in files:
             raise ValueError("MODEL_OUTPUT_INVALID: 交付任务缺少 index.html")
         for path, content in files.items():
             self._validate_syntax(path, content)
@@ -377,7 +389,7 @@ class ModelFileRunner:
 
     @staticmethod
     def _write_atomically(
-        files: dict[str, str], request: dict[str, Any], run_root: Path
+        files: dict[str, str | bytes], request: dict[str, Any], run_root: Path
     ) -> list[dict[str, Any]]:
         backups: dict[Path, bytes | None] = {}
         try:
@@ -388,8 +400,8 @@ class ModelFileRunner:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 descriptor, temporary = tempfile.mkstemp(prefix=".runner-", dir=target.parent)
                 try:
-                    with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
-                        handle.write(content)
+                    with os.fdopen(descriptor, "wb") as handle:
+                        handle.write(content.encode("utf-8") if isinstance(content, str) else content)
                     os.replace(temporary, target)
                 finally:
                     if os.path.exists(temporary):
@@ -404,9 +416,10 @@ class ModelFileRunner:
         return [
             {
                 "path": relative,
-                "kind": "webpage" if relative.endswith((".html", ".htm")) else "file",
+                "kind": (WINDOWS_EXECUTABLE_KIND if relative == WINDOWS_EXECUTABLE
+                         else "webpage" if relative.endswith((".html", ".htm")) else "file"),
                 "sha256": _sha256(content),
-                "bytes": len(content.encode("utf-8")),
+                "bytes": len(content.encode("utf-8") if isinstance(content, str) else content),
             }
             for relative, content in sorted(files.items())
         ]
@@ -415,7 +428,8 @@ class ModelFileRunner:
     def _classify_error(error: Exception) -> tuple[str, str]:
         message = str(error)
         upper = message.upper()
-        for token in ("PATH_OUT_OF_SCOPE", "MODEL_EMPTY", "MODEL_TRUNCATED", "MODEL_DISABLED", "CHECKS_FAILED"):
+        for token in ("PATH_OUT_OF_SCOPE", "MODEL_EMPTY", "MODEL_TRUNCATED", "MODEL_DISABLED", "CHECKS_FAILED",
+                      "PACKAGE_UNAVAILABLE", "PACKAGE_FAILED"):
             if token in upper:
                 return token, message
         if "JSON" in upper or "JSONDECODEERROR" in type(error).__name__.upper():

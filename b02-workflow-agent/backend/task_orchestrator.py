@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterable
 from uuid import uuid4
 
 from .errors import WorkflowError
+from .history import OBSERVATION_TABLES, TASK_RUN_TABLES, delete_history_record
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -270,6 +271,32 @@ class TaskOrchestrator:
             # E-2：运行创建作为 run 级观测的起点。
             self._observe_run(run, "RUN_CREATED")
             return self.snapshot(identifier)
+
+    def delete_run(self, run_id: str, deliverables_root: Path, observation_store) -> dict[str, Any]:
+        if not self._lock.acquire(blocking=False):
+            raise TaskOrchestrationError("编排器正在处理任务，请稍后重试删除。", 409)
+        try:
+            with self._control_lock:
+                run = self.store.get_run(run_id)
+                if run and any(task["state"] in {"RUNNING", "REVIEWING"} for task in self.store.list_task_states(run_id)):
+                    raise TaskOrchestrationError("此运行仍有任务在执行或验收。", 409)
+                # Only these names can be used by the runner to create a deliverable.
+                local_names = (run_id,) if re.fullmatch(r"TASK-RUN-[A-Z0-9-]*", run_id) else ()
+                delete_history_record(
+                    run_id,
+                    record_exists=run is not None,
+                    root=deliverables_root,
+                    local_names=local_names,
+                    stores=(
+                        (self.store, TASK_RUN_TABLES),
+                        (self.conversation, ("conversation_messages",)),
+                        (observation_store, OBSERVATION_TABLES),
+                    ),
+                    directories=True,
+                )
+                return {"deleted": True, "run_id": run_id}
+        finally:
+            self._lock.release()
 
     def control_run(self, run_id: str, action: str) -> dict[str, str]:
         if action not in RUN_CONTROL_EVENTS:

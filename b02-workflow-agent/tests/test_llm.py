@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import json
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -54,6 +56,66 @@ class LlmAdapterTests(unittest.TestCase):
         public = client.config.public()
         self.assertTrue(public["key_configured"])
         self.assertNotIn("secret", json.dumps(public))
+
+    def test_end_to_end_deadline_releases_caller_even_when_socket_stays_open(self):
+        """socket 级超时对"持续缓慢返回"的服务端无效；必须有端到端总时长上限。"""
+        client = OpenAICompatibleClient(LLMConfig(
+            base_url="https://example.test", model="demo", api_key="secret", enabled=True, timeout_seconds=5.0,
+        ))
+        release = threading.Event()
+
+        def hang(*_args, **_kwargs):
+            release.wait(30)  # 模拟服务端一直不结束；由测试在断言后释放
+            return FakeResponse({"choices": [{"message": {"content": "{}"}}]})
+
+        started = time.perf_counter()
+        with patch("backend.llm.urlopen", side_effect=hang):
+            with self.assertRaisesRegex(AgentExecutionError, "超过 5 秒未完成"):
+                client.complete_json(system="system", user="user", context={"run_id": "R"})
+        elapsed = time.perf_counter() - started
+        release.set()
+        self.assertLess(elapsed, 20, "调用方必须在 deadline 后立即释放，而不是等 socket 结束")
+
+    def test_max_output_tokens_is_a_floor_and_extra_body_is_merged(self):
+        """强制思考的模型需要更大的 max_tokens 下限；厂商特有参数原样进请求体。"""
+        client = OpenAICompatibleClient(LLMConfig(
+            base_url="https://example.test", model="demo", api_key="secret", enabled=True,
+            max_output_tokens=16384, extra_body={"thinking": {"type": "enabled"}},
+        ))
+        captured: dict = {}
+
+        def capture(request, **_kwargs):
+            captured["payload"] = json.loads(request.data.decode("utf-8"))
+            return FakeResponse({"choices": [{"message": {"content": "{}"}}], "usage": {
+                "prompt_tokens": 10, "completion_tokens": 145,
+                "completion_tokens_details": {"reasoning_tokens": 133},
+            }})
+
+        with patch("backend.llm.urlopen", side_effect=capture):
+            client.complete_json(system="system", user="user", context={"run_id": "R", "max_tokens": 3000})
+        # 节点预算 3000 低于下限 16384 → 取 16384，给 reasoning 留出空间。
+        self.assertEqual(16384, captured["payload"]["max_tokens"])
+        self.assertEqual({"type": "enabled"}, captured["payload"]["thinking"])
+        self.assertEqual("json_object", captured["payload"]["response_format"]["type"])
+        # 调用方预算高于下限时尊重调用方。
+        with patch("backend.llm.urlopen", side_effect=capture):
+            client.complete_json(system="system", user="user", context={"run_id": "R", "max_tokens": 20000})
+        self.assertEqual(20000, captured["payload"]["max_tokens"])
+
+    def test_usage_records_reasoning_tokens_from_provider_shape(self):
+        client = OpenAICompatibleClient(LLMConfig(base_url="https://example.test", model="demo", api_key="secret", enabled=True))
+        payload = {"choices": [{"message": {"content": "{}"}}], "usage": {
+            "prompt_tokens": 39, "completion_tokens": 145,
+            "completion_tokens_details": {"reasoning_tokens": 133},
+        }}
+        with patch("backend.llm.urlopen", return_value=FakeResponse(payload)):
+            self.assertEqual({"input_tokens": 39, "output_tokens": 145, "reasoning_tokens": 133}, client._usage(payload))
+
+    def test_configure_rejects_non_object_extra_body(self):
+        client = OpenAICompatibleClient(LLMConfig(enabled=False))
+        with self.assertRaisesRegex(AgentExecutionError, "extra_body"):
+            client.configure(extra_body="[1,2]")
+        self.assertEqual({"thinking": {"type": "enabled"}}, client.configure(extra_body='{"thinking":{"type":"enabled"}}').extra_body)
 
     def test_local_fallback_changes_requirements_by_idea(self):
         gateway = RequirementGateway(OpenAICompatibleClient(LLMConfig(enabled=False)))
@@ -147,7 +209,7 @@ class LlmAdapterTests(unittest.TestCase):
         self.assertEqual(records[0]["output_hash"], records[1]["output_hash"])
         self.assertEqual(canonical_hash({"system": "system", "user": "user"}), records[0]["input_hash"])
         self.assertEqual(canonical_hash(first), records[0]["output_hash"])
-        self.assertEqual({"input_tokens": 12, "output_tokens": 5}, records[0]["usage"])
+        self.assertEqual({"input_tokens": 12, "output_tokens": 5, "reasoning_tokens": 0}, records[0]["usage"])
         self.assertGreaterEqual(records[0]["latency_ms"], 0)
         self.assertEqual("success", records[0]["status"])
         self.assertEqual("RUN-LLM-1", records[0]["run_id"])

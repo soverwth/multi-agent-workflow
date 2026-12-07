@@ -80,6 +80,10 @@ async function shoot(cdp, sessionId, url, path, prepare) {
   }, sid);
   await cdp.send('Page.navigate', { url }, sid);
   await sleep(2800);
+  await cdp.evaluate(`
+    [...document.querySelectorAll('.stage-item')].find((item) => item.textContent.includes('编排与执行')).click()
+  `, sid);
+  await sleep(900);
   if (prepare) {
     await cdp.evaluate(prepare, sid);
     await sleep(1500);

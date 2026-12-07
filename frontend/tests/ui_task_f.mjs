@@ -273,7 +273,7 @@ function mockPlan() {
   };
 }
 
-async function verifyPlan({ cdp, base, openPage, openStage, dragPointer, check, integration }) {
+export async function verifyPlan({ cdp, base, openPage, openStage, dragPointer, check, integration }) {
   console.log('\n[F-2 版本冲突与 F-5 交付预览]');
   const request = async (path, body) => {
     const response = await fetch(base + path, body && {
@@ -338,8 +338,21 @@ async function verifyPlan({ cdp, base, openPage, openStage, dragPointer, check, 
 
   const first = await draft(target);
   const second = await draft(alternate, alternate === target ? target : source);
+  await click(first, '.plan-view-switch button', '任务分解');
+  await waitFor(first, contains('.decomposition-view', '计划修订 v1'));
+  check(await first.evaluate('document.querySelectorAll(".decomposition-column").length === 3 && Boolean(document.querySelector(".decomposition-header select"))'),
+    '任务分解视图从计划读取需求、设计条目与任务节点');
+  const updatedGoal = '可视化任务节点的验收更新';
+  await first.evaluate(`Array.from(document.querySelectorAll('.decomposition-task')).find(item => item.querySelector('code').textContent === ${JSON.stringify(target)}).click()`);
+  await click(first, '.detail-panel button', '编辑节点');
+  await fill(first, '.task-node-editor textarea[name="goal"]', updatedGoal);
+  await click(first, '.task-node-editor button', '应用到草稿');
+  await waitFor(first, contains('.detail-goal', updatedGoal));
   await save(first);
   await waitFor(first, contains('.plan-view-switch', '已保存为 v2'));
+  await waitFor(first, contains('.decomposition-view', '计划修订 v2'));
+  const revisedRunId = await first.evaluate('document.querySelector(\'input[aria-label="任务运行编号"]\').value');
+  check(await first.evaluate(contains('.detail-goal', updatedGoal)), '保存后自动打开新计划并保留节点编辑');
   await save(second);
   await waitFor(second, contains('dialog[open]', '计划已更新到 v2，你的编辑基于 v1'));
   check(await second.evaluate(contains('.draft-badge', '未保存')), '真实双标签页冲突时保留草稿');
@@ -351,19 +364,20 @@ async function verifyPlan({ cdp, base, openPage, openStage, dragPointer, check, 
   await save(second);
   await waitFor(second, contains('.plan-view-switch', '已保存为 v3'));
   const latest = (await request(`${planRoute}?latest=true`)).plan.document;
+  check(latest.tasks.find((task) => task.task_id === target).goal === updatedGoal, '合并其他草稿时保留已保存的节点内容');
   check([target, alternate].every((id) => latest.tasks.find((task) => task.task_id === id).depends_on.includes(source)),
     '重新应用保留两次独立编辑并成功保存 v3');
   check((await request('/api/task-runs/' + runId)).run.plan_id === seed.plan.plan_id, '原运行仍关联旧计划');
 
   const previewRoot = process.env.B05_PREVIEW_TEST_ROOT;
   if (!previewRoot) throw new Error('请设置 B05_PREVIEW_TEST_ROOT 指向隔离的 B02 交付目录');
-  const previewPath = join(previewRoot, runId);
+  const previewPath = join(previewRoot, revisedRunId);
   await mkdir(previewPath, { recursive: true });
   await writeFile(join(previewPath, 'index.html'), '<html lang="zh"><body>F5 preview test</body></html>');
-  await waitFor(first, `fetch('/api/task-runs/${runId}').then(r => r.json()).then(({ run }) => Boolean(run.deliverable_url))`);
+  await waitFor(first, `fetch('/api/task-runs/${revisedRunId}').then(r => r.json()).then(({ run }) => Boolean(run.deliverable_url))`);
   await openStage(first, '成果交付');
   const href = await waitFor(first, 'document.querySelector(\'.page-head-actions a[target="_blank"]\')?.href');
-  check(href === `${base}/preview/${runId}/`, '预览链接指向 B02 并在新标签打开');
+  check(href === `${base}/preview/${revisedRunId}/`, '预览链接指向新计划的运行并在新标签打开');
   await first.send('Page.bringToFront');
   const { x, y } = await evaluate(first, () => {
     const box = document.querySelector('.page-head-actions a[target="_blank"]').getBoundingClientRect();

@@ -1,7 +1,7 @@
 # 参考项目调研：其他三组的 SE Workflow 项目（实跑对比）
 
 > 调研日期：2026-11-27。三个项目均**实际启动、实际跑通主链路、实际执行其自带测试**，本文所有数字来自运行输出，不是从 README 抄的。
-> 调研目录：`D:\School\SE wf\Other\{SE-Development-Process-Agent, SE-lib, SE-TeamPrjoect}`。
+> 调研仓库包括 `SE-Development-Process-Agent`、`SE-lib`、`SE-TeamPrjoect`。
 > 结论只用于课程内的设计借鉴，不复制代码。SE-lib 的更早一次调研见 `REFERENCE_PROJECTS.md`。
 
 ---

@@ -22,6 +22,10 @@ class BlackboardStore:
             raise WorkflowError("运行编号不合法。", 404)
         return self.data_dir / f"{run_id}.json"
 
+    def history_filenames(self, run_id: str) -> tuple[str, str]:
+        path = self._path(run_id)
+        return path.name, path.with_suffix(".tmp").name
+
     def save(self, run: dict) -> None:
         with self._lock:
             path = self._path(run["run_id"])
@@ -40,14 +44,18 @@ class BlackboardStore:
 
     def get(self, run_id: str) -> dict:
         path = self._path(run_id)
-        if not path.exists():
-            raise WorkflowError("讨论运行不存在。", 404)
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError as error:
+            raise WorkflowError("讨论运行不存在。", 404) from error
 
     def list(self) -> list[dict]:
         runs = []
         for path in self.data_dir.glob("RUN-*.json"):
-            run = json.loads(path.read_text(encoding="utf-8"))
+            try:
+                run = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
             runs.append({
                 "run_id": run["run_id"], "idea": run["idea"], "stage": run["stage"],
                 "status": run["status"], "round": run["round"], "updated_at": run["updated_at"],
