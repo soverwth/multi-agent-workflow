@@ -46,6 +46,8 @@ class ApplicationService:
         self.frontend_root = (frontend_root or root.parent / "frontend" / "dist").resolve()
         self.events = WorkflowEventHub()
         self.llm_client = OpenAICompatibleClient()
+        from .model_settings import restore
+        restore(self.llm_client, root / "data" / "llm-settings.json")
         from .llm_journal import ModelRequestJournal
         self.llm_client.request_journal = ModelRequestJournal(root / "data" / "model-request-journal.db")
         self.conversation = ConversationStore(root / "data" / "conversation.db")
@@ -397,10 +399,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         api = self.service.task_api
         parts = path.strip("/").split("/")
         if path == "/api/llm/config":
-            changes = {key: payload[key] for key in ("base_url", "model", "api_key", "timeout_seconds", "enabled") if key in payload}
+            changes = {key: payload[key] for key in ("base_url", "model", "api_key", "timeout_seconds", "enabled", "max_output_tokens", "output_token_limit", "output_token_parameter", "max_continuations") if key in payload}
             if "enabled" in changes:
                 changes["enabled"] = bool(changes["enabled"])
             self.service.llm_client.configure(**changes)
+            from .model_settings import persist
+            persist(self.service.llm_client, self.service.root / "data" / "llm-settings.json")
             self._json({"llm": self.service.llm_client.config.public(), "runner": self.service.task_api.runner_model_status()})
             return True
         if path == "/api/task-plans/load":

@@ -169,6 +169,7 @@ function App() {
   const [llmApiKey, setLlmApiKey] = useState('');
   const [llmBaseUrl, setLlmBaseUrl] = useState('https://api.deepseek.com');
   const [llmModel, setLlmModel] = useState('deepseek-chat');
+  const [llmOutputBudget, setLlmOutputBudget] = useState('');
   const [llmSaving, setLlmSaving] = useState(false);
 
   const isReal = source === 'real';
@@ -234,6 +235,7 @@ function App() {
         if (cancelled) return;
         setLlmConfig(config);
         setLlmBaseUrl(config.base_url);
+        setLlmOutputBudget(config.max_output_tokens?.toString() ?? "");
         setLlmModel(config.model);
       })
       .catch(() => { if (!cancelled) setLlmConfig(null); });
@@ -586,7 +588,8 @@ function App() {
       const updated = await updateLlmConfig(apiBase, {
         base_url: llmBaseUrl,
         model: llmModel,
-        api_key: llmApiKey,
+        ...(llmApiKey.trim() ? { api_key: llmApiKey } : {}),
+        max_output_tokens: llmOutputBudget ? Number(llmOutputBudget) : null,
         enabled: true,
       });
       setLlmConfig(updated);
@@ -596,7 +599,7 @@ function App() {
     } finally {
       setLlmSaving(false);
     }
-  }, [apiBase, llmApiKey, llmBaseUrl, llmModel]);
+  }, [apiBase, llmApiKey, llmBaseUrl, llmModel, llmOutputBudget]);
 
   // 导出上下文在"点击导出时"构造：时间戳必须反映真实导出时刻，
   // 不能在渲染期求值（否则每次重渲染都会变，且违反 React 纯函数约束）。
@@ -986,13 +989,13 @@ function App() {
                   <input
                     aria-label="模型 API 地址"
                     value={llmBaseUrl}
-                    onChange={(event) => setLlmBaseUrl(event.target.value)}
+                    onChange={(event) => { setLlmBaseUrl(event.target.value); setLlmOutputBudget(''); }}
                     placeholder="https://api.deepseek.com"
                   />
                   <input
                     aria-label="模型名称"
                     value={llmModel}
-                    onChange={(event) => setLlmModel(event.target.value)}
+                    onChange={(event) => { setLlmModel(event.target.value); setLlmOutputBudget(''); }}
                     placeholder="deepseek-chat"
                   />
                   <input
@@ -1002,7 +1005,13 @@ function App() {
                     onChange={(event) => setLlmApiKey(event.target.value)}
                     placeholder={llmConfig?.key_configured ? '已配置，输入新 Key 可替换' : '输入 API Key'}
                   />
-                  <button type="button" onClick={() => void handleSaveLlmConfig()} disabled={llmSaving || !llmApiKey.trim()}>
+                  <input aria-label="模型默认输出额度" type="number" min="1" step="1"
+                    value={llmOutputBudget} onChange={(event) => setLlmOutputBudget(event.target.value)}
+                    placeholder="输出额度自动适配模型" />
+                  {llmConfig?.effective_max_output_tokens && (
+                    <span>已生效输出额度 {llmConfig.effective_max_output_tokens}，上限 {llmConfig.effective_output_token_limit}</span>
+                  )}
+                  <button type="button" onClick={() => void handleSaveLlmConfig()} disabled={llmSaving || (!llmApiKey.trim() && !llmConfig?.key_configured)}>
                     {llmSaving ? '保存中…' : '保存并启用'}
                   </button>
                 </div>

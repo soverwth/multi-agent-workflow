@@ -125,6 +125,8 @@ class ModelFileRunner:
                     "max_tokens": 8192,
                 },
             )
+            from workflow_runtime.agent_output import adapt_output
+            result = adapt_output(result, context={"output_contract":"file_runner"}, request=request)
             files = self._validate_files(result, request)
             available = self._available_contents(files, run_root)
             test_results = self._run_checks(result.get("checks"), request, available)

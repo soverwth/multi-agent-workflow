@@ -51,7 +51,7 @@ def test_runtime_enable_switch_disable_reaches_same_runner_without_environment_c
         assert result["status"] == "SUCCEEDED", result
         payload = json.loads(send.call_args.args[0].data)
         assert payload["model"] == "deepseek-v4.1-flash-1017"
-        assert payload["max_tokens"] == 8192
+        assert payload["max_completion_tokens"] == 16384
         assert send.call_args.args[0].get_header("Authorization") == "Bearer private-fixture"
         assert result["model_configuration"]["configuration_source"] == "shared_runtime_client"
         assert result["model_configuration"]["process_id"] == os.getpid()
