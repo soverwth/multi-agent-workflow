@@ -46,6 +46,8 @@ class ApplicationService:
         self.frontend_root = (frontend_root or root.parent / "frontend" / "dist").resolve()
         self.events = WorkflowEventHub()
         self.llm_client = OpenAICompatibleClient()
+        from .llm_journal import ModelRequestJournal
+        self.llm_client.request_journal = ModelRequestJournal(root / "data" / "model-request-journal.db")
         self.conversation = ConversationStore(root / "data" / "conversation.db")
         from b03_implementation.baseline_history import BaselineHistory  # type: ignore[import-not-found]
 

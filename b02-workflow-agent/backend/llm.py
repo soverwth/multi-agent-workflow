@@ -25,7 +25,9 @@ if str(REPO_ROOT) not in sys.path:
 
 from workflow_runtime.canonical import canonical_hash
 
-from .errors import AgentExecutionError
+from .errors import AgentExecutionError, ModelAPIError, ModelRequestTimeout
+from .llm_journal import journaled_request
+from .llm_transport import classify
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -81,6 +83,7 @@ class OpenAICompatibleClient:
         model_call_recorder: Callable[[dict[str, Any]], Any] | None = None,
     ):
         self.config = config or LLMConfig.from_env()
+        self.request_journal = None
         self.model_call_recorder = model_call_recorder
 
     def set_model_call_recorder(self, recorder: Callable[[dict[str, Any]], Any] | None) -> None:
@@ -162,6 +165,7 @@ class OpenAICompatibleClient:
             "output_tokens": int(usage.get("output_tokens", usage.get("completion_tokens", 0)) or 0),
         }
 
+    @journaled_request
     def complete_json(
         self,
         *,
@@ -200,10 +204,12 @@ class OpenAICompatibleClient:
                 with urlopen(request, timeout=self.config.timeout_seconds) as response:
                     body = json.loads(response.read().decode("utf-8"))
             except HTTPError as error:
-                detail = error.read().decode("utf-8", errors="replace")[:500]
-                raise AgentExecutionError(f"大模型 API 返回 HTTP {error.code}: {detail}") from error
+                raise classify(error, api_key=self.config.api_key) from error
             except (URLError, TimeoutError, OSError) as error:
-                raise AgentExecutionError(f"大模型 API 连接失败: {error}") from error
+                cause = error.reason if isinstance(error, URLError) else error
+                if isinstance(cause, TimeoutError):
+                    raise ModelRequestTimeout(attempts=1, timeout_seconds=self.config.timeout_seconds, phase="connection_or_headers") from error
+                raise classify(error, api_key=self.config.api_key) from error
             except json.JSONDecodeError as error:
                 raise AgentExecutionError("大模型 API 返回的不是合法 JSON。") from error
 
@@ -213,7 +219,7 @@ class OpenAICompatibleClient:
                 if choice.get("finish_reason") == "length":
                     raise AgentExecutionError(
                         "大模型输出达到 max_tokens 上限，JSON 不完整；请缩小批次或提高输出额度。"
-                        f"输出前缀: {str(content)[:300]}"
+                        "未将截断内容传入下游。"
                     )
             except (KeyError, IndexError, TypeError) as error:
                 raise AgentExecutionError("大模型 API 响应缺少 choices[0].message.content。") from error
@@ -225,7 +231,7 @@ class OpenAICompatibleClient:
             try:
                 result = json.loads(text)
             except json.JSONDecodeError as error:
-                raise AgentExecutionError(f"大模型输出不是合法 JSON: {text[:300]}") from error
+                raise AgentExecutionError("大模型输出不是合法 JSON，原始响应未写入错误文本。") from error
             if not isinstance(result, dict):
                 raise AgentExecutionError("大模型输出必须是 JSON 对象。")
             self._record_model_call(
