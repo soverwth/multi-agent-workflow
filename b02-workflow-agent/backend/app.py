@@ -164,7 +164,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._json({"stages": STAGES, "transitions": TRANSITIONS, "pseudocode": PSEUDOCODE, "roles": list(ROLES)})
                 return
             if path == "/api/llm/config":
-                self._json({"llm": service.llm_client.config.public()})
+                self._json({"llm": service.llm_client.config.public(), "runner": service.task_api.runner_model_status()})
                 return
             if path == "/api/runs":
                 self._json({"runs": service.controller.store.list()})
@@ -399,7 +399,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             if "enabled" in changes:
                 changes["enabled"] = bool(changes["enabled"])
             self.service.llm_client.configure(**changes)
-            self._json({"llm": self.service.llm_client.config.public()})
+            self._json({"llm": self.service.llm_client.config.public(), "runner": self.service.task_api.runner_model_status()})
             return True
         if path == "/api/task-plans/load":
             self._json(api.load_plan(payload), 201)

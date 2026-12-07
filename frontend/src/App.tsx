@@ -228,13 +228,21 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     void fetchLlmConfig(apiBase)
       .then((config) => {
+        if (cancelled) return;
         setLlmConfig(config);
         setLlmBaseUrl(config.base_url);
         setLlmModel(config.model);
       })
-      .catch(() => setLlmConfig(null));
+      .catch(() => { if (!cancelled) setLlmConfig(null); });
+    const timer = window.setInterval(() => {
+      void fetchLlmConfig(apiBase).then((config) => {
+        if (!cancelled) setLlmConfig(config);
+      }).catch(() => { if (!cancelled) setLlmConfig(null); });
+    }, 5000);
+    return () => { cancelled = true; window.clearInterval(timer); };
   }, [apiBase]);
 
   // 讨论阶段与消息都读取真实接口；接口尚未合入时保留空态，不生成前端假记录。
@@ -764,7 +772,7 @@ function App() {
                     <p>一句话描述你想做的产品。讨论开始后，你随时可以在「需求讨论」页补充想法，流程不会因为等你而暂停。</p>
                   </div>
                   <span className={`badge ${llmConfig?.enabled ? 'ready' : 'local'}`}>
-                    <i />{llmConfig?.enabled ? `模型已连接 · ${llmConfig.model}` : '离线演示'}
+                    <i />{llmConfig?.enabled ? `${llmConfig.runner?.ready ? '模型与 Runner 已就绪' : '模型已启用，Runner 未就绪'} · ${llmConfig.model}` : llmConfig ? '模型未启用' : '模型状态未同步'}
                   </span>
                 </div>
 
@@ -929,7 +937,7 @@ function App() {
                 </div>
                 <div className="page-head-actions">
                   <span className={`badge ${llmConfig?.enabled ? 'ready' : 'local'}`}>
-                    <i />{llmConfig?.enabled ? `模型已连接 · ${llmConfig.model}` : '离线演示'}
+                    <i />{llmConfig?.enabled ? `${llmConfig.runner?.ready ? '模型与 Runner 已就绪' : '模型已启用，Runner 未就绪'} · ${llmConfig.model}` : llmConfig ? '模型未启用' : '模型状态未同步'}
                   </span>
                 </div>
               </div>

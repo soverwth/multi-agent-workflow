@@ -104,6 +104,11 @@ class OpenAICompatibleClient:
         self.config = replace(self.config, **values)
         return self.config
 
+    def snapshot(self):
+        client = type(self)(config=self.config, model_call_recorder=self.model_call_recorder)
+        client.request_journal = getattr(self, "request_journal", None)
+        return client
+
     def enabled(self) -> bool:
         return bool(self.config.enabled and self.config.api_key and self.config.base_url and self.config.model)
 

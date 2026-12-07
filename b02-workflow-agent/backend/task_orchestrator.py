@@ -1247,18 +1247,13 @@ class TaskOrchestrator:
                 "大模型 api 连接失败", "the read operation timed out",
                 "model api timeout", "model_api_timeout",
                 "大模型输出达到 max_tokens 上限",
+                "model_disabled",
             )
             if not any(marker in reason.lower() for marker in technical_markers):
                 raise TaskOrchestrationError(f"{task_id} 不是可识别的模型技术故障，拒绝恢复。", 409)
 
-            finished = now_iso()
-            self.store.record_attempt(
-                run_id, task_id,
-                attempt_id=record["attempt_id"], retry_count=record["retry_count"],
-                state="TECHNICAL_RECOVERY", started_at=record.get("started_at"),
-                finished_at=finished, reason=f"technical_recovery:{reason}",
-                candidate_commit=record.get("candidate_commit"),
-            )
+            # TASK_READY records the recovery decision. The failed attempt row
+            # remains immutable so infrastructure recovery preserves its evidence.
             self._transition(
                 run, task_id, "READY", event_type="TASK_READY",
                 payload={
