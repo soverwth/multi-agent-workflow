@@ -81,6 +81,7 @@ class ApplicationService:
             conversation=self.conversation,
             baseline_history=self.baseline_history,
         )
+        self.task_api.development_gate = self.controller.require_prd_confirmation
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -352,6 +353,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     run = controller.recover(run_id, str(payload.get("expected_event_id") or ""))
                 elif action == "human-decision":
                     run = controller.resolve_human_decision(run_id, str(payload.get("decision") or ""))
+                elif action == "confirm-prd":
+                    run = controller.confirm_prd(run_id, payload)
+                    self._json({"run": run, "prd": build_prd_document(run)})
+                    return
                 elif action == "confirm":
                     roles = payload.get("roles")
                     run = controller.confirm_requirements(run_id, roles if roles else None)

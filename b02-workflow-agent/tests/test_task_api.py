@@ -24,7 +24,14 @@ REPO = ROOT.parent
 sys.path.insert(0, str(ROOT))
 
 from backend.adapters import ROLES  # noqa: E402
+from backend.prd import build_prd_document
 from backend.app import ApplicationService, RequestHandler  # noqa: E402
+
+def confirm_current_prd(controller, run_id):
+    document = build_prd_document(controller.get(run_id))
+    controller.confirm_prd(run_id, {"expected_revision": document["revision"],
+                                    "expected_content_sha256": document["content_sha256"], "confirmed": True})
+
 
 PLAN_FIXTURE = REPO / "b01-spec-planner" / "docs" / "fixtures" / "campus-lost-found.plan.json"
 
@@ -192,6 +199,7 @@ class TaskApiTests(unittest.TestCase):
         discussion = RequestHandler.service.controller.create_run("制作一个通用协作系统")
         discussion = RequestHandler.service.controller.run_until_control_point(discussion["run_id"])
         RequestHandler.service.controller.confirm_requirements(discussion["run_id"], list(ROLES))
+        confirm_current_prd(RequestHandler.service.controller, discussion["run_id"])
         status, body = self.call("GET", f"/api/runs/{discussion['run_id']}/design-spec")
         self.assertEqual(status, 200)
         self.assertEqual(discussion["run_id"], body["design_spec"]["phase1_source"]["run_id"])
@@ -236,6 +244,7 @@ class TaskApiTests(unittest.TestCase):
         for part in ("接口定义", "请求字段", "响应字段", "数据模型", "验收用例", "待语义确认", raw["baseline"]["sha256"]):
             self.assertIn(part, snapshot["design"]["markdown"])
         self.assertIn("video\\_file", snapshot["design"]["markdown"])
+        confirm_current_prd(controller, created["run_id"])
         self.assertEqual(201, self.call("POST", "/api/task-runs/from-discussion", {"discussion_run_id": created["run_id"]})[0])
 
         payload = {
@@ -337,6 +346,7 @@ class TaskApiTests(unittest.TestCase):
             discussion = RequestHandler.service.controller.create_run(idea)
             RequestHandler.service.controller.run_until_control_point(discussion["run_id"])
             RequestHandler.service.controller.confirm_requirements(discussion["run_id"], list(ROLES))
+            confirm_current_prd(RequestHandler.service.controller, discussion["run_id"])
             status, body = self.call(
                 "POST",
                 "/api/task-runs/from-discussion",

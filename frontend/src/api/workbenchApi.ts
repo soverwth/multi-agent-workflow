@@ -34,6 +34,15 @@ export interface PrdVersion {
   confirmed_by: string[];
   edited_at: string;
   note: string;
+  content_sha256?: string;
+  confirmation_status?: 'CONFIRMED' | 'UNCONFIRMED';
+  user_confirmation?: {
+    revision: number;
+    content_sha256: string;
+    status: 'CONFIRMED';
+    confirmed_at: string;
+    confirmed_by: string;
+  } | null;
 }
 
 export interface PrdDocument extends PrdVersion {
@@ -436,6 +445,13 @@ export function updatePrdDocument(
   payload: UpdatePrdPayload,
 ): Promise<{ run: DiscussionRun; prd: PrdDocument }> {
   return sendJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/prd`, 'PATCH', payload);
+}
+
+export function confirmPrdDocument(baseUrl: string, runId: string, revision: number, contentHash: string) {
+  return postJson<{ run: DiscussionRun; prd: PrdDocument }>(
+    `${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/confirm-prd`,
+    { expected_revision: revision, expected_content_sha256: contentHash, confirmed: true },
+  );
 }
 
 /** 导出独立 PRD，不包含讨论事件、流程伪代码或执行日志。 */

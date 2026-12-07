@@ -9,7 +9,7 @@ from uuid import uuid4
 from .adapters import ROLES, ConsensusEvaluator, LocalAgentGateway, RequirementGateway, r1_content_hash, specification_texts
 from .contract_consistency import find_issues, repair
 from .errors import AgentExecutionError, InvalidTransition, WorkflowError
-from .prd import current_prd_revision, prd_snapshot
+from .prd import current_prd_revision, prd_snapshot, require_confirmed_prd
 from .store import BlackboardStore
 
 ROUNDTABLE_ACTIONS = ("call_on", "follow_up", "demand_evidence", "debate")
@@ -1010,6 +1010,60 @@ class DiscussionController:
                 "r1_id": (board.get("r1") or {}).get("r1_id"),
             })
             return run
+
+    def confirm_prd(self, run_id: str, payload: dict) -> dict:
+        with self._lock:
+            run = self.store.get(run_id)
+            current = prd_snapshot(run)
+            if (type(payload.get("expected_revision")) is not int
+                or payload["expected_revision"] != current["revision"]
+                or payload.get("expected_content_sha256") != current["content_sha256"]):
+                raise WorkflowError("PRD 版本或内容已更新，请刷新后重新查看确认摘要。", 409)
+            if payload.get("confirmed") is not True:
+                raise WorkflowError("请查看确认摘要并完成二次确认。")
+            if not current["requirements"] or any(not item.get("description") or not item.get("acceptance")
+                                                  for item in current["requirements"]):
+                raise WorkflowError("PRD 缺少完整需求或验收条件，无法确认。")
+            if current["confirmation_status"] == "CONFIRMED":
+                return run
+            board = run["blackboard"]
+            timestamp = now_iso()
+            record = {"revision": current["revision"], "content_sha256": current["content_sha256"],
+                      "status": "CONFIRMED", "confirmed_at": timestamp, "confirmed_by": "user"}
+            board.setdefault("prd_confirmations", {})[str(current["revision"])] = record
+            if not board.get("r1"):
+                draft = board.get("requirements_draft") or {}
+                content = {
+                    "version": "R1", "requirements": [{**item, "status": "CONFIRMED"} for item in current["requirements"]],
+                    "generation_source": "user-edit", "decision_refs": list(draft.get("decision_refs") or []),
+                    "scope": current["scope"],
+                }
+                digest = r1_content_hash(content)
+                board["r1"] = {**content, "r1_id": f"R1-{digest[:12]}", "revision": current["revision"],
+                               "sha256": digest, "status": "CONFIRMED", "confirmed_by": ["user"],
+                               "edited_at": current["edited_at"], "agent_confirmed_by": []}
+                board["prd_revision"] = current["revision"]
+                run.update(stage="COMPLETED", status="COMPLETED")
+            history = board.setdefault("prd_versions", [])
+            confirmed_snapshot = prd_snapshot(run, note=current["note"], edited_at=current["edited_at"])
+            for index, version in enumerate(history):
+                if version["revision"] == current["revision"]:
+                    history[index] = confirmed_snapshot
+                    break
+            else:
+                history.append(confirmed_snapshot)
+            self._record(run, "PRD_USER_CONFIRMED", record)
+            return run
+
+    def require_prd_confirmation(self, source: dict) -> None:
+        run_id = source.get("run_id")
+        if not run_id:
+            return
+        run = self.store.get(run_id)
+        require_confirmed_prd(run)
+        expected_hash = source.get("r1_sha256")
+        if expected_hash and expected_hash != (run["blackboard"].get("r1") or {}).get("sha256"):
+            raise WorkflowError("开发计划关联旧 PRD 基线，请使用当前已确认版本重新创建计划。", 409)
 
     def confirm_requirements(self, run_id: str, roles: list[str] | None = None) -> dict:
         with self._lock:
