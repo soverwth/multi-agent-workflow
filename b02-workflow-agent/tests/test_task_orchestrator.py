@@ -1165,7 +1165,7 @@ class InterruptedRecoveryTests(OrchestratorTestCase):
         ready = self.task(orchestrator, "TASK-RUN-TEST", "T01")
         self.assertEqual("READY", ready["state"])
         self.assertEqual(1, ready["retry_count"])
-        self.assertEqual("TECHNICAL_RECOVERY", ready["attempts"][-1]["state"])
+        self.assertEqual("FAILED", ready["attempts"][-1]["state"])
         self.assertEqual("WAITING_DEPENDENCY", self.task(orchestrator, "TASK-RUN-TEST", "T02")["state"])
         self.assertTrue(orchestrator.replay("TASK-RUN-TEST")["consistent"])
 
@@ -1196,6 +1196,22 @@ class InterruptedRecoveryTests(OrchestratorTestCase):
         final = orchestrator.run("TASK-RUN-TEST", max_steps=5)["run"]
         self.assertEqual("SUCCEEDED", final["status"])
         self.assertTrue(orchestrator.replay("TASK-RUN-TEST")["consistent"])
+
+    def test_model_disabled_history_is_recoverable_without_dispatch_or_erasing_attempts(self):
+        calls = []
+        def executor(request):
+            calls.append(request["task_id"])
+            return execution_result(request, status="FAILED", error="MODEL_DISABLED: model not configured")
+        orchestrator, _ = self.loaded_run([make_task("T04", retry_budget=2)], executor=executor)
+        orchestrator.run("TASK-RUN-TEST", max_steps=10)
+        self.assertEqual(["T04"] * 3, calls)
+        failed = self.task(orchestrator, "TASK-RUN-TEST", "T04")
+        recovered = orchestrator.recover_technical_failure("TASK-RUN-TEST", "T04")
+        self.assertEqual(4, recovered["next_attempt_id"])
+        self.assertEqual(["T04"] * 3, calls)
+        ready = self.task(orchestrator, "TASK-RUN-TEST", "T04")
+        self.assertEqual("READY", ready["state"])
+        self.assertEqual(failed["attempts"], ready["attempts"])
 
     def test_ordinary_invalid_json_cannot_use_output_budget_recovery(self):
         orchestrator, _ = self.loaded_run(

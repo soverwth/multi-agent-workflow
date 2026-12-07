@@ -14,7 +14,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from workflow_runtime.canonical import canonical_hash
 
-from .errors import AgentExecutionError, WorkflowError
+from .errors import WorkflowError, ModelOutputError, AgentExecutionError
+from workflow_runtime.agent_output import adapt_output, OutputCompatibilityError
 from .llm import OpenAICompatibleClient
 from .requirement_templates import local_requirements
 
@@ -37,11 +38,16 @@ class LocalAgentGateway:
     def _complete(self, *, system: str, user: dict, context: dict) -> dict:
         if not context.get("run_id"):
             raise AgentExecutionError("模型调用缺少 run_id，无法建立可追溯工件。")
-        return self.llm_client.complete_json(
+        complete = self.llm_client.complete_json_stream if context.get("stream") else self.llm_client.complete_json
+        result = complete(
             system=system,
             user=json.dumps(user, ensure_ascii=False),
             context=context,
         )
+        try:
+            return adapt_output(result, context=context, request=user)
+        except OutputCompatibilityError as error:
+            raise ModelOutputError(str(error)) from error
 
     @staticmethod
     def _parallel_roles(call):
@@ -366,10 +372,13 @@ class LocalAgentGateway:
                     "run_id": str(blackboard.get("run_id") or ""),
                     "node_id": "CRITIQUE", "role": role, "max_tokens": 3000,
                 }
-                result = self._complete(system=system, user=user, context=context)
+                result = None
                 try:
+                    result = self._complete(system=system, user=user, context=context)
                     return normalize(role, result)
                 except AgentExecutionError as error:
+                    if result is None and not isinstance(error, ModelOutputError):
+                        raise
                     retry = self._complete(
                         system=system,
                         user={**user, "schema_error": str(error), "previous_result": result},

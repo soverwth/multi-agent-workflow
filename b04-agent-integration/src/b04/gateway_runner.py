@@ -102,15 +102,18 @@ class ModelFileRunner:
         started_at = _now()
         started = time.perf_counter()
         test_results: list[dict[str, Any]] = []
+        snapshot = getattr(self.llm_client, "snapshot", None)
+        client = snapshot() if callable(snapshot) else self.llm_client
+        configuration = self.describe(client=client)
         try:
             run_id = str(request.get("run_id") or "")
             if not _RUN_ID.fullmatch(run_id):
                 raise ValueError("run_id 只能包含大写字母、数字和连字符")
-            if not self.llm_client.enabled():
+            if not client.enabled():
                 raise RuntimeError("MODEL_DISABLED: runner 模式需要已启用的真实模型")
             run_root = (self.deliverables_root / run_id).resolve()
             run_root.relative_to(self.deliverables_root)
-            result = self.llm_client.complete_json(
+            result = client.complete_json(
                 system=self._system_prompt(request),
                 user=json.dumps(self._user_payload(request, run_root), ensure_ascii=False),
                 context={
@@ -122,6 +125,8 @@ class ModelFileRunner:
                     "max_tokens": 8192,
                 },
             )
+            from workflow_runtime.agent_output import adapt_output
+            result = adapt_output(result, context={"output_contract":"file_runner"}, request=request)
             files = self._validate_files(result, request)
             available = self._available_contents(files, run_root)
             test_results = self._run_checks(result.get("checks"), request, available)
@@ -138,6 +143,7 @@ class ModelFileRunner:
                 request, started_at, started, status="SUCCEEDED", artifacts=artifacts,
                 candidate_commit=candidate_commit, test_results=test_results,
             )
+            output["model_configuration"] = configuration
             suite_path = os.environ.get("B06_EVIDENCE_SUITE", "").strip()
             if suite_path and request.get("required_test_ids"):
                 try:
@@ -156,10 +162,21 @@ class ModelFileRunner:
             return output
         except Exception as error:
             code, message = self._classify_error(error)
-            return self._result(
+            output = self._result(
                 request, started_at, started, status="FAILED", artifacts=[],
                 test_results=test_results, code=code, message=message,
             )
+
+            output["model_configuration"] = configuration
+            return output
+
+    def describe(self, *, client=None):
+        client = client if client is not None else self.llm_client
+        config = getattr(client, "config", None)
+        public = config.public() if config is not None and callable(getattr(config, "public", None)) else {}
+        return {**public, "enabled": bool(client.enabled()), "ready": bool(client.enabled()),
+                "model": getattr(config, "model", None), "configuration_source": "shared_runtime_client",
+                "execution_process": "backend", "process_id": os.getpid()}
 
     @staticmethod
     def _system_prompt(request: dict[str, Any]) -> str:

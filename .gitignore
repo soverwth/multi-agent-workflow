@@ -23,3 +23,7 @@ _measure.py
 
 # 文档打包产物：成员直接读 docs/ 下的 Markdown，不入库二进制压缩包
 *.zip
+
+# Process-local model configuration and runtime evidence
+/b02-workflow-agent/data/llm-settings.json
+/audit-artifacts/

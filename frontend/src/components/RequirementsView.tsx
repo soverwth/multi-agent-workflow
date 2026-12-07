@@ -3,6 +3,7 @@ import {
   getDiscussionRun,
   getSpecificationReview,
   getVisualization,
+  confirmPrdDocument,
   listDiscussionRuns,
   refineDesignContract,
   reviewDesignSemantics,
@@ -20,6 +21,7 @@ import {
 import type { DataSource } from '../types/task';
 import { downloadSpecification } from '../utils/export';
 import { SpecificationBlocks, SpecificationDocumentView } from './SpecificationDocumentView';
+import { PrdConfirmationDialog } from './PrdConfirmationDialog';
 
 interface Props {
   apiBase: string;
@@ -170,8 +172,11 @@ export function RequirementsView({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [editor, setEditor] = useState<PrdEditorState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<PrdDocument | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const detail = loadedRun?.run_id === selectedRunId ? loadedRun : null;
   const prd = loadedPrd?.run_id === selectedRunId ? loadedPrd : null;
+  const userConfirmed = prd?.confirmation_status === 'CONFIRMED';
   const specification = loadedReview?.run_id === selectedRunId && loadedReview.prd.revision === prd?.revision ? loadedReview : null;
   const loading = isReal && Boolean(selectedRunId) && !detail && !error;
 
@@ -205,6 +210,7 @@ export function RequirementsView({
         setVisualization(visualData);
         setExpanded(new Set(review.prd.requirements.map((item) => item.req_id)));
         setEditor(null);
+        setConfirmTarget(null);
         setActiveTab('document');
         setError('');
         setNotice('');
@@ -324,6 +330,29 @@ export function RequirementsView({
     }
   };
 
+  const handleConfirmPrd = async () => {
+    if (!confirmTarget?.content_sha256 || confirming) return;
+    setConfirming(true);
+    setError('');
+    try {
+      const result = await confirmPrdDocument(
+        apiBase, confirmTarget.run_id, confirmTarget.revision, confirmTarget.content_sha256,
+      );
+      setDetail(result.run);
+      setPrd(result.prd);
+      setReview(null);
+      setConfirmTarget(null);
+      setNotice(`r${result.prd.revision} 需求已确认，确认记录已保存。`);
+      const latest = await getSpecificationReview(apiBase, confirmTarget.run_id);
+      setReview(latest);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      setConfirmTarget(null);
+    } finally {
+      setConfirming(false);
+    }
+  };
+
   if (!isReal) {
     return (
       <div className="requirements-workspace">
@@ -351,18 +380,20 @@ export function RequirementsView({
           <h2>需求与方案 · 产品需求文档</h2>
           <p>先看懂产品要做什么，再决定是否进入开发。所有修改都会保留为新版本。</p>
         </div>
-        {prd && <span className={`badge ${prd.status === 'CONFIRMED' ? 'ready' : 'local'}`}>{statusLabel(prd.status)} · r{prd.revision}</span>}
+        {prd && <span className={`badge ${userConfirmed ? 'ready' : 'local'}`}>{userConfirmed ? '用户已确认' : '待用户确认'} · r{prd.revision}</span>}
       </div>
 
       <div className="requirement-select-bar">
         <label htmlFor="discussion-select">选择项目</label>
-        <select id="discussion-select" value={selectedRunId} disabled={Boolean(editor) || Boolean(reviewing)}
+        <select id="discussion-select" value={selectedRunId} disabled={Boolean(editor) || Boolean(reviewing) || Boolean(confirmTarget) || confirming}
           onChange={(event) => { setError(''); onSelectRun(event.target.value); }}>
           <option value="">请选择讨论运行</option>
           {runs.map((run) => <option key={run.run_id} value={run.run_id}>{run.idea} · {run.run_id}</option>)}
         </select>
         {selectedRunId && detail && (
-          <button type="button" className="btn" onClick={() => onCreateTaskRun(selectedRunId)} disabled={!r1} title={r1 ? '使用当前已确认需求进入开发阶段' : '生成需求定稿后才能进入开发'}>
+          <button type="button" className="btn" onClick={() => onCreateTaskRun(selectedRunId)}
+            disabled={!r1 || !userConfirmed || Boolean(editor) || confirming || Boolean(confirmTarget)}
+            title={userConfirmed ? '使用当前用户已确认需求进入开发阶段' : '请先确认当前版本需求'}>
             进入开发阶段
           </button>
         )}
@@ -395,7 +426,11 @@ export function RequirementsView({
                   </div>
                   {!editor && (
                     <div className="prd-document-actions">
-                      <button type="button" className="btn" onClick={() => { setEditor(editorFromPrd(prd)); setNotice(''); }}>编辑文档</button>
+                      {!userConfirmed && <button type="button" className="btn primary"
+                        disabled={confirming || !prd.content_sha256 || !prd.requirements.length}
+                        onClick={() => setConfirmTarget(prd)}>确认需求</button>}
+                      <button type="button" className="btn" disabled={confirming || Boolean(confirmTarget)}
+                        onClick={() => { setEditor(editorFromPrd(prd)); setNotice(''); }}>{userConfirmed ? '创建修订版本' : '编辑文档'}</button>
                       <button type="button" className="btn primary" disabled={!specification} aria-label="下载需求规格 Markdown"
                         onClick={() => specification && downloadSpecification(specification.requirements.filename, specification.requirements.markdown)}>下载文档</button>
                     </div>
@@ -406,6 +441,7 @@ export function RequirementsView({
                   <span>版本 <strong>r{prd.revision}</strong></span>
                   <span>来源 <strong>{sourceLabel(prd.generation_source)}</strong></span>
                   <span>需求 <strong>{prd.requirements.length} 项</strong></span>
+                  {prd.user_confirmation && <span>用户确认时间 <strong>{prd.user_confirmation.confirmed_at}</strong></span>}
                   {prd.r1_id && <span>需求定稿 <strong>已生成</strong></span>}
                 </div>
 
@@ -518,11 +554,11 @@ export function RequirementsView({
                 </section>
                 <section>
                   <h3>当前状态</h3>
-                  <dl className="kv"><dt>文档状态</dt><dd>{statusLabel(prd.status)}</dd><dt>当前版本</dt><dd>r{prd.revision}</dd><dt>确认方式</dt><dd>{prd.confirmed_by.includes('user') ? '用户确认修订' : prd.confirmed_by.length ? `${prd.confirmed_by.length} 位评审达成一致` : '待确认'}</dd><dt>最后更新</dt><dd>{prd.edited_at || prd.updated_at || '未记录'}</dd></dl>
+                  <dl className="kv"><dt>用户确认状态</dt><dd>{userConfirmed ? '已确认当前版本' : '待用户确认'}</dd><dt>当前版本</dt><dd>r{prd.revision}</dd><dt>确认时间</dt><dd>{prd.user_confirmation?.confirmed_at || '尚未确认'}</dd><dt>最后更新</dt><dd>{prd.edited_at || prd.updated_at || '未记录'}</dd></dl>
                 </section>
                 <details className="prd-versions" open={prd.versions.length > 1}>
                   <summary>版本记录 <span>{prd.versions.length}</span></summary>
-                  <ol>{prd.versions.map((version, index) => <li key={`${version.revision}-${version.r1_id || index}`}><div><strong>r{version.revision}</strong><span className={index === 0 ? 'current-version' : ''}>{index === 0 ? '当前' : '历史'}</span></div><p>{version.note || '版本快照'}</p><small>{sourceLabel(version.generation_source)} · {version.edited_at || '时间未记录'}</small>{version.r1_id && <code>{version.r1_id}</code>}</li>)}</ol>
+                  <ol>{prd.versions.map((version, index) => <li key={`${version.revision}-${version.r1_id || index}`}><div><strong>r{version.revision}</strong><span className={index === 0 ? 'current-version' : ''}>{index === 0 ? '当前' : '历史'}</span></div><p>{version.note || '版本快照'}</p><small>{sourceLabel(version.generation_source)} · {version.edited_at || '时间未记录'}</small>{version.user_confirmation && <p>用户已确认 · {version.user_confirmation.confirmed_at}</p>}{version.r1_id && <code>{version.r1_id}</code>}</li>)}</ol>
                 </details>
               </aside>
             </div>
@@ -585,6 +621,8 @@ export function RequirementsView({
               ) : <p className="empty-state">确认需求后可查看设计规格。</p>}
             </div>
           )}
+          {confirmTarget && <PrdConfirmationDialog prd={confirmTarget} busy={confirming}
+            onCancel={() => setConfirmTarget(null)} onConfirm={() => void handleConfirmPrd()} />}
         </>
       )}
       {!loading && !detail && !error && <div className="empty-state">请选择一个真实讨论项目，或先到「项目主理人」创建项目。</div>}

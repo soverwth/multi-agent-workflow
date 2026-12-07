@@ -7,6 +7,8 @@ import re
 from typing import Any
 
 from .adapters import specification_texts
+from workflow_runtime.canonical import canonical_hash
+from .errors import WorkflowError
 
 
 _PROPOSAL_LABELS = {
@@ -71,7 +73,24 @@ def _coalesce_text_list(value: Any) -> list[str]:
 def current_prd_revision(run: dict[str, Any]) -> int:
     board = run.get("blackboard") or {}
     r1 = board.get("r1") or {}
-    return max(int(board.get("prd_revision") or 0), int(r1.get("revision") or (1 if r1 else 0)))
+    r1_revision = r1.get("revision")
+    return max(int(board.get("prd_revision") or 0), int(r1_revision if r1_revision is not None else (1 if r1 else 0)))
+
+
+def prd_content_hash(snapshot: dict) -> str:
+    return canonical_hash({
+        "overview": snapshot["overview"], "proposal": snapshot["proposal"],
+        "requirements": [{key: value for key, value in item.items() if key != "status"}
+                         for item in snapshot["requirements"]],
+        "scope": snapshot["scope"], "open_questions": snapshot["open_questions"],
+    })
+
+
+def require_confirmed_prd(run: dict) -> dict:
+    snapshot = prd_snapshot(run)
+    if snapshot["confirmation_status"] != "CONFIRMED":
+        raise WorkflowError("当前 PRD 版本尚未由用户确认，请先在需求与方案页面确认需求。", 409)
+    return snapshot["user_confirmation"]
 
 
 def prd_snapshot(run: dict[str, Any], *, note: str = "", edited_at: str = "") -> dict[str, Any]:
@@ -87,7 +106,7 @@ def prd_snapshot(run: dict[str, Any], *, note: str = "", edited_at: str = "") ->
             for field in ("acceptance", "constraints"):
                 if isinstance(item.get(field), list):
                     item[field] = _coalesce_text_list(item[field])
-    return {
+    snapshot = {
         "revision": current_prd_revision(run),
         "r1_id": r1.get("r1_id"),
         "parent_r1_id": r1.get("parent_r1_id"),
@@ -112,6 +131,13 @@ def prd_snapshot(run: dict[str, Any], *, note: str = "", edited_at: str = "") ->
             *specification_texts(board.get("open_questions")),
         ]),
     }
+    snapshot["content_sha256"] = prd_content_hash(snapshot)
+    confirmation = copy.deepcopy((board.get("prd_confirmations") or {}).get(str(snapshot["revision"])))
+    valid = bool(confirmation and confirmation.get("status") == "CONFIRMED"
+                 and confirmation.get("content_sha256") == snapshot["content_sha256"])
+    snapshot["confirmation_status"] = "CONFIRMED" if valid else "UNCONFIRMED"
+    snapshot["user_confirmation"] = confirmation if valid else None
+    return snapshot
 
 
 def build_prd_document(run: dict[str, Any]) -> dict[str, Any]:

@@ -104,6 +104,14 @@ export interface LlmConfigStatus {
   model: string;
   key_configured: boolean;
   timeout_seconds: number;
+  runner?: { ready: boolean; model?: string; shared_client?: boolean; configuration_source: string };
+  max_output_tokens?: number | null;
+  effective_max_output_tokens?: number;
+  output_token_limit?: number | null;
+  effective_output_token_limit?: number;
+  output_token_parameter?: string | null;
+  effective_output_token_parameter?: string;
+  max_continuations?: number;
 }
 
 export interface TaskApiResult {
@@ -357,17 +365,17 @@ export async function patchPlan(
 
 export async function fetchLlmConfig(baseUrl: string): Promise<LlmConfigStatus> {
   const base = baseUrl.replace(/\/+$/, '');
-  const response = await fetchJson<{ llm: LlmConfigStatus }>(`${base}/api/llm/config`);
-  return response.llm;
+  const response = await fetchJson<{ llm: LlmConfigStatus; runner?: LlmConfigStatus['runner'] }>(`${base}/api/llm/config`);
+  return { ...response.llm, runner: response.runner };
 }
 
 export async function updateLlmConfig(
   baseUrl: string,
-  config: Partial<Pick<LlmConfigStatus, 'base_url' | 'model' | 'enabled'>> & { api_key?: string },
+  config: Partial<Pick<LlmConfigStatus, 'base_url' | 'model' | 'enabled' | 'max_output_tokens' | 'output_token_limit' | 'output_token_parameter' | 'max_continuations'>> & { api_key?: string },
 ): Promise<LlmConfigStatus> {
   const base = baseUrl.replace(/\/+$/, '');
-  const response = await postJson<{ llm: LlmConfigStatus }>(`${base}/api/llm/config`, config);
-  return response.llm;
+  const response = await postJson<{ llm: LlmConfigStatus; runner?: LlmConfigStatus['runner'] }>(`${base}/api/llm/config`, config);
+  return { ...response.llm, runner: response.runner };
 }
 
 export async function createTaskRunFromDiscussion(

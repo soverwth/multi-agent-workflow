@@ -137,10 +137,39 @@ class TaskApi:
                 deliverables_root=self.deliverables_root,
             )
             self.execution_mode = execution_mode
+        self.llm_client = llm_client
         self.db_path = Path(db_path)
         self._plan_revision_lock = Lock()
+        self.development_gate = None
 
     # ---------- 计划 ----------
+
+    def runner_model_status(self):
+        adapter = getattr(self.orchestrator.executor, "executor", None)
+        runner = getattr(adapter, "runner_callable", None)
+        if self.execution_mode != "runner" or not callable(getattr(runner, "describe", None)):
+            return {"ready": False, "execution_mode": self.execution_mode, "configuration_source": "unavailable"}
+        status = runner.describe()
+        status["shared_client"] = getattr(runner, "llm_client", None) is self.llm_client
+        status["ready"] = bool(status["ready"] and status["shared_client"])
+        return status
+
+    def _check_runner_model(self):
+        if self.execution_mode == "runner" and self.llm_client is not None and not self.runner_model_status()["ready"]:
+            raise WorkflowError("MODEL_DISABLED: Runner 未就绪，请在模型配置页面保存并启用模型后重试。", 409)
+
+    def _check_development(self, *, plan_id: str | None = None, run_id: str | None = None, source: dict | None = None):
+        if self.development_gate is None:
+            return
+        if run_id:
+            plan_id = self.orchestrator.snapshot(run_id).get("plan_id")
+        if plan_id:
+            plan = self.store.get_plan_document(plan_id) or {}
+            source = plan.get("phase1_source") or (plan.get("source_spec") or {}).get("phase1_source") or source
+        if source:
+            if not isinstance(source, dict):
+                raise WorkflowError("PRD 来源信息必须为对象。", 400)
+            self.development_gate(source)
 
     def load_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
         plan = payload.get("plan")
@@ -442,10 +471,13 @@ class TaskApi:
         run_id = payload.get("run_id")
         if run_id is not None and not isinstance(run_id, str):
             raise WorkflowError("run_id 必须是字符串。", 400)
+        self._check_development(plan_id=plan_id)
         return {"run": self.orchestrator.create_run(plan_id, run_id=run_id)}
 
     def create_run_from_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
         """设计规格 → B01 计划 → B02 运行，作为阶段二统一入口。"""
+        if payload.get("auto_run"):
+            self._check_runner_model()
         _ensure_blocks_on_path()
         try:
             from b01.spec_input import load_spec, load_spec_from_text, normalize_spec  # type: ignore[import-not-found]
@@ -475,6 +507,11 @@ class TaskApi:
         except (TypeError, ValueError) as error:
             raise WorkflowError(f"设计规格无效: {error}", 400) from error
 
+        source = payload.get("source_metadata")
+        if not source and isinstance(raw_spec, dict):
+            source = raw_spec.get("phase1_source")
+        source = source or spec.as_dict().get("phase1_source")
+        self._check_development(source=source)
         mode = payload.get("decomposition_mode", "base")
         if mode not in ("base", "enhanced", "hybrid"):
             raise WorkflowError("decomposition_mode 必须是 base / enhanced / hybrid。", 400)
@@ -508,6 +545,7 @@ class TaskApi:
                 stored = self.orchestrator.load_plan(plan)
         else:
             stored = self.orchestrator.load_plan(plan)
+        self._check_development(plan_id=stored["plan_id"])
         run = self.orchestrator.create_run(stored["plan_id"], run_id=payload.get("run_id"))
         if payload.get("auto_run"):
             raw_steps = payload.get("max_steps", len(plan["tasks"]) * 3 + 20)
@@ -538,6 +576,8 @@ class TaskApi:
         return {"run": run}
 
     def step(self, run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self._check_development(run_id=run_id)
+        self._check_runner_model()
         return self.orchestrator.step(run_id)
 
     def execution_messages(self, run_id: str) -> dict[str, Any]:
@@ -547,9 +587,14 @@ class TaskApi:
         return self.orchestrator.queue_execution_message(run_id, payload)
 
     def control_run(self, run_id: str, action: str) -> dict[str, Any]:
+        if action == "resume":
+            self._check_development(run_id=run_id)
+            self._check_runner_model()
         return {"run": self.orchestrator.control_run(run_id, action)}
 
     def run(self, run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self._check_development(run_id=run_id)
+        self._check_runner_model()
         raw = payload.get("max_steps", 200)
         try:
             max_steps = int(raw)
@@ -586,6 +631,8 @@ class TaskApi:
         task_id = payload.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
             raise WorkflowError("技术故障恢复必须指定 task_id。", 400)
+        self._check_development(run_id=run_id)
+        self._check_runner_model()
         return {"recovery": self.orchestrator.recover_technical_failure(run_id, task_id)}
 
     def restore(self, run_id: str) -> dict[str, Any]:
@@ -633,4 +680,5 @@ class TaskApi:
             "execution_mode": self.execution_mode,
             "db": str(self.db_path),
             "contract": "docs/TASK_ORCHESTRATION.md#3",
+            "runner_model": self.runner_model_status(),
         }

@@ -46,6 +46,10 @@ class ApplicationService:
         self.frontend_root = (frontend_root or root.parent / "frontend" / "dist").resolve()
         self.events = WorkflowEventHub()
         self.llm_client = OpenAICompatibleClient()
+        from .model_settings import restore
+        restore(self.llm_client, root / "data" / "llm-settings.json")
+        from .llm_journal import ModelRequestJournal
+        self.llm_client.request_journal = ModelRequestJournal(root / "data" / "model-request-journal.db")
         self.conversation = ConversationStore(root / "data" / "conversation.db")
         from b03_implementation.baseline_history import BaselineHistory  # type: ignore[import-not-found]
 
@@ -81,6 +85,7 @@ class ApplicationService:
             conversation=self.conversation,
             baseline_history=self.baseline_history,
         )
+        self.task_api.development_gate = self.controller.require_prd_confirmation
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -163,7 +168,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._json({"stages": STAGES, "transitions": TRANSITIONS, "pseudocode": PSEUDOCODE, "roles": list(ROLES)})
                 return
             if path == "/api/llm/config":
-                self._json({"llm": service.llm_client.config.public()})
+                self._json({"llm": service.llm_client.config.public(), "runner": service.task_api.runner_model_status()})
                 return
             if path == "/api/runs":
                 self._json({"runs": service.controller.store.list()})
@@ -352,6 +357,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     run = controller.recover(run_id, str(payload.get("expected_event_id") or ""))
                 elif action == "human-decision":
                     run = controller.resolve_human_decision(run_id, str(payload.get("decision") or ""))
+                elif action == "confirm-prd":
+                    run = controller.confirm_prd(run_id, payload)
+                    self._json({"run": run, "prd": build_prd_document(run)})
+                    return
                 elif action == "confirm":
                     roles = payload.get("roles")
                     run = controller.confirm_requirements(run_id, roles if roles else None)
@@ -390,11 +399,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         api = self.service.task_api
         parts = path.strip("/").split("/")
         if path == "/api/llm/config":
-            changes = {key: payload[key] for key in ("base_url", "model", "api_key", "timeout_seconds", "enabled") if key in payload}
+            changes = {key: payload[key] for key in ("base_url", "model", "api_key", "timeout_seconds", "enabled", "max_output_tokens", "output_token_limit", "output_token_parameter", "max_continuations") if key in payload}
             if "enabled" in changes:
                 changes["enabled"] = bool(changes["enabled"])
             self.service.llm_client.configure(**changes)
-            self._json({"llm": self.service.llm_client.config.public()})
+            from .model_settings import persist
+            persist(self.service.llm_client, self.service.root / "data" / "llm-settings.json")
+            self._json({"llm": self.service.llm_client.config.public(), "runner": self.service.task_api.runner_model_status()})
             return True
         if path == "/api/task-plans/load":
             self._json(api.load_plan(payload), 201)
