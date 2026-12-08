@@ -21,6 +21,7 @@ interface DeliveryPackage {
   url: string;
   sha256: string;
   bytes: number;
+  verification?: 'signed' | 'local';
 }
 
 export interface RunSnapshot {
@@ -455,6 +456,11 @@ export async function controlTaskRun(
   const base = config.baseUrl.replace(/\/+$/, '');
   const runId = encodeURIComponent(config.runId);
   await postJson(`${base}/api/task-runs/${runId}/${action}`, action === 'run' ? { max_steps: maxSteps } : {});
+}
+
+export function createProgramRun(config: TaskApiConfig): Promise<{ run: Pick<RunSnapshot, 'run_id' | 'status'> }> {
+  const base = config.baseUrl.replace(/\/+$/, '');
+  return postJson(`${base}/api/task-runs/${encodeURIComponent(config.runId)}/program-run`, {});
 }
 
 export type TaskRunControlAction = 'pause' | 'resume' | 'abort';

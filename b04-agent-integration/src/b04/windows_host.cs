@@ -60,7 +60,7 @@ internal static class Program
             try { root = PrepareFiles(Path.GetTempPath(), page, loader); }
             catch (UnauthorizedAccessException) { root = PrepareFiles(AppDomain.CurrentDomain.BaseDirectory, page, loader); }
         }
-        CoreWebView2Environment.SetLoaderDllFolderPath(Path.Combine(root, Hash(loader)));
+        CoreWebView2Environment.SetLoaderDllFolderPath(Path.Combine(root, CacheId(loader)));
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -114,9 +114,9 @@ internal static class Program
 
     private static string PrepareFiles(string parent, byte[] page, byte[] loader)
     {
-        var root = Path.Combine(parent, "WorkflowApps", Hash(page));
+        var root = Path.Combine(parent, "WorkflowApps", CacheId(page));
         var content = Directory.CreateDirectory(Path.Combine(root, "content")).FullName;
-        var runtime = Directory.CreateDirectory(Path.Combine(root, Hash(loader))).FullName;
+        var runtime = Directory.CreateDirectory(Path.Combine(root, CacheId(loader))).FullName;
         WriteResourceFile(Path.Combine(content, Page), page);
         WriteResourceFile(Path.Combine(runtime, Loader), loader);
         return root;
@@ -154,6 +154,11 @@ internal static class Program
             return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
     }
 
+    private static string CacheId(byte[] data)
+    {
+        return Hash(data).Substring(0, 24);
+    }
+
     private static void WriteResourceFile(string path, byte[] bytes)
     {
         if (File.Exists(path))
@@ -161,7 +166,7 @@ internal static class Program
             if (Hash(File.ReadAllBytes(path)) != Hash(bytes)) throw new InvalidDataException(path);
             return;
         }
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var temporary = Path.Combine(Path.GetDirectoryName(path), Path.GetRandomFileName());
         try
         {
             File.WriteAllBytes(temporary, bytes);

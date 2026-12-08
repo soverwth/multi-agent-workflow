@@ -261,6 +261,17 @@ class OpenAICompatibleClient:
                 "response_format": {"type": "json_object"},
                 **self.config.extra_body,
             }
+            limit = call_context.get("output_token_limit")
+            if limit is not None:
+                try:
+                    field = "max_completion_tokens" if "max_completion_tokens" in payload else "max_tokens"
+                    payload[field] = min(int(payload[field]), int(limit))
+                    if payload[field] < 1:
+                        raise ValueError("non-positive limit")
+                    if field == "max_completion_tokens":
+                        payload.pop("max_tokens", None)
+                except (TypeError, ValueError) as error:
+                    raise AgentExecutionError("模型输出额度必须是正整数。") from error
             request = Request(
                 f"{self.config.base_url}/chat/completions",
                 data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),

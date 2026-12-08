@@ -747,6 +747,8 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
 .delivery-grid { display: flex; flex-direction: column; gap: 12px; max-width: 1100px; }
 .delivery-release { border-left: 3px solid var(--primary); }
 .delivery-release p { margin: 7px 0 0; overflow-wrap: anywhere; }
+.delivery-actions { margin-top: 12px; }
+.program-progress progress { width: min(100%, 280px); height: 8px; accent-color: var(--primary); }
 .delivery-evidence { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
 .delivery-evidence li { display: flex; gap: 10px; align-items: baseline; font-size: 12px; padding: 6px 9px; background: var(--surface-muted); border-radius: var(--radius-sm); flex-wrap: wrap; }
 .delivery-evidence small { color: var(--muted); font-family: ui-monospace, monospace; }

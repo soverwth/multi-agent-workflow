@@ -24,7 +24,7 @@ _SDK_FILES = {
 }
 
 
-def _compiler_path() -> Path:
+def windows_compiler() -> Path:
     if os.name != "nt":
         raise RuntimeError("PACKAGE_UNAVAILABLE: Windows x64 打包需要 Windows 构建机。")
     compiler = Path(os.environ.get("SystemRoot", "C:/Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
@@ -50,7 +50,7 @@ def _sdk_archive(cache: Path) -> Path:
 
 
 def build_windows_executable(html: str, *, cache: Path | None = None) -> bytes:
-    compiler = _compiler_path()
+    compiler = windows_compiler()
     sdk = _sdk_archive(cache or Path(__file__).resolve().parents[3] / "work" / "package-tools")
     with tempfile.TemporaryDirectory(prefix="workflow-package-") as directory:
         staging = Path(directory)

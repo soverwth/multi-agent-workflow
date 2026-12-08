@@ -111,6 +111,10 @@ class ModelFileRunner:
                 raise RuntimeError("MODEL_DISABLED: runner 模式需要已启用的真实模型")
             run_root = (self.deliverables_root / run_id).resolve()
             run_root.relative_to(self.deliverables_root)
+            token_limit = 8192
+            if "index.html" in (request.get("write_scope") or []):
+                truncations = int(request.get("previous_output_truncations") or 0)
+                token_limit = 16384 * 2 ** max(0, min(2, truncations))
             result = self.llm_client.complete_json(
                 system=self._system_prompt(request),
                 user=json.dumps(self._user_payload(request, run_root), ensure_ascii=False),
@@ -120,7 +124,8 @@ class ModelFileRunner:
                     "node_id": request["task_id"],
                     "input_snapshot": request.get("input_snapshot"),
                     "role": request.get("role_id") or "ModelFileRunner",
-                    "max_tokens": 8192,
+                    "max_tokens": token_limit,
+                    "output_token_limit": token_limit,
                 },
             )
             files = self._validate_files(result, request)
@@ -182,6 +187,8 @@ class ModelFileRunner:
             "每个 not_contains 都必须确实不存在，element_ids 必须与 HTML 的 id 属性完全一致；"
             "不要臆造正文没有的空泛通过标语。"
         )
+        if request.get("previous_check_failure"):
+            checks += "根据任务中的 previous_check_failure 修正失败的文件或检查。在满足原验收条件的前提下，逐条核对失败项。"
         if request.get("roundtable_messages"):
             common += (
                 "按任务范围回应 roundtable_messages，可返回 roundtable_replies 数组，"
@@ -201,6 +208,7 @@ class ModelFileRunner:
                 "仅提炼本任务结论并引用相关产物路径。优先短字段、短句和去重后的发现列表。"
                 "本任务只做静态产物核对，不得声称已执行浏览器、性能或真实业务交互；"
                 "未实测项标记 UNVERIFIED，不得仅凭计划或验收基线把缺陷写成 closed。"
+                "如果检查禁止某段文字，报告中的引文、示例和否定句也不能逐字写入该文字；用测试编号或证据字段标记。"
             ) + checks
         if "index.html" in write_scope:
             packaging = (
@@ -432,6 +440,10 @@ class ModelFileRunner:
                       "PACKAGE_UNAVAILABLE", "PACKAGE_FAILED"):
             if token in upper:
                 return token, message
+        if message.startswith("大模型 API") and ("未完成" in message or "超时" in message or "TIMED OUT" in upper):
+            return "MODEL_API_TIMEOUT", message
+        if "大模型输出达到 max_tokens 上限" in message:
+            return "MODEL_TRUNCATED", message
         if "JSON" in upper or "JSONDECODEERROR" in type(error).__name__.upper():
             return "MODEL_INVALID_JSON", message
         return _GENERIC_ERROR, message or type(error).__name__

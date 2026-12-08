@@ -101,6 +101,9 @@ class LlmAdapterTests(unittest.TestCase):
         with patch("backend.llm.urlopen", side_effect=capture):
             client.complete_json(system="system", user="user", context={"run_id": "R", "max_tokens": 20000})
         self.assertEqual(20000, captured["payload"]["max_tokens"])
+        with patch("backend.llm.urlopen", side_effect=capture):
+            client.complete_json(system="system", user="user", context={"max_tokens": 3000, "output_token_limit": 8192})
+        self.assertEqual(8192, captured["payload"]["max_tokens"])
 
     def test_usage_records_reasoning_tokens_from_provider_shape(self):
         client = OpenAICompatibleClient(LLMConfig(base_url="https://example.test", model="demo", api_key="secret", enabled=True))

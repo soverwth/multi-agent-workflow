@@ -61,24 +61,33 @@ def default_stack(
     # E-2：观测表与任务状态共用同一 SQLite 文件，但表互相独立。
     observation = ObservationStore(db_path)
     executor = None
+    runner_gateway = None
     reviewer = None
     try:
         from b04.gateway import TaskExecutionGateway  # type: ignore[import-not-found]
 
-        runner_callable = None
-        if execution_mode == "runner":
-            if llm_client is None:
-                raise WorkflowError("runner 模式必须注入 llm_client；模型可通过 /api/llm/config 启用。", 500)
-            from b04.gateway_runner import ModelFileRunner  # type: ignore[import-not-found]
+        mock_gateway = TaskExecutionGateway(mode="mock", scenario=scenario)
+        if execution_mode == "runner" and llm_client is None:
+            raise WorkflowError("runner 模式必须注入 llm_client；模型可通过 /api/llm/config 启用。", 500)
+        if llm_client is not None:
+            try:
+                from b04.gateway_runner import ModelFileRunner  # type: ignore[import-not-found]
+            except ModuleNotFoundError:
+                if execution_mode == "runner":
+                    raise
+            else:
+                runner_gateway = TaskExecutionGateway(
+                    mode="runner", runner_callable=ModelFileRunner(llm_client, deliverables_root=delivery_path),
+                )
 
-            runner_callable = ModelFileRunner(
-                llm_client,
-                deliverables_root=delivery_path,
-            )
-        gateway = TaskExecutionGateway(
-            mode=execution_mode, scenario=scenario, runner_callable=runner_callable
-        )
-        executor = gateway
+        def executor(request):
+            current_run = store.get_run(request["run_id"]) or {}
+            mode = current_run.get("execution_mode") or execution_mode
+            if mode == "runner":
+                if runner_gateway is None:
+                    raise WorkflowError("真实执行器不可用。", 503)
+                return runner_gateway(request)
+            return mock_gateway(request)
     except ModuleNotFoundError as error:
         if execution_mode == "runner":
             raise WorkflowError(
@@ -88,7 +97,7 @@ def default_stack(
     try:
         from multiagent_quality.task_gate import review_task  # type: ignore[import-not-found]
 
-        if execution_mode == "runner":
+        if runner_gateway is not None:
             from b04.evidence_bridge import make_evidence_verifier
 
             verifier = make_evidence_verifier(delivery_path)
@@ -122,6 +131,7 @@ class TaskApi:
         self.deliverables_root = Path(
             deliverables_root or (REPO_ROOT / "work" / "deliverables")
         ).resolve()
+        self._llm_client = llm_client if orchestrator is None else None
         if orchestrator is not None:
             self.orchestrator = orchestrator
             self.store = orchestrator.store
@@ -140,6 +150,7 @@ class TaskApi:
             self.execution_mode = execution_mode
         self.db_path = Path(db_path)
         self._plan_revision_lock = Lock()
+        self._program_run_lock = Lock()
 
     # ---------- 计划 ----------
 
@@ -453,6 +464,62 @@ class TaskApi:
             raise WorkflowError("run_id 必须是字符串。", 400)
         return {"run": self.orchestrator.create_run(plan_id, run_id=run_id)}
 
+    def create_program_run(self, run_id: str) -> dict[str, Any]:
+        """从同一版计划建立独立的真实运行，由工作台使用正常执行接口推进。"""
+        source = self.store.get_run(run_id)
+        if source is None:
+            raise WorkflowError("找不到该项目运行。", 404)
+        plan_id = source["plan_id"]
+        plan = self.store.get_plan_document(plan_id)
+        if not plan or not any(
+            not task.get("removed") and task.get("node_type", "task") == "task"
+            and {"index.html", "application.exe"} <= set(task.get("write_scope") or [])
+            for task in plan["tasks"]
+        ):
+            raise WorkflowError("此计划没有 Windows EXE 交付任务。请从设计规格生成新版计划。", 409)
+
+        with self._program_run_lock:
+            current = self.store.get_run(run_id)
+            if current and current["execution_mode"] == "runner" and current["status"] in {"FAILED", "BLOCKED"}:
+                self._check_program_build_available()
+                return {"run": self.orchestrator.recover_program_failures(run_id)}
+            failed_run_id = None
+            for listed in self.store.list_runs():
+                if listed["plan_id"] != plan_id or listed["status"] == "ABORTED":
+                    continue
+                selected = self.store.get_run(listed["run_id"])
+                if not selected or selected.get("execution_mode") != "runner":
+                    continue
+                if selected["status"] in {"FAILED", "BLOCKED"}:
+                    failed_run_id = failed_run_id or selected["run_id"]
+                    continue
+                if selected["status"] == "SUCCEEDED" and not self._accepted_package(self.orchestrator.snapshot(selected["run_id"])):
+                    continue
+                if selected["status"] in {"PAUSED", "SUCCEEDED"}:
+                    return {"run": selected}
+                self._check_program_build_available()
+                return {"run": selected}
+
+            self._check_program_build_available()
+            if failed_run_id:
+                return {"run": self.orchestrator.recover_program_failures(failed_run_id)}
+            return {"run": self.orchestrator.create_run(plan_id, execution_mode="runner")}
+
+    def _check_program_build_available(self) -> None:
+        if self._llm_client is None or not self._llm_client.enabled():
+            raise WorkflowError("请先在项目总览的「自定义模型设置」保存并启用模型。", 409)
+        try:
+            from b04.gateway import TaskExecutionGateway  # noqa: F401
+            from b04.gateway_runner import ModelFileRunner  # noqa: F401
+            from b04.windows_package import windows_compiler
+            from multiagent_quality.task_gate import review_task  # noqa: F401
+        except ModuleNotFoundError as error:
+            raise WorkflowError("工作台缺少真实执行器或质量门。", 503) from error
+        try:
+            windows_compiler()
+        except RuntimeError as error:
+            raise WorkflowError(str(error), 409) from error
+
     def create_run_from_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
         """设计规格 → B01 计划 → B02 运行，作为阶段二统一入口。"""
         _ensure_blocks_on_path()
@@ -549,16 +616,17 @@ class TaskApi:
             run["deliverable_url"] = f"/preview/{run_id}/"
         package = self._accepted_package(run)
         if package:
-            artifact, _ = package
+            artifact, _, signed = package
             run["delivery_package"] = {
                 "filename": f"{run_id}.exe",
                 "url": f"/api/task-runs/{run_id}/download",
                 "sha256": artifact["sha256"],
                 "bytes": artifact["bytes"],
+                "verification": "signed" if signed else "local",
             }
         return {"run": run}
 
-    def _accepted_package(self, run: dict[str, Any]) -> tuple[dict[str, Any], Path] | None:
+    def _accepted_package(self, run: dict[str, Any]) -> tuple[dict[str, Any], Path, bool] | None:
         if run["status"] != "SUCCEEDED" or run["execution_mode"] != "runner":
             return None
         run_id = run["run_id"]
@@ -577,7 +645,9 @@ class TaskApi:
                     continue
                 try:
                     if expected.resolve() == expected and expected.is_file() and expected.stat().st_size == artifact.get("bytes"):
-                        return artifact, expected
+                        findings = (task.get("review") or {}).get("findings") or []
+                        signed = any(finding.get("code") == "EVIDENCE_VERIFIED" for finding in findings)
+                        return artifact, expected, signed
                 except OSError:
                     return None
         return None
@@ -586,7 +656,7 @@ class TaskApi:
         package = self._accepted_package(self.orchestrator.snapshot(run_id))
         if not package:
             raise WorkflowError("该运行没有可下载的已验收 Windows EXE。", 404)
-        artifact, path = package
+        artifact, path, _ = package
         try:
             body = path.read_bytes()
         except OSError as error:

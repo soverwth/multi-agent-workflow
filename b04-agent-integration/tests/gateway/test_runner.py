@@ -247,6 +247,14 @@ def test_existing_artifacts_are_available_to_later_checks(tmp_path):
     assert payload is not None
 
 
+@pytest.mark.parametrize(("prior_truncations", "limit"), [(0, 16384), (1, 32768), (2, 65536), (5, 65536)])
+def test_delivery_budget_grows_after_truncated_response(tmp_path, prior_truncations, limit):
+    llm = FakeLLM(error=RuntimeError("大模型输出达到 max_tokens 上限，JSON 不完整。"))
+    result = invoke(tmp_path, llm, request(write_scope=["index.html"], previous_output_truncations=prior_truncations))
+    assert result["known_issues"][0]["code"] == "MODEL_TRUNCATED"
+    assert llm.calls[0]["context"]["max_tokens"] == llm.calls[0]["context"]["output_token_limit"] == limit
+
+
 def test_final_delivery_requires_and_writes_runnable_index(tmp_path):
     req = request(
         task_id="DELIVERY-01",

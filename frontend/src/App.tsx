@@ -20,6 +20,8 @@ import { TimelineView } from './components/TimelineView';
 import { VersionChain } from './components/VersionChain';
 import { ALL_STATUSES, statusColors, statusLabels } from './constants/status';
 import {
+  controlTaskRun,
+  createProgramRun,
   createTaskRunFromDiscussion,
   createTaskRunFromPlan,
   createTaskRunFromSpec,
@@ -142,6 +144,8 @@ function App() {
   const [apiBase, setApiBase] = useState(DEFAULT_API_BASE);
   const [runIdInput, setRunIdInput] = useState('TASK-RUN-DEMO');
   const [submittedRunId, setSubmittedRunId] = useState('');
+  const [programBusy, setProgramBusy] = useState(false);
+  const [programError, setProgramError] = useState<{ runId: string; message: string } | null>(null);
 
   // 第二阶段入口：设计规格 → PM Agent → 编排器
   const [specPath, setSpecPath] = useState('b01-spec-planner/docs/fixtures/campus-lost-found.spec.json');
@@ -187,6 +191,7 @@ function App() {
     enabled: isReal,
     pollIntervalMs: isReal ? 3000 : 0,
   });
+  const { reload: reloadTaskRun } = real;
   const hasCurrentRun = Boolean(submittedRunId && real.meta?.run_id === submittedRunId);
   const taskRunStatus = hasCurrentRun ? real.meta?.status : undefined;
   const executionMode = hasCurrentRun ? real.meta?.execution_mode : undefined;
@@ -212,6 +217,13 @@ function App() {
     [hasCurrentRun, isReal, real.meta, simulation],
   );
   const deliveryPackage = isReal && hasCurrentRun ? real.meta?.delivery_package : undefined;
+  const activeProgramTask = executionMode === 'runner'
+    ? tasks.find((task) => task.status === 'RUNNING' || task.status === 'REVIEWING') : undefined;
+  const programInProgress = programBusy || Boolean(activeProgramTask);
+  const programTaskSeconds = activeProgramTask?.started_at && real.lastUpdated
+    ? Math.max(0, Math.floor((Date.parse(real.lastUpdated) - Date.parse(activeProgramTask.started_at)) / 1000)) : null;
+  const hasProgramTask = tasks.some((task) => !task.removed && (task.node_type ?? 'task') === 'task'
+    && task.write_scope.includes('index.html') && task.write_scope.includes('application.exe'));
   const planTasks = draftTasks ?? tasks;
   const selectedTask = planTasks.find((task) => task.task_id === selectedId) ?? null;
   const savedToOpen = pendingPlan && pendingPlan.fromPlanId === meta?.plan_id ? pendingPlan : null;
@@ -221,7 +233,8 @@ function App() {
     const changed = draftTasks.filter((task) => base.get(task.task_id) !== taskDraftShape(task)).length;
     return changed + tasks.filter((task) => !draftTasks.some((draft) => draft.task_id === task.task_id)).length;
   }, [draftTasks, tasks]);
-  const canDriveTaskRun = isReal && taskRunActive && !real.loading && !real.controlPending && !savingPlan && dirtyCount === 0;
+  const canDriveTaskRun = isReal && taskRunActive && !real.loading && !real.controlPending
+    && !programBusy && !savingPlan && dirtyCount === 0;
 
 
   const reportLogs = eventLogs(isReal ? real.events : simulation?.events ?? []);
@@ -487,6 +500,30 @@ function App() {
     setDraftTasks(null);
     setStage('orchestrate');
   }, []);
+
+  const startProgram = async () => {
+    if (!isReal || !hasCurrentRun || !hasProgramTask || !meta?.run_id || programBusy || dirtyCount || savingPlan) return;
+    let target = meta.run_id;
+    setProgramBusy(true);
+    setProgramError(null);
+    try {
+      const { run } = await createProgramRun({ baseUrl: apiBase, runId: target });
+      target = run.run_id;
+      setRunIdInput(target);
+      setSubmittedRunId(target);
+      setSelectedId(null);
+      setDraftTasks(null);
+      if (run.status === 'READY' || run.status === 'RUNNING') {
+        await controlTaskRun({ baseUrl: apiBase, runId: target }, 'run');
+      }
+      reloadTaskRun();
+    } catch (caught) {
+      setProgramError({ runId: target, message: caught instanceof Error ? caught.message : String(caught) });
+      reloadTaskRun();
+    } finally {
+      setProgramBusy(false);
+    }
+  };
 
   /** 从项目总览 / 历史项目进入某次需求讨论。 */
   const handleOpenDiscussion = useCallback((runId: string) => {
@@ -1364,9 +1401,6 @@ function App() {
                 </div>
                 <div className="page-head-actions">
                   <span className={`badge ${isReal ? 'real' : 'sim'}`}><i />{isReal ? '真实数据' : '演示数据'}</span>
-                  {deliveryPackage && (
-                    <a className="btn primary" href={deliveryPackage.url} download={deliveryPackage.filename}>下载 Windows EXE</a>
-                  )}
                   {meta && 'deliverable_url' in meta && meta.deliverable_url && (
                     <a className="btn" href={meta.deliverable_url} target="_blank" rel="noopener noreferrer">
                       打开预览 ↗
@@ -1377,7 +1411,13 @@ function App() {
 
               {tasks.length === 0 ? (
                 <div className="stage-card">
-                  <p>请先在「编排与执行」加载项目运行。</p>
+                  {programBusy ? <p role="status">正在启动真实生成…</p> : (
+                    <>
+                      {programError?.runId === submittedRunId && <p role="alert" className="danger-text">{programError.message}</p>}
+                      <p>请先在「编排与执行」加载项目运行。</p>
+                      <button type="button" className="btn" onClick={() => setStage('orchestrate')}>打开编排与执行</button>
+                    </>
+                  )}
                 </div>
 
               ) : (
@@ -1387,14 +1427,67 @@ function App() {
                     {deliveryPackage ? (
                       <>
                         <p>{deliveryPackage.filename} · {(deliveryPackage.bytes / 1024).toFixed(0)} KB · Windows x64</p>
+                        {deliveryPackage.verification && <p className="muted">{deliveryPackage.verification === 'signed'
+                          ? '已验收 · 独立签名测试已校验'
+                          : '已验收 · 依据本地声明式检查'}</p>}
                         <p className="mono muted">SHA-256 {deliveryPackage.sha256}</p>
+                        <div className="btn-row delivery-actions">
+                          <a className="btn primary" href={deliveryPackage.url} download={deliveryPackage.filename}>下载 Windows EXE</a>
+                        </div>
+                      </>
+                    ) : !isReal ? (
+                      <>
+                        <p className="muted">加载项目运行后可生成 Windows EXE。</p>
+                        <div className="btn-row delivery-actions">
+                          <button type="button" className="btn" onClick={() => setStage('orchestrate')}>打开编排与执行</button>
+                        </div>
+                      </>
+                    ) : !hasProgramTask ? (
+                      <>
+                        <p className="muted">此计划缺少 Windows EXE 交付节点。可从设计规格创建新版计划。</p>
+                        <div className="btn-row delivery-actions">
+                          <button type="button" className="btn" onClick={() => {
+                            if (sourceDiscussionId) setSourceRunId(sourceDiscussionId);
+                            setStage(sourceDiscussionId ? 'spec' : 'orchestrate');
+                          }}>前往生成新版计划</button>
+                        </div>
                       </>
                     ) : (
-                      <p className="muted">{!isReal || executionMode === 'mock'
-                        ? '当前为模拟运行。真实执行并通过验收后可下载项目程序。'
-                        : tasks.some((task) => task.write_scope.includes('application.exe'))
-                          ? meta?.status === 'SUCCEEDED' ? '此运行没有可下载的 Windows EXE 文件。' : '项目通过验收后提供 Windows EXE 下载。'
-                          : '此计划未声明 EXE 交付。可从设计规格重新生成计划。'}</p>
+                      <>
+                        {programInProgress ? (
+                          <div className="program-progress" role="status">
+                            <p>{taskRunPaused ? '已暂停派发，当前任务正在收尾'
+                              : taskRunStatus === 'ABORTED' ? '已停止派发，当前任务正在收尾' : '正在生成 Windows EXE'}
+                              {executionMode === 'runner' && meta ? ` · 已完成 ${meta.completed}/${meta.total} 个任务` : '…'}</p>
+                            {executionMode === 'runner' && meta && <progress aria-label="生成进度" value={meta.completed} max={meta.total} />}
+                            {activeProgramTask && <p className="muted">
+                              当前任务 {activeProgramTask.task_id} · {activeProgramTask.status === 'REVIEWING' ? '验收中' : '执行中'}
+                              {activeProgramTask.attempt_id > 1 && ` · 第 ${activeProgramTask.attempt_id} 次尝试`}
+                              {programTaskSeconds !== null && Number.isFinite(programTaskSeconds) && ` · 已用时 ${programTaskSeconds} 秒`}
+                            </p>}
+                          </div>
+                        ) : (
+                          <p className="muted">{taskRunPaused && executionMode === 'runner'
+                            ? '生成已暂停。可在「编排与执行」恢复运行。'
+                            : executionMode === 'mock'
+                              ? `当前为模拟运行。生成时会根据同一版计划新建真实运行并调用${llmConfig?.enabled ? ` ${llmConfig.model}` : '已配置的模型'}。`
+                              : taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED'
+                                ? '本次生成被失败任务阻断。可以重试失败任务，已完成的节点会保留。'
+                                : '使用已配置的模型执行任务，验收通过后可下载 Windows EXE。'}</p>
+                        )}
+                        {dirtyCount > 0 && <p className="muted">请先在「编排与执行」保存节点修改。</p>}
+                        {programError && programError.runId === meta?.run_id && <p role="alert" className="danger-text">{programError.message}</p>}
+                        <div className="btn-row delivery-actions">
+                          <button type="button" className="btn primary"
+                            disabled={programInProgress || savingPlan || dirtyCount > 0 || (executionMode === 'runner' && taskRunPaused)}
+                            onClick={() => void startProgram()}>
+                            {programInProgress ? '生成中…' : executionMode === 'runner' && (taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED')
+                              ? '重试失败任务' : executionMode === 'runner' && taskRunActive ? '继续生成项目程序' : '生成项目程序'}
+                          </button>
+                          {llmConfig?.enabled === false && <button type="button" className="btn" onClick={() => setStage('overview')}>打开模型设置</button>}
+                          {(executionMode === 'runner' || dirtyCount > 0) && <button type="button" className="btn" onClick={() => setStage('orchestrate')}>查看编排进度</button>}
+                        </div>
+                      </>
                     )}
                   </section>
                   <section className="requirement-section">

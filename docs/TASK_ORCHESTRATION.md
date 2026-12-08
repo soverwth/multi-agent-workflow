@@ -214,6 +214,7 @@ R1 与设计规格分别形成父链。
 | POST | `/api/task-runs` | 由计划创建任务运行 |
 | GET | `/api/task-runs` | 运行列表 |
 | GET | `/api/task-runs/{run_id}` | 运行快照 |
+| POST | `/api/task-runs/{run_id}/program-run` | 从当前保存的计划创建或打开真实的程序生成运行 |
 | GET | `/api/task-runs/{run_id}/download` | 下载通过验收的项目 EXE |
 | POST | `/api/task-runs/{run_id}/step` | 推进一个调度步 |
 | POST | `/api/task-runs/{run_id}/run` | 推进直到收敛、暂停、中止或步数上限 |
@@ -258,6 +259,10 @@ R1 与设计规格分别形成父链。
 计划校验失败时返回 HTTP 422，`error.code` 为 `VALIDATION_FAILED`，校验细节位于 `error.details.findings`。
 
 工作台「任务分解」从计划文档读取需求基线和设计条目，按任务实际引用展示关联及依赖。可在节点详情修改目标、输入、预期输出、验收条件、测试编号和优先级。保存成功后会为新版计划创建并打开一个待执行的运行。
+
+加载已声明 Windows EXE 交付的计划后，在「成果交付 → 项目程序」点击「生成项目程序」。`POST /api/task-runs/{run_id}/program-run` 为同一计划创建或打开独立的 `runner` 运行，工作台使用常规 `/run` 接口启动执行。即使服务默认采用 `mock` 模式，这个显式入口也会使用项目总览中已启用的模型。
+
+程序运行因模型超时或本地声明式检查失败而阻断时，可在交付页重试失败节点。重试随请求附上最近一次未通过的检查，已验收节点继续作为下游输入。真实执行的输出额度上限为普通节点 8192 token、网页交付节点首次 16384 token。网页交付因输出截断重试时逐次提高到 32768、65536 token。
 
 `POST /api/task-runs/from-spec` 支持 `spec_path`、`spec_text` 或内嵌 `spec` 对象。
 `POST /api/task-runs/from-discussion` 接收 `discussion_run_id`，只允许状态为 `COMPLETED`
@@ -556,7 +561,7 @@ B04 输出（`TaskExecutionResult`）：
 - 启动参数 `--execution-mode runner` 必须注入可用模型；若 B04 或 runner 模块缺失，服务明确报错，不得使用编排器的 simulated 占位实现。
 - 真实产物落在 `work/deliverables/<run_id>/`，通过同一 7100 服务的 `/preview/<run_id>/` 安全预览；运行快照与 `TASK_OUTPUT_SUBMITTED` 分别记录 `deliverable_url`、`execution_mode` 和 `simulated`。
 - 声明 `application.exe` 的交付任务由 Windows 构建机将生成的离线单页应用封装为 Windows x64 EXE，并核对内嵌内容。目标系统需要 .NET Framework 和 Microsoft Edge WebView2 Runtime。
-- 运行通过真实执行和独立验收后，快照提供 `delivery_package`。下载服务在发送附件前核对已验收产物的 SHA-256。
+- 真实运行通过 B06 质量门并生成 EXE 后，快照提供 `delivery_package`。其 `verification` 区分本地声明式检查与已通过的独立签名测试。下载服务在发送附件前核对已验收产物的 SHA-256。
 - `TC-WEB-PREVIEW-01` 的本地静态检查通过不等于核心交互通过；只有浏览器实际操作验证后，案例才能登记为 C3。
 
 ## 6. B06 质量门（D27/D28/D29/D30）

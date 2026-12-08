@@ -491,6 +491,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             return False
         if len(parts) == 4 and parts[:2] == ["api", "task-runs"]:
             run_id, action = unquote(parts[2]), parts[3]
+            if action == "program-run":
+                self._json(api.create_program_run(run_id), 200)
+                return True
             if action == "roundtable":
                 self._json(api.queue_execution_message(run_id, payload), 202)
                 return True
