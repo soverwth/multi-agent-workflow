@@ -859,6 +859,7 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
 .history-toolbar span { margin-inline-end: var(--space-2); color: var(--muted); }
 .history-select { width: 42px; text-align: center; }
 .history-select input { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
+.history-plan-id { color: var(--muted); overflow-wrap: anywhere; }
 .history-delete-items { max-height: 180px; overflow-y: auto; padding-inline-start: 24px; }
 .history-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .history-actions .history-delete { color: var(--danger); }

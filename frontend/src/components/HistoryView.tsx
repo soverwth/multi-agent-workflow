@@ -161,8 +161,10 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
   const discussionEntries = discussions.map((run): HistoryEntry => ({
     kind: 'discussion', run_id: run.run_id, title: run.idea || '需求讨论',
   }));
+  const discussionTitles = new Map(discussionEntries.map(({ run_id, title }) => [run_id, title]));
   const taskEntries = runs.map((run): HistoryEntry => ({
-    kind: 'task', run_id: run.run_id, title: run.project_id ?? '任务运行',
+    kind: 'task', run_id: run.run_id,
+    title: discussionTitles.get(run.source_discussion_run_id ?? '') || run.plan_title?.trim() || run.project_id || '任务运行',
   }));
   const selectedDiscussions = discussionEntries.filter((entry) => selected.has(recordKey(entry)));
   const selectedTasks = taskEntries.filter((entry) => selected.has(recordKey(entry)));
@@ -281,7 +283,7 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
                           />
                         </td>
                         <td><span className="id-text">{run.run_id}</span></td>
-                        <td>{run.idea}</td>
+                        <td>{discussionEntries[index].title}</td>
                         <td>{narrativeForDiscussionStage(run.stage)} · {narrativeForDiscussionStatus(run.status)}</td>
                         <td>{run.round ?? 0} / {run.max_rounds ?? '—'}</td>
                         <td>{run.updated_at ?? '—'}</td>
@@ -336,7 +338,10 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
                           />
                         </td>
                         <td><span className="id-text">{run.run_id}</span></td>
-                        <td>{run.project_id ?? '—'} / {run.plan_id ?? '—'}</td>
+                        <td>
+                          <div>{taskEntries[index].title}</div>
+                          {run.plan_id && <span className="id-text history-plan-id">{run.plan_id}</span>}
+                        </td>
                         <td>{narrativeForStatus(run.status ?? 'PENDING')}</td>
                         <td>{run.plan_version ?? '—'}</td>
                         <td>{run.created_at ?? '—'}</td>

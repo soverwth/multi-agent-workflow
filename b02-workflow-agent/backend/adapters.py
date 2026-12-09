@@ -83,6 +83,7 @@ class LocalAgentGateway:
                     "你是需求分析 Agent。请围绕用户想法生成有针对性的澄清问题，"
                     "问题要依据想法、约束和已回答内容而变化，不要输出固定模板。"
                     "只输出 JSON: problem, assumptions, open_questions, needs_more_context。"
+                    "open_questions 必须是纯问题字符串数组。"
                 ),
                 user={"idea": idea, "constraints": constraints, "answers": answers},
                 context={"run_id": run_id, "node_id": "INTAKE", "role": "产品经理"},
@@ -90,7 +91,11 @@ class LocalAgentGateway:
             raw_questions = result.get("open_questions")
             if not isinstance(raw_questions, list):
                 raise AgentExecutionError("模型澄清结果的 open_questions 必须是数组。")
-            questions = [str(item).strip() for item in raw_questions if str(item).strip()]
+            questions = []
+            for item in raw_questions:
+                question = item.get("question") if isinstance(item, dict) else item
+                if isinstance(question, str) and question.strip():
+                    questions.append(question.strip())
             if not questions:
                 raise AgentExecutionError("模型未给出澄清问题。")
             return {
@@ -349,9 +354,12 @@ class LocalAgentGateway:
             scope = blackboard.get("discussion_scope")
             scoped_ids = {ref for item in (scope or {}).get("decisions", []) for ref in item["objection_ids"]}
             user = {
+                "idea": blackboard.get("idea", ""),
+                "constraints": blackboard.get("constraints", ""),
                 "claims": blackboard.get("claims", []),
                 "objections": blackboard.get("objections", []),
                 "discussion_scope": scope,
+                "decisions": blackboard.get("decisions", []),
                 "round": round_number,
                 "scenario": scenario,
                 "user_context": extra_context or [],
@@ -434,6 +442,8 @@ class LocalAgentGateway:
             def one_role(role: str) -> dict:
                 system = (
                     f"你是{role}，现在执行第 {round_number} 轮结构化批判。只能代表本角色。"
+                    "以用户的 idea、constraints 和最新 user_context 为准；核对已记入 decisions 的取舍。"
+                    "新增异议前，先确认原始约束、已采纳决定和当前方案都未给出一致、可验收的答案。"
                     "优先复核自己尚未关闭的异议与技术架构师的 guidance。先判断是否回应了真正的阻断问题；"
                     "已有具体做法和可执行的验证条件可以解决设计问题，待测试不等于已经验证。"
                     "缺少外部事实、合规依据或圆桌索取的证据时保持开放；证据已提供时在复核理由中写明来源。"
@@ -546,14 +556,16 @@ class LocalAgentGateway:
 
     def draft_proposal(self, blackboard: dict, extra_context: list[str] | None = None) -> str:
         if self.llm_client.enabled():
-            result = self._complete(
+            result = self._complete_with_compact_retry(
                 system=(
                     "你是 Proposal 起草 Agent。基于观点、异议、用户补充起草方案。"
-                    "只输出 JSON: proposal。内容必须包含背景、目标、MVP、风险与验证计划。"
+                    '只输出 {"proposal":"方案正文"}。proposal 必须是 Markdown 字符串，换行写成 JSON 转义。'
+                    "用简短段落概述背景、目标、MVP、风险与验证计划，优先写可执行的规则，避免复述讨论原文。"
                     "把已复核方案的 guidance.check 写入验证计划；保持待核实条件与原型范围，不能把设计评审写成已实测或已获准上线。"
                 ),
                 user={
                     "idea": blackboard.get("idea", ""),
+                    "constraints": blackboard.get("constraints", ""),
                     "claims": blackboard.get("claims", []),
                     "objections": blackboard.get("objections", []),
                     "decisions": blackboard.get("decisions", []),
@@ -564,12 +576,13 @@ class LocalAgentGateway:
                     "run_id": str(blackboard.get("run_id") or ""),
                     "node_id": "PROPOSAL_REVIEW", "role": "方案整合者",
                 },
+                compact_instruction="只用一个简短 Markdown 字符串写入 proposal，保留原型范围、明确取舍和待执行验证。",
             )
-            proposal = str(result.get("proposal") or "").strip()
-            if len(proposal) < 80:
-                raise AgentExecutionError("模型 Proposal 过短，未覆盖所需评审内容。")
+            proposal = result.get("proposal")
+            if not isinstance(proposal, str) or len(proposal.strip()) < 80:
+                raise AgentExecutionError("模型 Proposal 必须是覆盖所需评审内容的字符串。")
             self._source(blackboard, "proposal_draft", "llm")
-            return proposal + "\n\n<!-- generation_source: llm -->"
+            return proposal.strip() + "\n\n<!-- generation_source: llm -->"
         self._source(blackboard, "proposal_draft", "local-offline-fallback")
         supplement = ""
         if extra_context:
@@ -673,7 +686,13 @@ class LocalAgentGateway:
             )
         return scoped
 
-    def _complete_with_refinement_budget(self, **request: Any) -> dict:
+    def _complete_with_compact_retry(
+        self, *, compact_instruction: str = (
+            "本次只输出满足本批验收所需的最小完整契约；操作、字段、实体和边界均不得复述其他需求，"
+            "不写解释性长文，summary 不超过 80 字；不得为缩短输出而省略本批必需操作、"
+            "错误语义、有限状态枚举或旧风险修复。"
+        ), **request: Any,
+    ) -> dict:
         """真实输出超限或 JSON 不完整时只做一次紧凑重试；原始失败仍保留。"""
         try:
             return self._complete(**request)
@@ -684,14 +703,11 @@ class LocalAgentGateway:
             recovery = dict(request)
             recovery["system"] = request["system"] + (
                 "【输出预算恢复】上一次真实输出被截断，或 JSON 不完整 / 不合法。"
-                "本次只输出满足本批验收所需的最小完整契约；操作、字段、实体和边界均不得复述其他需求，"
-                "不写解释性长文，summary 不超过 80 字；不得为缩短输出而省略本批必需操作、"
-                "错误语义、有限状态枚举或旧风险修复。输出前自行检查所有括号、引号与逗号。"
-            )
+            ) + compact_instruction + "输出前自行检查所有括号、引号与逗号。"
             recovery["user"] = {
                 **request["user"],
                 "output_budget_recovery": (
-                    "上一响应达到 max_tokens 或不是合法 JSON；请生成紧凑且完整的本批 JSON。"
+                    "上一响应达到 max_tokens 或不是合法 JSON；请生成紧凑且完整的 JSON。"
                 ),
             }
             return self._complete(**recovery)
@@ -717,7 +733,7 @@ class LocalAgentGateway:
             }
             def merge_entity(missing_fields: list[str] | None = None) -> dict:
                 recovery = bool(missing_fields)
-                return self._complete_with_refinement_budget(
+                return self._complete_with_compact_retry(
                     system=(
                         "你是方案整合者，正在执行设计契约细化中的同名实体合并。"
                         "把 definitions 合并成唯一、可实施的实体；保留所有验收所需字段，统一主键、字段名、"
@@ -878,7 +894,7 @@ class LocalAgentGateway:
                     "对契约已定义的错误和状态使用引用，禁止写入无依据的技术、页面、权限或实测结果。"
                     "若系统无需 UI 或部署细节，省略对应章节。design_sections 可跨需求，contract 仍只处理本批。"
                 )
-            result = self._complete_with_refinement_budget(
+            result = self._complete_with_compact_retry(
                 system=(
                     "你是方案整合者，现在执行设计契约细化。只处理输入 requirements 列出的需求，"
                     "不得修改需求含义或 req_id，不得为其他需求生成操作。"
@@ -979,7 +995,7 @@ class LocalAgentGateway:
                         shared_entities = [
                             item for item in shared_entities if item.get("entity") == target_entity
                         ]
-                    model_result = self._complete_with_refinement_budget(
+                    model_result = self._complete_with_compact_retry(
                         system=(
                             "你是方案整合者，现在执行设计契约细化的数据模型段。根据本批需求与已确定操作，"
                             "只生成 data_model 和 nonfunctional，不重复输出操作。实体必须覆盖本批需求，"

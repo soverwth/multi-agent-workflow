@@ -198,13 +198,13 @@ class TaskApi:
         if document is None:
             raise WorkflowError(f"未知计划: {plan_id}", 404)
         base = document.get("base_plan_id") or plan_id
-        latest = document
+        latest = {**document, "plan_id": plan_id}
         for item in self.store.list_plans():
             other = self.store.get_plan_document(item["plan_id"])
             if other is None or (other.get("base_plan_id") or item["plan_id"]) != base:
                 continue
             if other.get("revision", 1) > latest.get("revision", 1):
-                latest = other
+                latest = {**other, "plan_id": item["plan_id"]}
         return latest
 
     def _save_plan_revision(
@@ -605,7 +605,19 @@ class TaskApi:
         return response
 
     def list_runs(self) -> dict[str, Any]:
-        return {"runs": self.store.list_runs()}
+        runs = self.store.list_runs()
+        plans = {
+            plan_id: self.store.get_plan_document(plan_id) or {}
+            for plan_id in {run["plan_id"] for run in runs}
+        }
+        for run in runs:
+            plan = plans[run["plan_id"]]
+            phase1 = plan.get("phase1_source")
+            source = phase1.get("run_id") if isinstance(phase1, dict) else None
+            title = plan.get("title")
+            run["source_discussion_run_id"] = source if isinstance(source, str) else None
+            run["plan_title"] = title if isinstance(title, str) else None
+        return {"runs": runs}
 
     def delete_run(self, run_id: str) -> dict[str, Any]:
         return self.orchestrator.delete_run(run_id, self.deliverables_root, self.observation)

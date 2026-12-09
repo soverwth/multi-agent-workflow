@@ -182,6 +182,10 @@ class TaskApiTests(unittest.TestCase):
         self.assertGreater(body["plan"]["task_count"], 0)
         self.assertEqual("TASK-RUN-SPEC-INPUT", body["run"]["run_id"])
         self.assertEqual(body["plan"]["plan_id"], body["run"]["plan_id"])
+        listed = self.call("GET", "/api/task-runs")[1]["runs"]
+        summary = next(run for run in listed if run["run_id"] == "TASK-RUN-SPEC-INPUT")
+        self.assertIsNone(summary["source_discussion_run_id"])
+        self.assertEqual(body["source"]["title"], summary["plan_title"])
         status, second = self.call(
             "POST",
             "/api/task-runs/from-spec",
@@ -206,7 +210,15 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual("TASK-RUN-FROM-R1", phase_two["run"]["run_id"])
         self.assertEqual(discussion["run_id"], phase_two["source"]["phase1_source"]["run_id"])
+        listed = self.call("GET", "/api/task-runs")[1]["runs"]
+        summary = next(run for run in listed if run["run_id"] == "TASK-RUN-FROM-R1")
+        self.assertEqual(discussion["run_id"], summary["source_discussion_run_id"])
+        self.assertEqual(discussion["idea"], summary["plan_title"])
         self.assertRegex(phase_two["plan"]["plan_version"], r"^PLAN-[A-Za-z0-9._-]+-v[0-9]+\.[0-9]+$")
+        plan_id = phase_two["plan"]["plan_id"]
+        status, latest = self.call("GET", f"/api/task-plans/{plan_id}?latest=true")
+        self.assertEqual(200, status, latest)
+        self.assertEqual(plan_id, latest["plan"]["plan_id"])
 
     def test_specification_review_exports_markdown_for_the_same_confirmed_baseline(self):
         controller = RequestHandler.service.controller

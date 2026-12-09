@@ -111,10 +111,9 @@ class ModelFileRunner:
                 raise RuntimeError("MODEL_DISABLED: runner 模式需要已启用的真实模型")
             run_root = (self.deliverables_root / run_id).resolve()
             run_root.relative_to(self.deliverables_root)
-            token_limit = 8192
-            if "index.html" in (request.get("write_scope") or []):
-                truncations = int(request.get("previous_output_truncations") or 0)
-                token_limit = 16384 * 2 ** max(0, min(2, truncations))
+            initial_limit = 16_384 if "index.html" in (request.get("write_scope") or []) else 8_192
+            truncations = int(request.get("previous_output_truncations") or 0)
+            token_limit = min(65_536, initial_limit * 2 ** max(0, min(3, truncations)))
             result = self.llm_client.complete_json(
                 system=self._system_prompt(request),
                 user=json.dumps(self._user_payload(request, run_root), ensure_ascii=False),

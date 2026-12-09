@@ -249,7 +249,9 @@ export interface TaskRunSummary {
   run_id: string;
   plan_id?: string;
   plan_version?: string;
+  plan_title?: string | null;
   project_id?: string;
+  source_discussion_run_id?: string | null;
   status?: string;
   created_at?: string;
   updated_at?: string;
