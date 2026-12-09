@@ -28,6 +28,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from workflow_runtime.canonical import canonical_hash
+from workflow_runtime.design_sections import DESIGN_SECTION_TITLES
 
 from .spec_input import SpecDocument
 
@@ -180,6 +181,18 @@ def _task(
     }
 
 
+def goal_with_design(goal: str, spec: SpecDocument, design_id: str | None = None) -> str:
+    sections = ("architecture", "technology", "modules", "flows", "ui", "security") if design_id else ("deployment",)
+    lines = [goal]
+    for key in sections:
+        for row in spec.design_sections.get(key, []):
+            if design_id and row["design_refs"] and design_id not in row["design_refs"]:
+                continue
+            details = " / ".join(row["details"])
+            lines.append(f"{DESIGN_SECTION_TITLES[key]}（{row['title']}） {details}")
+    return "\n".join(lines)
+
+
 def _design_tasks(spec: SpecDocument, counter: "list[int]") -> tuple[list[dict[str, Any]], dict[str, str]]:
     """每个设计条目 → 实现任务；返回 (任务列表, design_id -> task_id)。"""
     tasks: list[dict[str, Any]] = []
@@ -197,10 +210,12 @@ def _design_tasks(spec: SpecDocument, counter: "list[int]") -> tuple[list[dict[s
                 _task(
                     task_id=task_id,
                     capability=capability,
-                    goal=f"实现 {entry['design_id']}（{module}）：{entry['rule']}",
+                    goal=goal_with_design(
+                        f"实现 {entry['design_id']}（{module}）：{entry['rule']}", spec, entry["design_id"]
+                    ),
                     req_refs=entry["req_refs"],
                     design_refs=[entry["design_id"]],
-                    inputs=[f"{spec.spec_version}", f"{spec.contract_version}", *entry["contract_refs"]],
+                    inputs=[spec.spec_version, spec.contract_version, *entry["contract_refs"]],
                     outputs=[f"artifact-{_slug(entry['design_id'])}"],
                     depends_on=[],
                     write_scope=[f"src/{_slug(module)}/{_slug(entry['design_id'])}.*"],
@@ -340,14 +355,15 @@ def _integration_and_delivery(
         _task(
             task_id=delivery_id,
             capability="orchestrator",
-            goal="汇总交付包、运行说明与需求追溯表",
+            goal=goal_with_design("构建项目的 Windows EXE，汇总运行说明与需求追溯表", spec),
             req_refs=requirement_ids,
             design_refs=spec.design_ids(),
             inputs=["集成报告", "全部任务产物", "追溯表"],
-            outputs=[f"delivery-package-{_slug(spec.project_id)}", "runnable-web-preview"],
+            outputs=["application.exe", f"delivery-package-{_slug(spec.project_id)}", "runnable-web-preview"],
             depends_on=[integration_id],
-            write_scope=[f"docs/delivery-{_slug(spec.project_id)}.md", "index.html"],
-            acceptance=["必需文件齐全", "可按说明复现", "版本对应已验收快照", "index.html 可打开且核心交互可用"],
+            write_scope=[f"docs/delivery-{_slug(spec.project_id)}.md", "index.html", "application.exe"],
+            acceptance=["必需文件齐全", "可按说明复现", "版本对应已验收快照",
+                        "网页预览的核心交互可用", "本地构建器生成 application.exe，并校验包内应用与预览一致"],
             required_test_ids=["TC-DELIVERY-01", "TC-WEB-PREVIEW-01"],
             spec=spec,
             priority="P0",

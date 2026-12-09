@@ -5,9 +5,11 @@
  * 只渲染传入的数据；控制动作通过回调交给 App → API，不在前端直接改任务状态。
  */
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { statusColors, statusLabels } from '../constants/status';
 import type { DataSource, Task } from '../types/task';
+import type { TaskContent } from '../utils/taskPlanFields';
+import { TaskNodeEditor } from './TaskNodeEditor';
 
 interface Props {
   task: Task | null;
@@ -20,6 +22,7 @@ interface Props {
   onRun?: () => void;
   canControl?: boolean;
   busy?: boolean;
+  onEditTask?: (taskId: string, changes: TaskContent) => void;
 }
 
 const BLOCK_LABELS: Record<string, string> = {
@@ -76,7 +79,9 @@ export function TaskDetailPanel({
   onRun,
   canControl = false,
   busy = false,
+  onEditTask,
 }: Props) {
+  const [editingId, setEditingId] = useState<string | null>(null);
   if (!task) {
     return (
       <aside className="detail-panel detail-panel-empty">
@@ -107,7 +112,22 @@ export function TaskDetailPanel({
         )}
       </header>
 
-      <p className="detail-goal">{task.goal}</p>
+      {onEditTask && editingId === task.task_id ? (
+        <TaskNodeEditor
+          key={task.task_id}
+          task={task}
+          onCancel={() => setEditingId(null)}
+          onApply={(changes) => {
+            onEditTask(task.task_id, changes);
+            setEditingId(null);
+          }}
+        />
+      ) : (
+        <>
+          <p className="detail-goal">{task.goal}</p>
+          {onEditTask && <button type="button" className="btn" onClick={() => setEditingId(task.task_id)}>编辑节点</button>}
+        </>
+      )}
 
       <Section title="人工介入">
         {needsAttention ? (
@@ -163,6 +183,10 @@ export function TaskDetailPanel({
 
       <Section title="输入">
         <Chips items={task.inputs ?? []} empty="未声明输入" />
+      </Section>
+
+      <Section title="预期输出">
+        <Chips items={task.planned_outputs ?? []} empty="未声明预期输出" />
       </Section>
 
       <Section title="输出产物">

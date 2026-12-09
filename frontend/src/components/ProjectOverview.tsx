@@ -5,7 +5,7 @@
  * 模拟模式下读取由真实编排器产出的本地 fixture，并明确标注。
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   listDiscussionRuns,
   listTaskRuns,
@@ -35,6 +35,7 @@ interface Props {
   currentProject: CurrentProject | null;
   simulationProjects: CurrentProject[];
   selectedRunId: string;
+  modelSettings: ReactNode;
   onOpenRun: (runId: string) => void;
   onOpenDiscussion: (runId: string) => void;
   onCreate: (payload: {
@@ -58,6 +59,7 @@ export function ProjectOverview({
   currentProject,
   simulationProjects,
   selectedRunId,
+  modelSettings,
   onOpenRun,
   onOpenDiscussion,
   onCreate,
@@ -144,6 +146,8 @@ export function ProjectOverview({
           ? '真实数据：正在读取 B02 的 /api/runs 与 /api/task-runs。'
           : '演示数据：来自真实编排器生成的本地快照，不写入后端，也不标记为真实执行结果。'}
       </div>
+
+      {modelSettings}
 
       {error && <div className="alert error" role="alert">读取项目列表失败：{error}</div>}
 

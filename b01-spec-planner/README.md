@@ -66,6 +66,11 @@ python run_checks.py plan --spec docs/fixtures/lab-equipment-loan.spec.md `
 内容变化时 `plan_version` 递增且 `input_snapshot.spec_sha256` 随之改变。
 字段定义见仓库根目录 [`docs/TASK_ORCHESTRATION.md`](../docs/TASK_ORCHESTRATION.md) §2。
 
+JSON 规格可通过 `design_sections` 提供适用章节。支持 `architecture`、`technology`、`modules`、`flows`、
+`ui`、`security`、`deployment` 和 `decisions`。每条记录含 `title` 和 `details` 文字数组。
+`design_refs` 引用已登记的设计条目。模块、流程和界面须填写引用。其他章节可省略引用以表示全项目适用。
+规划器将相关实现约束带入对应的实现任务，将部署说明带入交付任务。
+
 校验也分两层：
 
 - `validate_plan(plan)`：通用结构/覆盖/DAG/版本一致性，适用于任意规格生成的计划。

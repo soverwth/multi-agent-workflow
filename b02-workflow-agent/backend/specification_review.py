@@ -252,6 +252,35 @@ def _verification_record(value: Any) -> dict | None:
     return None
 
 
+def _design_notes(notes: list[dict]) -> list[dict]:
+    sections = []
+    for note in notes:
+        blocks = []
+        if note["design_refs"]:
+            blocks.append(_facts("设计引用", [("设计条目", note["design_refs"])]))
+        blocks.append(_list("", note["details"]))
+        sections.append(_section(note["title"], *blocks))
+    return sections
+
+
+def _flow_section(requirement: dict) -> dict | None:
+    blocks = []
+    for key, title, ordered in (
+        ("preconditions", "前置条件", False),
+        ("main_flow", "主流程", True),
+        ("exception_flows", "异常处理", False),
+    ):
+        items = specification_texts(requirement.get(key))
+        if items:
+            blocks.append(_list(title, items, ordered=ordered))
+    if not blocks:
+        return None
+    actor = requirement.get("actor")
+    if actor:
+        blocks.insert(0, _facts("参与者", [("业务角色", actor)]))
+    return _section(f"{requirement['req_id']} · {requirement['title']}", *blocks)
+
+
 def design_document(spec: dict) -> dict:
     baseline = spec["baseline"]
     contract = spec["contract"]
@@ -262,21 +291,40 @@ def design_document(spec: dict) -> dict:
     requirements = {item["req_id"]: item for item in spec["requirements"]}
     entries = spec["design_entries"]
     operations = contract.get("operations") or []
-    details = []
+    models = contract.get("data_model") or []
+    operations_by_id = {op.get("op_id") or op["name"]: op for op in operations}
+    notes = spec.get("design_sections") or {}
+    modules = []
     for entry in entries:
         linked = [requirements[ref] for ref in entry["req_refs"] if ref in requirements]
-        steps = [item for req in linked for item in req.get("main_flow", [])]
-        failures = [item for req in linked for item in req.get("exception_flows", [])]
-        behavior = [_list("实现流程", steps, ordered=True), _list("异常处理", failures, empty="待补充异常处理")] if steps else [_paragraph(entry["rule"])]
-        details.append(_section(
+        apis = [operations_by_id[ref] for ref in entry["contract_refs"] if ref in operations_by_id]
+        req_refs = set(entry["req_refs"])
+        entities = [model["entity"] for model in models if req_refs.intersection(model.get("req_refs") or [])]
+        blocks = [_facts("模块边界", [
+            ("模块", entry["module"]), ("需求", entry["req_refs"]),
+            ("数据实体", entities),
+        ])]
+        if apis:
+            blocks.append(_table("模块输入与输出", ("操作", "输入字段", "输出字段或返回数据"), (
+                (op.get("op_id") or op["name"],
+                 [field["name"] for field in op.get("request_fields") or [] if isinstance(field, dict) and field.get("name")],
+                 [field["name"] for field in op.get("response_fields") or [] if isinstance(field, dict) and field.get("name")]
+                 or op.get("data"))
+                for op in apis
+            )))
+        if not any(item.get("main_flow") for item in linked):
+            blocks.append(_paragraph(entry["rule"]))
+        modules.append(_section(
             f"{entry['design_id']} · {'、'.join(item['title'] for item in linked) or entry['module']}",
-            _facts("实现范围与引用", [("模块", entry["module"]), ("需求", entry["req_refs"]),
-                                       ("接口操作", entry["contract_refs"]), ("验收用例", entry["test_refs"])]),
-            _list("业务前置条件", [item for req in linked for item in req.get("preconditions", [])], empty="待补充业务前置条件"),
-            *behavior,
-            _list("设计验收计划", [item for req in linked for item in req["acceptance"]], ordered=True),
+            *blocks,
         ))
-    model_sections = [_entity_section(model) for model in contract.get("data_model") or []]
+    flows = [section for requirement in requirements.values() if (section := _flow_section(requirement))]
+    flows.extend(_design_notes(notes.get("flows", [])))
+    model_sections = [_entity_section(model) for model in models]
+    technology = _design_notes(notes.get("technology", []))
+    selection = _section("技术选型", children=technology) if technology else _section(
+        "技术选型", _paragraph("具体技术选型待细化。")
+    )
     nonfunctional_rules = []
     evidence = []
     for value in contract.get("nonfunctional") or []:
@@ -302,7 +350,19 @@ def design_document(spec: dict) -> dict:
         ]), _paragraph(refinement.get("summary") or "规则初版列出需求与接口、数据和验收的对应关系。默认边界与未决项在文末列明。")),
         _section("模块与需求追溯", _table("追溯关系", ("需求", "设计条目", "接口操作", "验收用例"), (
             (item["req_refs"], item["design_id"], item["contract_refs"], item["test_refs"]) for item in entries
-        )), children=details),
+        ))),
+        _section("系统架构设计", _table("逻辑组成", ("组成", "职责", "对应定义"), (
+            ("业务模块", "承载已确认需求的业务规则", [item["design_id"] for item in entries]),
+            ("服务接口", "定义模块对外输入、输出与失败响应", list(operations_by_id)),
+            ("数据模型", "定义业务数据及状态边界", [item["entity"] for item in models]),
+        )), children=[*_design_notes(notes.get("architecture", [])), selection]),
+        _section("功能模块设计", children=[*modules, *_design_notes(notes.get("modules", []))]),
+    ]
+    if flows:
+        sections.append(_section("业务流程设计", children=flows))
+    if notes.get("ui"):
+        sections.append(_section("界面与交互设计", children=_design_notes(notes["ui"])))
+    sections.extend([
         _section("接口定义", _table("接口目录", ("操作编号", "接口", "来源需求", "成功状态"), (
             (op.get("op_id") or op["name"], f"{op['method']} {op['path']}", op.get("req_refs"), op.get("status")) for op in operations
         )), children=(_operation_section(item) for item in operations)),
@@ -313,8 +373,27 @@ def design_document(spec: dict) -> dict:
              {k: v for k, v in field.items() if k not in ("type", "required", "source", "operation_ref", "label")}, _label(field.get("source")))
             for name, field in (contract.get("field_bounds") or {}).items()
         ))),
-        _section("数据模型", _list("实体目录", [item["entity"] for item in contract.get("data_model") or []]), children=model_sections),
-        _section("非功能要求与验证", _list("约束与目标", nonfunctional_rules, empty="详细要求见下方验证项" if evidence else "待补充"), children=evidence),
+        _section("数据模型", _list("实体目录", [item["entity"] for item in models]), children=model_sections),
+    ])
+    auth_operations = [op for op in operations if op.get("authenticated") is not None]
+    if auth_operations or notes.get("security"):
+        sections.append(_section("安全设计",
+            _table("接口鉴权", ("操作", "需要鉴权", "来源需求"), (
+                (op.get("op_id") or op["name"], op["authenticated"], op.get("req_refs"))
+                for op in auth_operations
+            )), children=_design_notes(notes.get("security", []))))
+    sections.append(_section("非功能要求与验证",
+        _list("约束与目标", nonfunctional_rules, empty="详细要求见下方验证项" if evidence else "待补充"),
+        children=evidence))
+    if notes.get("deployment"):
+        sections.append(_section("工程与部署设计", children=_design_notes(notes["deployment"])))
+    sections.extend([
+        _section("设计验证与需求覆盖", _table("计划验收映射", ("需求", "设计条目", "验收用例", "验收条件"), (
+            (req_id, [entry["design_id"] for entry in entries if req_id in entry["req_refs"]],
+             [test for entry in entries if req_id in entry["req_refs"] for test in entry["test_refs"]],
+             specification_texts(requirement.get("acceptance")))
+            for req_id, requirement in requirements.items()
+        ))),
         _section("评审发现与待确认项", _paragraph(semantic.get("summary") or review.get("summary") or "待评审"),
                  _table("结构检查", ("检查项", "结果", "说明"), (
                      (item["check_id"], _label(item["status"]), item["detail"]) for item in review.get("checks") or []
@@ -325,7 +404,8 @@ def design_document(spec: dict) -> dict:
                      ("来源", _label(semantic.get("review_source"))), ("时间", semantic.get("reviewed_at")),
                      ("被评审内容哈希", semantic.get("reviewed_sha256")),
                  ] if semantic else []),
-                 _table("语义评审签核", ("角色", "立场", "理由"), _signoffs(semantic.get("signoffs") or []))),
-    ]
+                 _table("语义评审签核", ("角色", "立场", "理由"), _signoffs(semantic.get("signoffs") or [])),
+                 children=_design_notes(notes.get("decisions", []))),
+    ])
     edition = baseline["baseline_id"]
     return _document(f"设计规格 · {spec['title']}", f"{edition} · {len(operations)} 项接口 · {_label(review.get('semantic_status'))}", f"{edition}-design.md", sections)

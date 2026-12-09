@@ -7,7 +7,7 @@ function ReviewBlock({ block }: { block: SpecificationBlock }) {
     const List = block.ordered ? 'ol' : 'ul';
     return (
       <div className="spec-document-block">
-        <strong>{block.title}</strong>
+        {block.title && <strong>{block.title}</strong>}
         <List>{block.items.map((item, index) => <li key={index}>{item}</li>)}</List>
       </div>
     );

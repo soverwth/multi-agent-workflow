@@ -12,8 +12,17 @@
 
 import { normalizeStatus } from '../constants/status';
 import type { DataSource, Task, TaskStatus, TestEvidence } from '../types/task';
+import { taskContentKeys, taskFieldMatches } from '../utils/taskPlanFields';
 
 export type TaskExecutionMode = 'mock' | 'runner' | 'mixed' | 'unknown';
+
+interface DeliveryPackage {
+  filename: string;
+  url: string;
+  sha256: string;
+  bytes: number;
+  verification?: 'signed' | 'local';
+}
 
 export interface RunSnapshot {
   run_id: string;
@@ -33,6 +42,7 @@ export interface RunSnapshot {
   tasks: Record<string, unknown>[];
   topological_order: string[];
   deliverable_url?: string;
+  delivery_package?: DeliveryPackage;
 }
 
 export interface DagNode {
@@ -104,6 +114,10 @@ export interface LlmConfigStatus {
   model: string;
   key_configured: boolean;
   timeout_seconds: number;
+  /** 每次 max_tokens 的下限；强制思考的模型需要更大值容纳 reasoning。 */
+  max_output_tokens?: number;
+  /** 厂商特有请求参数（如智谱 thinking），原样合并进请求体。 */
+  extra_body?: Record<string, unknown>;
 }
 
 export interface TaskApiResult {
@@ -122,6 +136,7 @@ export interface TaskApiResult {
     source_discussion_run_id?: string | null;
     execution_mode?: TaskExecutionMode;
     deliverable_url?: string;
+    delivery_package?: DeliveryPackage;
   };
   dag: DagPayload;
   events: RunEvent[];
@@ -212,6 +227,7 @@ export function mapSnapshotTask(raw: Record<string, unknown>, source: DataSource
     capability: raw.capability ? String(raw.capability) : undefined,
     priority: raw.priority ? String(raw.priority) : undefined,
     inputs: asStringArray(raw.inputs),
+    planned_outputs: Array.isArray(raw.outputs) ? asStringArray(raw.outputs) : undefined,
     design_refs: asStringArray(raw.design_refs),
     req_refs: asStringArray(raw.req_refs),
     acceptance: asStringArray(raw.acceptance),
@@ -232,9 +248,10 @@ function errorMessage(raw: unknown, fallback: string): string {
   const error = (raw as { error?: unknown } | null)?.error;
   if (typeof error === 'string') return error;
   if (error && typeof error === 'object') {
-    const structured = error as { code?: string; message?: string; current_revision?: number };
+    const structured = error as { code?: string; message?: string; current_revision?: number; details?: { findings?: string[] } };
     const revision = structured.current_revision ? `（当前 v${structured.current_revision}）` : '';
-    return `${structured.code || 'ERROR'}: ${structured.message || fallback}${revision}`;
+    const findings = structured.details?.findings?.slice(0, 3).join('。');
+    return `${structured.message || fallback}${revision}${findings ? `。${findings}` : ''}`;
   }
   return fallback;
 }
@@ -282,6 +299,22 @@ export interface PatchPlanResult {
 
 type PlanTaskDocument = Record<string, unknown> & { task_id: string };
 
+export interface PlanSourceSpec {
+  title: string;
+  spec_version: string;
+  contract_version: string;
+  requirements: { req_id: string; title: string; description: string }[];
+  design_entries: { design_id: string; module: string; rule: string; req_refs: string[] }[];
+}
+
+interface PlanDocument {
+  revision?: number;
+  tasks: PlanTaskDocument[];
+  source_spec?: PlanSourceSpec;
+  decomposition_meta?: DecompositionMeta;
+  topological_order?: string[];
+}
+
 export class PlanRevisionConflict extends Error {
   readonly expectedRevision: number;
   readonly currentRevision: number;
@@ -294,17 +327,18 @@ export class PlanRevisionConflict extends Error {
   }
 }
 
-async function fetchPlanDocument(baseUrl: string, planId: string, latest = false) {
+export async function fetchPlanDocument(baseUrl: string, planId: string, latest = false, signal?: AbortSignal) {
   const base = baseUrl.replace(/\/+$/, '');
-  const current = await fetchJson<{ plan?: { plan_id: string; document?: { revision?: number; tasks: PlanTaskDocument[] } } }>(
+  const current = await fetchJson<{ plan?: { plan_id: string; document?: PlanDocument } }>(
     `${base}/api/task-plans/${encodeURIComponent(planId)}${latest ? '?latest=true' : ''}`,
+    signal,
   );
   const plan = current.plan;
   const document = plan?.document;
   if (!plan || !document || !Array.isArray(document.tasks)) {
     throw new Error('计划详情缺少任务列表');
   }
-  return { planId: plan.plan_id, revision: document.revision ?? 1, tasks: document.tasks };
+  return { ...document, planId: plan.plan_id, revision: document.revision ?? 1 };
 }
 
 export async function fetchLatestPlan(baseUrl: string, planId: string) {
@@ -331,9 +365,28 @@ export async function patchPlan(
   const originals = new Map(document.tasks.map((task) => [task.task_id, task]));
   const tasks = body.tasks.map((draft) => {
     const original = originals.get(draft.task_id);
-    return original
-      ? { ...original, goal: draft.goal, depends_on: draft.depends_on }
-      : draft;
+    const fields = original ? mapSnapshotTask(original) : null;
+    const edits = taskContentKeys
+      .filter((key) => draft[key] !== undefined && (!fields || !taskFieldMatches(draft, fields, key)))
+      .map((key) => [key === 'planned_outputs' ? 'outputs' : key, draft[key]]);
+    const template = document.tasks.find((task) => task.role_id === draft.role_id && task.capability === draft.capability);
+    const definition = original ?? {
+      task_id: draft.task_id,
+      node_type: draft.node_type ?? 'task',
+      project_id: template?.project_id,
+      block_id: draft.block_id,
+      role_id: draft.role_id,
+      capability: draft.capability,
+      spec_version: draft.spec_version,
+      contract_version: draft.contract_version,
+      req_refs: draft.req_refs,
+      design_refs: draft.design_refs,
+      timeout: template?.timeout,
+      retry_budget: template?.retry_budget,
+      escalation_target: template?.escalation_target,
+      write_scope: draft.write_scope,
+    };
+    return { ...definition, ...Object.fromEntries(edits), depends_on: draft.depends_on };
   });
   const response = await fetch(`${base}/api/task-plans/${encoded}`, {
     method: 'PATCH',
@@ -363,7 +416,8 @@ export async function fetchLlmConfig(baseUrl: string): Promise<LlmConfigStatus> 
 
 export async function updateLlmConfig(
   baseUrl: string,
-  config: Partial<Pick<LlmConfigStatus, 'base_url' | 'model' | 'enabled'>> & { api_key?: string },
+  config: Partial<Pick<LlmConfigStatus, 'base_url' | 'model' | 'enabled' | 'timeout_seconds' | 'max_output_tokens' | 'extra_body'>>
+    & { api_key?: string },
 ): Promise<LlmConfigStatus> {
   const base = baseUrl.replace(/\/+$/, '');
   const response = await postJson<{ llm: LlmConfigStatus }>(`${base}/api/llm/config`, config);
@@ -402,6 +456,11 @@ export async function controlTaskRun(
   const base = config.baseUrl.replace(/\/+$/, '');
   const runId = encodeURIComponent(config.runId);
   await postJson(`${base}/api/task-runs/${runId}/${action}`, action === 'run' ? { max_steps: maxSteps } : {});
+}
+
+export function createProgramRun(config: TaskApiConfig): Promise<{ run: Pick<RunSnapshot, 'run_id' | 'status'> }> {
+  const base = config.baseUrl.replace(/\/+$/, '');
+  return postJson(`${base}/api/task-runs/${encodeURIComponent(config.runId)}/program-run`, {});
 }
 
 export type TaskRunControlAction = 'pause' | 'resume' | 'abort';
@@ -512,6 +571,10 @@ export async function fetchTaskRun(
       deliverable_url: run.deliverable_url && /^https?:\/\//i.test(base)
         ? new URL(run.deliverable_url, base).href
         : run.deliverable_url,
+      delivery_package: run.delivery_package && {
+        ...run.delivery_package,
+        url: /^https?:\/\//i.test(base) ? new URL(run.delivery_package.url, base).href : run.delivery_package.url,
+      },
     },
     dag: dagResponse.dag,
     events: eventsResponse.events ?? [],

@@ -24,6 +24,9 @@
 | POST | `/api/task-runs` | 由计划创建运行 |
 | GET | `/api/task-runs` | 运行列表 |
 | GET | `/api/task-runs/{run_id}` | 运行快照 |
+| DELETE | `/api/task-runs/{run_id}` | 删除任务运行、事件、执行记录及对应交付目录 |
+| DELETE | `/api/runs/{run_id}` | 删除需求讨论快照、会话、基线和观测记录 |
+| POST | `/api/history/delete` | 批量删除所选历史记录 |
 | POST | `/api/task-runs/{run_id}/step` | 推进一个调度步（最多派发一个任务） |
 | POST | `/api/task-runs/{run_id}/run` | 推进到收敛或步数上限 |
 | GET | `/api/task-runs/{run_id}/events?after=&limit=` | 事件流（游标分页） |
@@ -31,14 +34,25 @@
 | POST | `/api/task-runs/{run_id}/replay` | 事件回放并与快照比对 |
 | GET | `/api/task-runs/{run_id}/restore` | 断点恢复视图 |
 
+批量请求的 `entries` 数组由 `kind`（`discussion` 或 `task`）与 `run_id` 标识记录。
+响应的 `deleted`、`missing` 和 `failed` 会分别列出已删除、已不存在及删除失败的记录。
+
 第一阶段讨论运行在 `COMPLETED` 且已发布 R1 后，可通过
 `GET /api/runs/{run_id}/design-spec` 查看 B01 可消费的设计规格。阶段二也可以直接使用
 JSON/Markdown 设计规格，不依赖校园案例。
 
+工作台的设计规格预览和 Markdown 下载使用同一份基线。规格列出逻辑架构、模块输入输出、业务流程、接口、数据和验收映射。
+启用模型后的契约细化可补充具体的技术选型、界面交互、安全和部署设计，按项目范围生成适用章节。
+这些设计内容随基线登记，并由四角色语义评审核对。
+
 第一阶段的 R1 需求支持 OpenAI-compatible API。默认没有密钥时会使用本地领域规则生成需求，
 配置 `SE_WORKFLOW_LLM_API_KEY`、`SE_WORKFLOW_LLM_BASE_URL`、`SE_WORKFLOW_LLM_MODEL` 后，
-`RequirementGateway` 会调用模型并校验结构化 JSON。B05 统一工作台也可以在运行时配置模型。
+`RequirementGateway` 会调用模型并校验结构化 JSON。B05 统一工作台的「项目总览」提供「自定义模型设置」。
 详见 [`docs/LLM_INTEGRATION.md`](../docs/LLM_INTEGRATION.md)。
+
+可选环境变量：`SE_WORKFLOW_LLM_TIMEOUT`（单次调用端到端总时长上限，默认 45 秒，上限 300）、
+`SE_WORKFLOW_LLM_MAX_OUTPUT_TOKENS`（每次 `max_tokens` 的下限，默认 8192）、
+`SE_WORKFLOW_LLM_EXTRA_BODY`（JSON 对象，原样合并进请求体）。
 
 示例（B02 启动后）：
 
