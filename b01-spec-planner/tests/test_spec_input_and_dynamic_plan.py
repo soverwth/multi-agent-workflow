@@ -93,6 +93,13 @@ class SpecInputTests(unittest.TestCase):
         with self.assertRaises(SpecError):
             normalize_spec(raw)
 
+    def test_unknown_design_section_reference_is_rejected(self):
+        raw = minimal_spec(design_sections={
+            "ui": [{"title": "核心页面", "details": ["显示失败原因"], "design_refs": ["DS-404"]}],
+        })
+        with self.assertRaisesRegex(SpecError, "DS-404"):
+            normalize_spec(raw)
+
     def test_duplicate_requirement_ids_are_rejected(self):
         raw = minimal_spec()
         raw["requirements"].append({"req_id": "R-1", "title": "重复"})
@@ -189,6 +196,30 @@ class DynamicPlannerTests(unittest.TestCase):
         broken[0]["depends_on"] = [broken[-1]["task_id"]]
         with self.assertRaises(ValueError):
             topological_sort(broken)
+
+    def test_design_details_follow_matching_implementation_tasks(self):
+        raw = minimal_spec(design_sections={
+            "architecture": [{"title": "单服务", "details": ["经统一服务入口接收请求"]}],
+            "ui": [{"title": "核心页面", "details": ["显示失败原因"], "design_refs": ["DS-1"]}],
+            "deployment": [{"title": "启动", "details": ["通过启动命令检查退出状态"]}],
+        })
+        raw["contract"]["operations"].append({"name": "status", "method": "GET", "path": "/api/v1/status"})
+        raw["design_entries"][0]["contract_refs"] = ["ping", "status"]
+        raw["design_entries"].append({"design_id": "DS-2", "module": "另一个模块", "req_refs": ["R-1"]})
+        spec = normalize_spec(raw)
+        self.assertEqual(["DS-1"], spec.as_dict()["design_sections"]["ui"][0]["design_refs"])
+        for mode in ("base", "enhanced"):
+            with self.subTest(mode=mode):
+                plan = build_plan_from_spec(spec, decomposition_mode=mode)
+                matching = next(task for task in plan["tasks"] if task["goal"].startswith("实现 DS-1"))
+                other = next(task for task in plan["tasks"] if task["goal"].startswith("实现 DS-2"))
+                if mode == "enhanced":
+                    self.assertEqual("DS-1-impl", matching["task_id"])
+                self.assertIn("经统一服务入口接收请求", matching["goal"])
+                self.assertIn("显示失败原因", matching["goal"])
+                self.assertNotIn("显示失败原因", other["goal"])
+                self.assertNotIn("显示失败原因", " ".join(matching["inputs"]))
+                self.assertIn("通过启动命令检查退出状态", plan["tasks"][-1]["goal"])
 
     def test_minimal_spec_still_produces_valid_plan(self):
         plan = build_plan_from_spec(normalize_spec(minimal_spec()))

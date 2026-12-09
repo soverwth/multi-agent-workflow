@@ -17,8 +17,9 @@ for candidate in (ROOT, REPO / "b03"):
 
 from backend.adapters import ROLES, LocalAgentGateway, RequirementGateway  # noqa: E402
 from backend.controller import DiscussionController  # noqa: E402
-from backend.errors import InvalidTransition  # noqa: E402
+from backend.errors import AgentExecutionError, InvalidTransition  # noqa: E402
 from backend.phase_bridge import apply_semantic_review, r1_to_design_spec  # noqa: E402
+from backend.specification_review import design_document  # noqa: E402
 from backend.store import BlackboardStore  # noqa: E402
 from b03_implementation.baseline_history import BaselineHistory  # noqa: E402
 from b03_implementation.conversation import ConversationStore  # noqa: E402
@@ -85,6 +86,13 @@ class FakeLLM:
                 "proposal": "先用测试账号走一遍最小流程，保留实际使用频率作为待验证假设。",
                 "check": "上线前核对试用日志与访谈记录。",
             } for item in payload["objections"]]}
+        if (context or {}).get("node_id") == "DISCUSSION_SCOPE":
+            return {"scope": "先用测试账号走通发布、查询和认领。", "decisions": [{
+                "objection_ids": [item["objection_id"] for item in payload["objections"]],
+                "disposition": "defer",
+                "change": "首版仅开放测试账号。真实使用覆盖率单独验证。",
+                "check": "正式开放前核对真实试用日志和访谈记录。",
+            }]}
         if "结构化批判" in system:
             round_number = int(payload.get("round") or 1)
             resolving = round_number > 1
@@ -232,7 +240,8 @@ class BFollowUpTests(unittest.TestCase):
         self.assertEqual("COMPLETED", run["status"])
         objection = run["blackboard"]["objections"][0]
         self.assertIn("试用日志", objection["guidance"]["check"])
-        self.assertEqual("resolved", objection["status"])
+        self.assertEqual("responded", objection["status"])
+        self.assertIn("真实试用日志", objection["verification_needed"])
         self.assertIn("质疑者复核", objection["response"])
         events = [event["type"] for event in run["events"]]
         self.assertLess(events.index("OBJECTION_GUIDANCE_PREPARED"), events.index("CRITIQUE_LOOP"))
@@ -241,6 +250,7 @@ class BFollowUpTests(unittest.TestCase):
         self.assertIn(feedback, json.loads(requirement_call["user"])["user_context"])
         r1 = run["blackboard"]["r1"]
         self.assertIn("待明确物品照片数上限", r1["scope"]["open_questions"])
+        self.assertIn(objection["verification_needed"], r1["scope"]["open_questions"])
         self.assertIn("填写物品标题并提交", r1["requirements"][0]["main_flow"])
         proposal_review = next(call for call in self.llm.calls if "独立审阅 Proposal" in call["system"])
         self.assertIn("标题缺失时提示修改", json.loads(proposal_review["user"])["requirements_draft"]["requirements"][0]["exception_flows"])
@@ -262,6 +272,71 @@ class BFollowUpTests(unittest.TestCase):
         with self.assertRaisesRegex(InvalidTransition, "状态已更新"):
             self.controller.recover(run_id, event_id)
 
+    def test_unavailable_scope_stops_early_and_can_review_a_shared_scope_with_new_context(self):
+        """整合失败时不能空转到轮数上限；补充信息后可以复审共享方案并完成。"""
+        original = self.llm.complete_json
+        legacy = True
+        initial = "首版必须保留发布与搜索。"
+        revised = "首版仅使用测试账号，正式接入与真实使用验证延后。"
+
+        def response(**kwargs):
+            context = kwargs["context"]
+            user = json.loads(kwargs["user"])
+            if context.get("node_id") == "DISCUSSION_SCOPE" and legacy:
+                return {"scope": "", "decisions": []}
+            result = original(**kwargs)
+            if context.get("node_id") != "CRITIQUE":
+                return result
+            if user["round"] == 1 and context["role"] == "产品经理":
+                result["objections"] = [{
+                    "target_id": "C002", "category": "fact", "severity": "high", "status": "open",
+                    "content": "试点覆盖率尚无数据，启动时应控制真实用户范围。",
+                    "evidence": "没有试点来源。",
+                }]
+            if user["round"] > 1:
+                result["objections"] = [{"same_issue_as": "O001"}]
+                if context["role"] == "产品经理" and revised not in user["user_context"]:
+                    result["stance"] = {"stance": "Disagree", "reason": "首版用户范围尚未确定。"}
+            return result
+
+        run_id = self.controller.create_run("构建校园失物招领平台", max_rounds=5)["run_id"]
+        self.controller.add_message(run_id, initial)
+        with patch.object(self.llm, "complete_json", side_effect=response):
+            stopped = self.controller.run_until_control_point(run_id)
+            # 整合失败 → 第 2 轮立即停下（而非空转到 max_rounds=5），并说明原因。
+            self.assertEqual(("STOPPED", 2), (stopped["status"], stopped["round"]))
+            self.assertEqual("DISCUSSION_SCOPE_STOPPED", stopped["events"][-1]["type"])
+            self.assertEqual(1, len([e for e in stopped["events"] if e["type"] == "DISCUSSION_SCOPE_UNAVAILABLE"]))
+            # 确定性失败：不补信息不能复审；重复已有信息也不算新信息。
+            with self.assertRaisesRegex(InvalidTransition, "新的首版范围"):
+                self.controller.recover(run_id, stopped["events"][-1]["event_id"])
+            self.controller.add_message(run_id, initial)
+            with self.assertRaisesRegex(InvalidTransition, "新的首版范围"):
+                self.controller.recover(run_id, stopped["events"][-1]["event_id"])
+
+            # 补充真正新的范围后复审：模型已能整合，但产品经理尚未看到修订后的范围。
+            legacy = False
+            self.controller.add_message(run_id, "首版范围先按演示口径收窄。")
+            reviewed = self.controller.recover(run_id, stopped["events"][-1]["event_id"])
+            self.assertEqual(("STOPPED", 3), (reviewed["status"], reviewed["round"]))
+            self.assertEqual("DISCUSSION_REVIEW_STOPPED", reviewed["events"][-1]["type"])
+            self.assertEqual(["open", "open"], [item["status"] for item in reviewed["blackboard"]["objections"]])
+            self.assertIsNone(reviewed["blackboard"]["r1"])
+            self.assertEqual(stopped["events"], reviewed["events"][:len(stopped["events"])])
+
+            # 复审后仍有异议：不补信息不能再次复审；补充修订后完成。
+            with self.assertRaisesRegex(InvalidTransition, "新的首版范围"):
+                self.controller.recover(run_id, reviewed["events"][-1]["event_id"])
+            self.controller.add_message(run_id, revised)
+            completed = self.controller.recover(run_id, reviewed["events"][-1]["event_id"])
+
+        self.assertEqual((run_id, "COMPLETED", 4), (completed["run_id"], completed["status"], completed["round"]))
+        items = completed["blackboard"]["objections"]
+        self.assertEqual(["responded", "responded"], [item["status"] for item in items])
+        self.assertEqual(items[0]["resolution_ref"], items[1]["resolution_ref"])
+        self.assertIn(items[0]["verification_needed"], completed["blackboard"]["r1"]["scope"]["open_questions"])
+        self.assertTrue(self.controller.replay(run_id)["passed"])
+
     def test_bad_critique_schema_retries_only_the_failed_role(self):
         original = self.llm.complete_json
         attempts = []
@@ -279,6 +354,271 @@ class BFollowUpTests(unittest.TestCase):
             run = self.completed_run()
         self.assertEqual("COMPLETED", run["status"])
         self.assertEqual([("用户研究员", True)], [attempt for attempt in attempts if attempt[1]])
+
+    def test_critique_accepts_a_flat_stance_without_optional_closures(self):
+        original = self.llm.complete_json
+        calls = []
+
+        def response(**kwargs):
+            context = kwargs["context"]
+            payload = json.loads(kwargs["user"])
+            if context.get("node_id") == "CRITIQUE" and context["role"] == "用户研究员" and payload["round"] == 1:
+                calls.append(payload.get("schema_error"))
+                return {"objections": [], "stance": "Conditional", "reason": "需要核验预约限制。"}
+            return original(**kwargs)
+
+        with patch.object(self.llm, "complete_json", side_effect=response):
+            run = self.completed_run()
+        self.assertEqual("COMPLETED", run["status"])
+        self.assertEqual([None], calls)
+
+    def test_blocked_critique_reuses_valid_roles_and_continues(self):
+        original = self.llm.complete_json
+        attempts = []
+        invalid = True
+
+        def response(**kwargs):
+            context = kwargs["context"]
+            if context.get("node_id") == "CRITIQUE":
+                payload = json.loads(kwargs["user"])
+                attempts.append((payload["round"], context["role"]))
+                if invalid and context["role"] == "用户研究员":
+                    return {"stance": {"stance": "Agree", "reason": "可继续。"}}
+            return original(**kwargs)
+
+        run_id = self.controller.create_run("构建设备预约工具")["run_id"]
+        with patch.object(self.llm, "complete_json", side_effect=response):
+            blocked = self.controller.run_until_control_point(run_id)
+            self.assertEqual(("BLOCKED", "CRITIQUE"), (blocked["status"], blocked["stage"]))
+            self.assertIn("objections", blocked["failure"]["message"])
+            checkpoint = self.controller.get(run_id)["blackboard"]["critique_checkpoint"]
+            self.assertEqual(set(ROLES) - {"用户研究员"}, set(checkpoint["roles"]))
+            self.assertIsNone(blocked["blackboard"]["r1"])
+
+            invalid = False
+            attempts.clear()
+            recovered = self.controller.recover(run_id, blocked["events"][-1]["event_id"])
+
+        self.assertEqual((run_id, "COMPLETED"), (recovered["run_id"], recovered["status"]))
+        self.assertEqual([(1, "用户研究员")], [attempt for attempt in attempts if attempt[0] == 1])
+        self.assertNotIn("critique_checkpoint", recovered["blackboard"])
+        self.assertIsNotNone(recovered["blackboard"]["r1"])
+        self.assertEqual(blocked["events"], recovered["events"][:len(blocked["events"])])
+        self.assertTrue(self.controller.replay(run_id)["passed"])
+
+    def test_scope_consolidation_failure_is_visible_as_an_event(self):
+        """整合失败不能静默：立即停下、留下可见原因，补充信息后可恢复并完成。"""
+        original = self.llm.complete_json
+        outcomes = iter(("invalid_ids", "llm_error"))
+
+        def response(**kwargs):
+            context = kwargs["context"]
+            if context.get("node_id") == "DISCUSSION_SCOPE":
+                outcome = next(outcomes, "ok")
+                if outcome == "invalid_ids":
+                    return {"scope": "首版范围。", "decisions": [{
+                        "objection_ids": ["O999"], "disposition": "adopt", "change": "做法", "check": "验证",
+                    }]}
+                if outcome == "llm_error":
+                    raise AgentExecutionError("大模型 API 连接失败")
+            return original(**kwargs)
+
+        run_id = self.controller.create_run("构建校园失物招领平台", max_rounds=4)["run_id"]
+        with patch.object(self.llm, "complete_json", side_effect=response):
+            # 第 1 轮批判前尚无开放异议，不触发整合；第 2 轮整合引用了不存在的编号
+            # → 立即停下，不空转到 max_rounds=4。
+            stopped = self.controller.run_until_control_point(run_id)
+            self.assertEqual(("STOPPED", 2), (stopped["status"], stopped["round"]))
+            self.assertEqual("DISCUSSION_SCOPE_STOPPED", stopped["events"][-1]["type"])
+            unavailable = [e for e in stopped["events"] if e["type"] == "DISCUSSION_SCOPE_UNAVAILABLE"]
+            self.assertEqual(1, len(unavailable))
+            self.assertIn("不存在的异议编号", unavailable[0]["payload"]["reason"])
+            self.assertGreaterEqual(unavailable[0]["payload"]["open_count"], 1)
+
+            # 整合失败后，不加新信息不能复审（否则就是用户遇到的死循环）。
+            with self.assertRaisesRegex(InvalidTransition, "新的首版范围"):
+                self.controller.recover(run_id, stopped["events"][-1]["event_id"])
+
+            # 补充信息后恢复：第 3 轮 LLM 报错（暂时性）→ 停下但原因可见。
+            self.controller.add_message(run_id, "首版先用测试账号走通核心流程。")
+            transient = self.controller.recover(run_id, stopped["events"][-1]["event_id"])
+            self.assertEqual(("STOPPED", 3), (transient["status"], transient["round"]))
+            self.assertEqual("DISCUSSION_SCOPE_STOPPED", transient["events"][-1]["type"])
+
+            # 暂时性故障不需要新信息，直接重试即可：第 4 轮整合成功并完成。
+            completed = self.controller.recover(run_id, transient["events"][-1]["event_id"])
+        self.assertEqual("COMPLETED", completed["status"])
+        unavailable = [e for e in completed["events"] if e["type"] == "DISCUSSION_SCOPE_UNAVAILABLE"]
+        proposed = [e for e in completed["events"] if e["type"] == "DISCUSSION_SCOPE_PROPOSED"]
+        self.assertEqual(2, len(unavailable))
+        self.assertIn("连接失败", unavailable[1]["payload"]["reason"])
+        self.assertTrue(unavailable[1]["payload"]["transient"])
+        self.assertFalse(unavailable[0]["payload"]["transient"])
+        self.assertEqual(1, len(proposed))
+        self.assertIn("covering", proposed[0]["payload"])
+        self.assertTrue(self.controller.replay(run_id)["passed"])
+
+    def test_persistent_transient_scope_failure_stops_retrying(self):
+        """整合模型持续不可用时，直接重试有上限，超过后要求检查配置或补充信息。"""
+        original = self.llm.complete_json
+
+        def response(**kwargs):
+            if (kwargs["context"] or {}).get("node_id") == "DISCUSSION_SCOPE":
+                raise AgentExecutionError("大模型 API 连接失败")
+            return original(**kwargs)
+
+        run_id = self.controller.create_run("构建校园失物招领平台", max_rounds=5)["run_id"]
+        with patch.object(self.llm, "complete_json", side_effect=response):
+            run = self.controller.run_until_control_point(run_id)
+            self.assertEqual(("STOPPED", 2), (run["status"], run["round"]))
+            for _ in range(2):
+                run = self.controller.recover(run_id, run["events"][-1]["event_id"])
+                self.assertEqual("DISCUSSION_SCOPE_STOPPED", run["events"][-1]["type"])
+            self.assertEqual(4, run["round"])
+            with self.assertRaisesRegex(InvalidTransition, "连续多次不可用"):
+                self.controller.recover(run_id, run["events"][-1]["event_id"])
+        self.assertEqual(3, len([e for e in run["events"] if e["type"] == "DISCUSSION_SCOPE_UNAVAILABLE"]))
+
+    def _nitpicking_model(self, *, stance_per_round=None, severity="medium", close_scoped=True):
+        """模拟爱挑刺的思考模型：每轮关闭经 scope 整合的旧异议，但总能再提新细节。
+
+        这是 2026-12-03 用 GLM-5.3-FlashX 真实观察到的模式（RUN-5394645CA5）：
+        开放数 8→4→5→2 持续下降却永不为零，四位角色全部 Conditional。
+        ``close_scoped=False`` 模拟持反对立场的角色：不把任何异议放进 resolved_ids。
+        """
+        original = self.llm.complete_json
+        counter = {"n": 0}
+
+        def response(**kwargs):
+            context = kwargs["context"] or {}
+            if context.get("node_id") != "CRITIQUE":
+                return original(**kwargs)
+            payload = json.loads(kwargs["user"])
+            round_number = int(payload.get("round") or 1)
+            stance = (stance_per_round or {}).get(round_number, "Conditional")
+            scoped = []
+            if close_scoped and stance in ("Agree", "Conditional") and payload.get("discussion_scope"):
+                scoped = [
+                    item["objection_id"] for item in payload.get("objections", [])
+                    if item.get("status") == "open" and item.get("guidance") and item["raised_by"] == context["role"]
+                ]
+            objection = None
+            if round_number == 1 and context["role"] == "质疑者":
+                # 第 1 轮：质疑者提出 2 条，形成初始开放异议。
+                objection = [{
+                    "target_id": "C001", "category": "fact", "severity": severity, "status": "open",
+                    "content": "目标用户与使用频率缺少事实证据。", "evidence": "当前没有用户调研记录。",
+                }, {
+                    "target_id": "C001", "category": "tradeoff", "severity": severity, "status": "open",
+                    "content": "首版范围与验证成本未明确取舍。", "evidence": "没有验收阈值。",
+                }]
+            elif round_number == 2 and context["role"] == "产品经理":
+                # 第 2 轮：整合关闭了 2 条旧异议，只剩产品经理挑出 1 条新细节 → 2 → 1，下降 50%。
+                counter["n"] += 1
+                objection = [{
+                    "target_id": "C001", "category": "fact", "severity": severity, "status": "open",
+                    "content": f"第 {round_number} 轮细节缺口 {counter['n']}：阈值数值未书面锁定。",
+                    "evidence": "决策文档只写了口径，没有数值。",
+                }]
+            elif round_number > 2:
+                # 之后每轮只再挑 1 条，开放数持平于 1，仍有条件收敛（≤ 上一轮的 50% 会在 1→1 时不满足，
+                # 但此时已在第 2 轮收敛，不会走到这里）。
+                counter["n"] += 1
+                objection = [{
+                    "target_id": "C001", "category": "fact", "severity": severity, "status": "open",
+                    "content": f"第 {round_number} 轮细节缺口 {counter['n']}。",
+                    "evidence": "决策文档只写了口径。",
+                }]
+            return {
+                "objections": objection or [], "resolved_ids": scoped,
+                "resolution_reasons": dict.fromkeys(scoped, "认可整合方案的做法与验证条件。"),
+                "stance": {"stance": stance, "reason": "方案可执行，剩余细节待补齐。" if stance != "Disagree" else "首版范围尚未确定。"},
+            }
+
+        return response
+
+    def test_conditional_convergence_defers_remaining_objections_and_proceeds(self):
+        """开放数持续下降 + 全员 Conditional + 无 high → 带条件收敛，剩余异议转为待验证。"""
+        run_id = self.controller.create_run("构建校园失物招领平台", max_rounds=5)["run_id"]
+        with patch.object(self.llm, "complete_json", side_effect=self._nitpicking_model()):
+            run = self.controller.run_until_control_point(run_id)
+        self.assertEqual("COMPLETED", run["status"])
+        converged = next(e for e in run["events"] if e["type"] == "DISCUSSION_CONVERGED")
+        self.assertTrue(converged["payload"]["conditional"])
+        self.assertGreaterEqual(len(converged["payload"]["deferred"]), 1)
+        self.assertNotIn("open", {item["status"] for item in run["blackboard"]["objections"]})
+        deferred_items = [item for item in run["blackboard"]["objections"] if item["status"] == "deferred"]
+        self.assertEqual(converged["payload"]["deferred"], [item["objection_id"] for item in deferred_items])
+        for item in deferred_items:
+            self.assertTrue(item["verification_needed"], "带条件放行的异议必须带验证条件进入 R1")
+            self.assertTrue(item["resolution_ref"])
+        decision = next(d for d in run["blackboard"]["decisions"] if d["kind"] == "conditional_convergence")
+        self.assertTrue(decision["verification_needed"])
+        # 第 2 轮开放数应显著低于第 1 轮 → 不该拖到轮数上限。
+        self.assertLessEqual(run["round"], 3, "有条件收敛不该拖到轮数上限")
+        self.assertTrue(self.controller.replay(run_id)["passed"])
+
+    def test_conditional_convergence_is_refused_when_roles_disagree_or_high_remains(self):
+        """有角色 Disagree、或仍有 high 异议时不能放行——避免把真阻断当成细节。"""
+        for label, kwargs in (
+            ("disagree", {"stance_per_round": {1: "Conditional", 2: "Disagree", 3: "Conditional"}}),
+            ("high", {"severity": "high"}),
+        ):
+            with self.subTest(label):
+                run_id = self.controller.create_run("构建校园失物招领平台", max_rounds=3)["run_id"]
+                with patch.object(self.llm, "complete_json", side_effect=self._nitpicking_model(**kwargs)):
+                    run = self.controller.run_until_control_point(run_id)
+                self.assertEqual("STOPPED", run["status"], f"{label} 不应有条件收敛")
+                self.assertNotIn("DISCUSSION_CONVERGED", [e["type"] for e in run["events"]])
+                self.assertNotIn("deferred", {item["status"] for item in run["blackboard"]["objections"]})
+
+    def test_conditional_convergence_requires_shrinking_open_count(self):
+        """开放数不降反升（模型越审越多、不关闭任何异议）时不能放行，必须停下来交给人。"""
+        run_id = self.controller.create_run("构建校园失物招领平台", max_rounds=4)["run_id"]
+        with patch.object(self.llm, "complete_json", side_effect=self._nitpicking_model(close_scoped=False)):
+            run = self.controller.run_until_control_point(run_id)
+        self.assertEqual("STOPPED", run["status"])
+        self.assertNotIn("DISCUSSION_CONVERGED", [e["type"] for e in run["events"]])
+        self.assertIn("open", {item["status"] for item in run["blackboard"]["objections"]})
+        self.assertNotIn("deferred", {item["status"] for item in run["blackboard"]["objections"]})
+
+    def test_conditional_convergence_open_count_thresholds(self):
+        """数值边界：持续下降放行；基数小时持平也放行；基数大时持平不放行。
+
+        实测 GLM 序列 8→4→5→2→2：最后一轮已有角色 Agree、其余为可低成本补齐的 medium，
+        2→2 持平应当放行；而 6→6 这种持平说明还没收敛，必须继续或交给人。
+        """
+        evaluator = self.controller.evaluator
+
+        def board(n_open: int, stances=None) -> dict:
+            return {
+                "objections": [
+                    {"objection_id": f"O{i:03d}", "status": "open", "severity": "medium", "category": "fact", "round": 3}
+                    for i in range(n_open)
+                ],
+                "stances": stances or [{"role": role, "stance": "Conditional", "reason": "细节待补齐。"} for role in ROLES],
+            }
+
+        cases = [
+            (8, 2, 2, True, "下降放行"),
+            (2, 2, 2, True, "低基数持平放行"),
+            (2, 1, 2, True, "低基数继续下降放行"),
+            (6, 6, 6, False, "高基数持平不放行"),
+            (2, 3, 2, False, "低基数反弹不放行"),
+            (2, 1, 0, False, "本轮未处置任何异议不放行（整合失败后各自为政）"),
+        ]
+        for previous, current, addressed, expected, label in cases:
+            with self.subTest(label):
+                verdict = evaluator.evaluate_discussion(board(current), 3, previous, addressed)
+                self.assertEqual(expected, verdict["conditional_convergence"], verdict["conditional_reason"])
+        # 不放行时必须给出可读原因，便于回溯为什么没收敛。
+        verdict = evaluator.evaluate_discussion(board(6), 3, 6, 6)
+        self.assertIn("未显著下降", verdict["conditional_reason"])
+        verdict = evaluator.evaluate_discussion(board(1), 3, 1, 0)
+        self.assertIn("未处置", verdict["conditional_reason"])
+        # 一名角色 Agree、其余 Conditional 也放行——比全员 Conditional 更强的共识。
+        stances = [{"role": role, "stance": "Agree" if role == "用户研究员" else "Conditional", "reason": "ok"} for role in ROLES]
+        self.assertTrue(evaluator.evaluate_discussion(board(2, stances), 3, 2, 2)["conditional_convergence"])
 
     def test_fast_modes_publish_r1_and_design_spec(self):
         for mode in ("simplified", "minimal"):
@@ -318,6 +658,46 @@ class BFollowUpTests(unittest.TestCase):
         self.assertEqual((len(before["requirements"]) + 1) // 2, len(refinement_calls))
         self.assertTrue(all(len(json.loads(call["user"])["requirements"]) <= 2 for call in refinement_calls))
         self.assertEqual(run["run_id"], refinement_calls[0]["context"]["run_id"])
+
+    def test_design_sections_are_recorded_rendered_and_reviewed(self):
+        class DetailedLLM(FakeLLM):
+            design_detail = "保存成功后显示物品编号。"
+
+            def complete_json(self, *, system, user, context=None):
+                result = super().complete_json(system=system, user=user, context=context)
+                if project := json.loads(user).get("project_design"):
+                    result["design_sections"] = {
+                        "architecture": [{"title": "发布端与服务", "details": ["发布端调用物品服务。"]}],
+                        "technology": [{"title": "HTTP", "details": ["发布端以 JSON 提交。"]}],
+                        "ui": [{
+                            "title": "物品发布页", "details": [self.design_detail],
+                            "design_refs": [project["design_entries"][0]["design_id"]],
+                        }],
+                    }
+                return result
+
+        run = self.completed_run()
+        llm = DetailedLLM()
+        self.controller.agents.llm_client = llm
+        refined = self.controller.refine_design(run["run_id"])
+        rendered = design_document(refined)
+        for text in ("系统架构设计", "技术选型", "界面与交互设计", llm.design_detail, "设计验证与需求覆盖"):
+            self.assertIn(text, rendered["markdown"])
+        self.assertNotIn("工程与部署设计", rendered["markdown"])
+
+        reviewed = self.controller.semantic_review(run["run_id"])
+        self.assertEqual("PASSED", reviewed["design_review"]["semantic_status"])
+        role_calls = [json.loads(call["user"]) for call in llm.calls if call["context"]["node_id"] == "DESIGN_SEMANTIC_REVIEW"]
+        self.assertEqual(len(ROLES), len(role_calls))
+        self.assertTrue(all(item["design_sections"] == refined["design_sections"] for item in role_calls))
+
+        llm.design_detail = "保存成功后保留物品编号并返回列表。"
+        updated = self.controller.refine_design(run["run_id"])
+        self.assertEqual(refined["contract"], updated["contract"])
+        self.assertNotEqual(refined["baseline"]["sha256"], updated["baseline"]["sha256"])
+        self.assertEqual(refined["baseline"]["baseline_id"], updated["baseline"]["parent_baseline_id"])
+        stale = apply_semantic_review(updated, reviewed["design_review"]["semantic_review"])
+        self.assertEqual("PENDING_AGENT_REVIEW", stale["design_review"]["semantic_status"])
 
     def test_controller_feeds_previous_semantic_review_to_refinement_and_review(self):
         run = self.completed_run()

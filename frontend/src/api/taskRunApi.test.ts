@@ -122,6 +122,30 @@ it('保存依赖编辑时保留原计划的产物路径、预算和图语义', a
   );
 });
 
+it('保存节点内容时区分预期输出与已生成文件', async () => {
+  const original = {
+    task_id: 'T01', goal: '原目标', depends_on: [], outputs: ['original.md'],
+    inputs: ['S1'], acceptance: ['原验收条件'], required_test_ids: ['TC-01'],
+    priority: 'P1', write_scope: ['work/'],
+  };
+  const draft = {
+    ...mapSnapshotTask({ ...original, artifacts: [{ path: 'actual.md' }] }),
+    goal: '新目标', planned_outputs: ['expected.md'], inputs: ['S1', '设计条目'],
+    acceptance: ['新验收条件'], required_test_ids: ['TC-02'], priority: 'P0',
+  };
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ plan: { document: { revision: 2, tasks: [original] } } }))
+    .mockResolvedValueOnce(jsonResponse({ revision: 3 }));
+  vi.stubGlobal('fetch', fetchMock);
+
+  await patchPlan('http://127.0.0.1:7100', 'PLAN-TEST-v1.1', { tasks: [draft] });
+
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ expected_revision: 2, tasks: [{
+    ...original, goal: '新目标', inputs: ['S1', '设计条目'], outputs: ['expected.md'],
+    acceptance: ['新验收条件'], required_test_ids: ['TC-02'], priority: 'P0',
+  }] });
+});
+
 /**
  * 回归：B02 的 replay/restore 响应带一层包装（`{replay: {...}}` / `{restore: {...}}`）。
  * 早期实现直接读顶层 `consistent`，导致回放校验永远显示“发现 0 处不一致”之外的失败态。

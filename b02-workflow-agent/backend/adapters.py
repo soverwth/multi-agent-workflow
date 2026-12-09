@@ -13,6 +13,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from workflow_runtime.canonical import canonical_hash
+from workflow_runtime.design_sections import normalize_design_sections, reviewable_design
 
 from .errors import AgentExecutionError, WorkflowError
 from .llm import OpenAICompatibleClient
@@ -82,6 +83,7 @@ class LocalAgentGateway:
                     "你是需求分析 Agent。请围绕用户想法生成有针对性的澄清问题，"
                     "问题要依据想法、约束和已回答内容而变化，不要输出固定模板。"
                     "只输出 JSON: problem, assumptions, open_questions, needs_more_context。"
+                    "open_questions 必须是纯问题字符串数组。"
                 ),
                 user={"idea": idea, "constraints": constraints, "answers": answers},
                 context={"run_id": run_id, "node_id": "INTAKE", "role": "产品经理"},
@@ -89,7 +91,11 @@ class LocalAgentGateway:
             raw_questions = result.get("open_questions")
             if not isinstance(raw_questions, list):
                 raise AgentExecutionError("模型澄清结果的 open_questions 必须是数组。")
-            questions = [str(item).strip() for item in raw_questions if str(item).strip()]
+            questions = []
+            for item in raw_questions:
+                question = item.get("question") if isinstance(item, dict) else item
+                if isinstance(question, str) and question.strip():
+                    questions.append(question.strip())
             if not questions:
                 raise AgentExecutionError("模型未给出澄清问题。")
             return {
@@ -277,6 +283,67 @@ class LocalAgentGateway:
             check = "团队列出受影响的功能与失败情况，通过可观察的验收条件复核范围。"
         return {"plain_summary": summary, "proposal": proposal, "check": check, "generation_source": "local-offline-fallback"}
 
+    def consolidate_objections(self, blackboard: dict, objections: list[dict]) -> dict:
+        """给所有角色同一份待审范围。只有后续复核可以处置异议。
+
+        返回 ``{"scope", "decisions"}`` 或 ``{"unavailable": <原因>, "transient": bool}``。
+        整合失败不阻断讨论，但原因必须可见，不能静默退化为各角色各自为政。
+        ``transient=True`` 表示连接/模型故障，重试可能成功；否则为确定性失败，需要新输入。
+        """
+        if not self.llm_client.enabled():
+            return {"unavailable": "模型未启用，无法整合首版方案。", "transient": True}
+        try:
+            result = self._complete(
+                system=(
+                    "你是首版方案整合者。综合开放异议，给出一份统一的可交付范围和一套验收口径。"
+                    "遵守明确的用户要求，同一问题的不同表述归到同一组。用输入中真实存在的异议编号。"
+                    '只输出 JSON 对象 {"scope":"首版范围","decisions":[{"objection_ids":["O001"],'
+                    '"disposition":"adopt","change":"具体做法","check":"验收或上线前验证条件"}]}。'
+                    "adopt 用于有明确可执行做法和验收口径的设计取舍。"
+                    "defer 表示把缺证据、缺外部批准或无法实测的能力明确移出首版，写清首版替代做法及正式开放前的验证。"
+                    "如果缺少的证据是这个首版核心功能本身所必需，且无法在保留用户要求的前提下隔离，就省略该项，继续保留异议。"
+                    "保留用户明确要求、已接受的决定和已提供的证据，禁止编造试点结果、第三方授权或合规结论。"
+                    "建议中的数字是拟定口径。把相互冲突的数字统一为一个目标，并明确如何测量以及未达标时怎么办。"
+                ),
+                user={
+                    "idea": blackboard.get("idea"),
+                    "constraints": blackboard.get("constraints"),
+                    "user_context": blackboard.get("user_context", []),
+                    "decisions": blackboard.get("decisions", []),
+                    "objections": objections,
+                },
+                context={"run_id": blackboard["run_id"], "node_id": "DISCUSSION_SCOPE", "role": "方案整合者", "max_tokens": 3200},
+            )
+        except AgentExecutionError as error:
+            return {"unavailable": f"整合模型调用失败：{error}", "transient": True}
+        scope = result.get("scope")
+        raw_decisions = result.get("decisions")
+        if not isinstance(scope, str) or not scope.strip() or not isinstance(raw_decisions, list):
+            return {"unavailable": "整合结果缺少 scope 或 decisions。"}
+
+        available = {item["objection_id"] for item in objections}
+        decisions = []
+        rejected = 0
+        for item in raw_decisions:
+            if not isinstance(item, dict) or item.get("disposition") not in ("adopt", "defer"):
+                rejected += 1
+                continue
+            ids = item.get("objection_ids")
+            change, check = item.get("change"), item.get("check")
+            if not isinstance(ids, list) or not ids or not all(isinstance(ref, str) and ref in available for ref in ids):
+                rejected += 1
+                continue
+            if not all(isinstance(value, str) and value.strip() for value in (change, check)):
+                rejected += 1
+                continue
+            available.difference_update(ids)
+            decisions.append({
+                "objection_ids": list(dict.fromkeys(ids)), "disposition": item["disposition"],
+                "change": change.strip(), "check": check.strip(),
+            })
+        if not decisions:
+            return {"unavailable": f"整合结果中 {rejected} 项决定均引用了不存在的异议编号或字段不完整。"}
+        return {"scope": scope.strip(), "decisions": decisions, "rejected": rejected}
     def critique(self, blackboard: dict, round_number: int, scenario: str, extra_context: list[str] | None = None) -> dict:
         if self.llm_client.enabled():
             valid_ids = {item["claim_id"] for item in blackboard.get("claims", [])}
@@ -284,21 +351,50 @@ class LocalAgentGateway:
                 item["objection_id"]: item for item in blackboard.get("objections", [])
                 if item.get("status") in ("open", "responded")
             }
+            scope = blackboard.get("discussion_scope")
+            scoped_ids = {ref for item in (scope or {}).get("decisions", []) for ref in item["objection_ids"]}
+            user = {
+                "idea": blackboard.get("idea", ""),
+                "constraints": blackboard.get("constraints", ""),
+                "claims": blackboard.get("claims", []),
+                "objections": blackboard.get("objections", []),
+                "discussion_scope": scope,
+                "decisions": blackboard.get("decisions", []),
+                "round": round_number,
+                "scenario": scenario,
+                "user_context": extra_context or [],
+            }
+            input_hash = canonical_hash(user)
+            checkpoint = blackboard.get("critique_checkpoint") or {}
+            completed = checkpoint["roles"] if checkpoint.get("input_hash") == input_hash else {}
 
             def normalize(role: str, result: dict) -> dict:
                 raw_objections = result.get("objections")
                 resolved_ids = result.get("resolved_ids")
-                reasons = result.get("resolution_reasons", {})
+                reasons = result.get("resolution_reasons")
                 stance = result.get("stance")
-                if (
-                    not isinstance(raw_objections, list) or not isinstance(resolved_ids, list)
-                    or not isinstance(reasons, dict) or not isinstance(stance, dict)
+                # 缺少结案信息时保留既有异议；新增异议和本角色立场仍必须明确给出。
+                if resolved_ids is None:
+                    resolved_ids = []
+                if reasons is None or reasons == []:
+                    reasons = {}
+                if isinstance(stance, str):
+                    stance = {"stance": stance, "reason": result.get("reason")}
+                for name, value, expected, label in (
+                    ("objections", raw_objections, list, "数组"),
+                    ("resolved_ids", resolved_ids, list, "数组"),
+                    ("resolution_reasons", reasons, dict, "对象"),
+                    ("stance", stance, dict, "对象"),
                 ):
-                    raise AgentExecutionError(f"{role} 的批判结果结构不完整。")
+                    if not isinstance(value, expected):
+                        raise AgentExecutionError(f"{role} 的评审结果中 {name} 必须是{label}。")
                 objections = []
                 for item in raw_objections:
                     if not isinstance(item, dict):
                         raise AgentExecutionError(f"{role} 返回了非对象异议。")
+                    same_issue = item.get("same_issue_as")
+                    if isinstance(same_issue, str) and same_issue in existing_objections:
+                        continue
                     normalized = {
                         "raised_by": role,
                         "target_id": str(item.get("target_id") or ""),
@@ -306,7 +402,7 @@ class LocalAgentGateway:
                         "content": str(item.get("content") or "").strip(),
                         "severity": str(item.get("severity") or ""),
                         "evidence": str(item.get("evidence") or "").strip(),
-                        "status": str(item.get("status") or ""),
+                        "status": str(item.get("status", "open")),
                         "generation_source": "llm",
                     }
                     if (
@@ -325,14 +421,18 @@ class LocalAgentGateway:
                     reason = reasons.get(objection_id)
                     if (
                         item.get("raised_by") == role
-                        and (item.get("guidance") or {}).get("generation_source") == "llm"
+                        and item.get("status") == "open"
+                        and (objection_id in scoped_ids or (
+                            scenario != "normal" and (item.get("guidance") or {}).get("generation_source") == "llm"
+                        ))
+                        and stance.get("stance") in ("Agree", "Conditional")
                         and isinstance(reason, str) and reason.strip()
                     ):
                         resolutions[objection_id] = f"{role}复核：{reason.strip()}"
                 normalized_stance = {
                     "role": role,
                     "stance": str(stance.get("stance") or ""),
-                    "reason": str(stance.get("reason") or "").strip(),
+                    "reason": stance["reason"].strip() if isinstance(stance.get("reason"), str) else "",
                     "generation_source": "llm",
                 }
                 if normalized_stance["stance"] not in ("Agree", "Conditional", "Disagree", "Pending") or not normalized_stance["reason"]:
@@ -342,12 +442,19 @@ class LocalAgentGateway:
             def one_role(role: str) -> dict:
                 system = (
                     f"你是{role}，现在执行第 {round_number} 轮结构化批判。只能代表本角色。"
+                    "以用户的 idea、constraints 和最新 user_context 为准；核对已记入 decisions 的取舍。"
+                    "新增异议前，先确认原始约束、已采纳决定和当前方案都未给出一致、可验收的答案。"
                     "优先复核自己尚未关闭的异议与技术架构师的 guidance。先判断是否回应了真正的阻断问题；"
                     "已有具体做法和可执行的验证条件可以解决设计问题，待测试不等于已经验证。"
                     "缺少外部事实、合规依据或圆桌索取的证据时保持开放；证据已提供时在复核理由中写明来源。"
                     "不得把猜测、转述或其他角色的异议判为已关闭。"
-                    "只新增会导致实现分叉或验收无法判定的问题。可选增强不新增；旧问题未解决就保留原编号，不重复提出。"
-                    "只输出 JSON: objections, resolved_ids, resolution_reasons, stance。"
+                    "同一问题复用原编号，可用 same_issue_as 指向仍存在的异议。只新增当前方案引入且无法由既有异议覆盖的阻断。"
+                    "若输入包含 discussion_scope，所有角色审核同一方案。只在明确同意所列具体决定且保留用户硬约束时，才把自己的编号放入 resolved_ids。"
+                    "defer 仅表示同意该能力留在首版以外，外部证据仍须在正式开放前验证。该能力对首版不可缺时继续保留异议。"
+                    "resolution_reasons 写清认可的取舍、可用的验收条件和仍缺的证据。"
+                    '只输出一个 JSON 对象，严格沿用以下字段和类型：'
+                    '{"objections":[],"resolved_ids":[],"resolution_reasons":{},'
+                    '"stance":{"stance":"Conditional","reason":"在这里写本角色的实际理由"}}。'
                     "objections 最多 2 项，每项含 target_id/category/content/severity/evidence/status；"
                     "content 不超过 120 字，evidence 不超过 100 字。category 为 fact/value/tradeoff，"
                     "severity 为 low/medium/high，status 为 open。"
@@ -355,13 +462,6 @@ class LocalAgentGateway:
                     "stance 含 stance/reason，stance 只能 Agree/Conditional/Disagree/Pending，reason 不超过 120 字。"
                     "没有新增异议或可关闭项时，对应字段用空数组、空对象。"
                 )
-                user = {
-                    "claims": blackboard.get("claims", []),
-                    "objections": blackboard.get("objections", []),
-                    "round": round_number,
-                    "scenario": scenario,
-                    "user_context": extra_context or [],
-                }
                 context = {
                     "run_id": str(blackboard.get("run_id") or ""),
                     "node_id": "CRITIQUE", "role": role, "max_tokens": 3000,
@@ -370,14 +470,33 @@ class LocalAgentGateway:
                 try:
                     return normalize(role, result)
                 except AgentExecutionError as error:
-                    retry = self._complete(
-                        system=system,
-                        user={**user, "schema_error": str(error), "previous_result": result},
-                        context=context,
-                    )
-                    return normalize(role, retry)
+                    try:
+                        repaired = self._complete(
+                            system=system + "这次是格式修正。根据 schema_error 修正字段和值。保留符合要求的异议、立场和证据。",
+                            user={**user, "schema_error": str(error), "previous_result": result},
+                            context=context,
+                        )
+                        return normalize(role, repaired)
+                    except AgentExecutionError as repair_error:
+                        raise AgentExecutionError(f"自动修正评审格式后仍未完成。{repair_error}") from repair_error
 
-            results = self._parallel_roles(one_role)
+            def review_role(role: str) -> dict | AgentExecutionError:
+                if role in completed:
+                    return completed[role]
+                try:
+                    return one_role(role)
+                except AgentExecutionError as error:
+                    return error
+
+            results = self._parallel_roles(review_role)
+            failures = [result for result in results if isinstance(result, AgentExecutionError)]
+            if failures:
+                blackboard["critique_checkpoint"] = {
+                    "input_hash": input_hash,
+                    "roles": {role: result for role, result in zip(ROLES, results) if isinstance(result, dict)},
+                }
+                raise failures[0]
+            blackboard.pop("critique_checkpoint", None)
             resolutions = {key: value for result in results for key, value in result["resolutions"].items()}
             return {
                 "objections": [item for result in results for item in result["objections"]],
@@ -385,6 +504,10 @@ class LocalAgentGateway:
                 "resolution_reasons": resolutions,
                 "stances": [result["stance"] for result in results],
             }
+        if blackboard.get("critique_checkpoint") or any(
+            claim.get("generation_source") == "llm" for claim in blackboard.get("claims", [])
+        ):
+            raise AgentExecutionError("本轮评审需要连接大模型。请检查模型配置后继续。")
         objections = blackboard["objections"]
         stances = []
         new_objections = []
@@ -433,29 +556,33 @@ class LocalAgentGateway:
 
     def draft_proposal(self, blackboard: dict, extra_context: list[str] | None = None) -> str:
         if self.llm_client.enabled():
-            result = self._complete(
+            result = self._complete_with_compact_retry(
                 system=(
                     "你是 Proposal 起草 Agent。基于观点、异议、用户补充起草方案。"
-                    "只输出 JSON: proposal。内容必须包含背景、目标、MVP、风险与验证计划。"
+                    '只输出 {"proposal":"方案正文"}。proposal 必须是 Markdown 字符串，换行写成 JSON 转义。'
+                    "用简短段落概述背景、目标、MVP、风险与验证计划，优先写可执行的规则，避免复述讨论原文。"
                     "把已复核方案的 guidance.check 写入验证计划；保持待核实条件与原型范围，不能把设计评审写成已实测或已获准上线。"
                 ),
                 user={
                     "idea": blackboard.get("idea", ""),
+                    "constraints": blackboard.get("constraints", ""),
                     "claims": blackboard.get("claims", []),
                     "objections": blackboard.get("objections", []),
                     "decisions": blackboard.get("decisions", []),
+                    "discussion_scope": blackboard.get("discussion_scope"),
                     "user_context": extra_context or [],
                 },
                 context={
                     "run_id": str(blackboard.get("run_id") or ""),
                     "node_id": "PROPOSAL_REVIEW", "role": "方案整合者",
                 },
+                compact_instruction="只用一个简短 Markdown 字符串写入 proposal，保留原型范围、明确取舍和待执行验证。",
             )
-            proposal = str(result.get("proposal") or "").strip()
-            if len(proposal) < 80:
-                raise AgentExecutionError("模型 Proposal 过短，未覆盖所需评审内容。")
+            proposal = result.get("proposal")
+            if not isinstance(proposal, str) or len(proposal.strip()) < 80:
+                raise AgentExecutionError("模型 Proposal 必须是覆盖所需评审内容的字符串。")
             self._source(blackboard, "proposal_draft", "llm")
-            return proposal + "\n\n<!-- generation_source: llm -->"
+            return proposal.strip() + "\n\n<!-- generation_source: llm -->"
         self._source(blackboard, "proposal_draft", "local-offline-fallback")
         supplement = ""
         if extra_context:
@@ -478,6 +605,7 @@ class LocalAgentGateway:
                         f"你是{role}，现在独立审阅 Proposal。只能代表本角色给出立场，"
                         "必须阅读方案、未决异议和决定，不能替其他角色签名。"
                         "同时审查需求草案的参与者、正常与异常流程、约束及可观察的验收条件，确认首期范围可验证。"
+                        "若需求违反用户约束，依赖延期能力，或声称待核实的事项已经通过，应明确拒绝。"
                         "只输出 JSON: stance, reason；stance 只能 Agree/Conditional/Disagree/Pending。"
                     ),
                     user={
@@ -558,7 +686,13 @@ class LocalAgentGateway:
             )
         return scoped
 
-    def _complete_with_refinement_budget(self, **request: Any) -> dict:
+    def _complete_with_compact_retry(
+        self, *, compact_instruction: str = (
+            "本次只输出满足本批验收所需的最小完整契约；操作、字段、实体和边界均不得复述其他需求，"
+            "不写解释性长文，summary 不超过 80 字；不得为缩短输出而省略本批必需操作、"
+            "错误语义、有限状态枚举或旧风险修复。"
+        ), **request: Any,
+    ) -> dict:
         """真实输出超限或 JSON 不完整时只做一次紧凑重试；原始失败仍保留。"""
         try:
             return self._complete(**request)
@@ -569,14 +703,11 @@ class LocalAgentGateway:
             recovery = dict(request)
             recovery["system"] = request["system"] + (
                 "【输出预算恢复】上一次真实输出被截断，或 JSON 不完整 / 不合法。"
-                "本次只输出满足本批验收所需的最小完整契约；操作、字段、实体和边界均不得复述其他需求，"
-                "不写解释性长文，summary 不超过 80 字；不得为缩短输出而省略本批必需操作、"
-                "错误语义、有限状态枚举或旧风险修复。输出前自行检查所有括号、引号与逗号。"
-            )
+            ) + compact_instruction + "输出前自行检查所有括号、引号与逗号。"
             recovery["user"] = {
                 **request["user"],
                 "output_budget_recovery": (
-                    "上一响应达到 max_tokens 或不是合法 JSON；请生成紧凑且完整的本批 JSON。"
+                    "上一响应达到 max_tokens 或不是合法 JSON；请生成紧凑且完整的 JSON。"
                 ),
             }
             return self._complete(**recovery)
@@ -602,7 +733,7 @@ class LocalAgentGateway:
             }
             def merge_entity(missing_fields: list[str] | None = None) -> dict:
                 recovery = bool(missing_fields)
-                return self._complete_with_refinement_budget(
+                return self._complete_with_compact_retry(
                     system=(
                         "你是方案整合者，正在执行设计契约细化中的同名实体合并。"
                         "把 definitions 合并成唯一、可实施的实体；保留所有验收所需字段，统一主键、字段名、"
@@ -694,6 +825,9 @@ class LocalAgentGateway:
         batch_size = 1 if previous.get("risks") else 2
         current = design_spec.get("contract") or {}
         design_review = design_spec.get("design_review") or {}
+        design_entries = design_spec.get("design_entries") or [
+            {"design_id": f"DS-{item['req_id']}", "req_refs": [item["req_id"]]} for item in requirements
+        ]
         for start in range(0, len(requirements), batch_size):
             batch = requirements[start:start + batch_size]
             batch_req_ids = {str(item.get("req_id") or "") for item in batch}
@@ -730,7 +864,37 @@ class LocalAgentGateway:
                     for req_id in batch_req_ids
                 )
             )
-            result = self._complete_with_refinement_budget(
+            project_design = {}
+            design_prompt = ""
+            if start + len(batch) == len(requirements):
+                project_design = {"project_design": {
+                    "scope_and_proposal": design_spec.get("design_context") or {},
+                    "requirements": [
+                        {key: item.get(key) for key in ("req_id", "title", "description", "main_flow", "constraints")}
+                        for item in requirements
+                    ],
+                    "design_entries": [
+                        {key: item.get(key) for key in ("design_id", "req_refs")} for item in design_entries
+                    ],
+                    "earlier_operations": [
+                        {key: item.get(key) for key in ("op_id", "method", "path", "req_refs")}
+                        for item in merged["operations"]
+                    ],
+                    "current_design_sections": design_spec.get("design_sections") or {},
+                }}
+                design_prompt = (
+                    "有 project_design 时，追加全项目 design_sections 对象。只选用适用章节："
+                    "architecture（组件、职责与依赖）、technology（选型与理由）、modules（模块职责、输入输出、"
+                    "实现规则）、flows（业务主流程、异常、状态转换）、ui（页面及交互反馈）、"
+                    "security（角色权限与数据保护）、deployment（运行与部署约束）、decisions（设计决策与待验证项）。"
+                    "各章节值为 [{title,details,design_refs}]。details 是精简的可执行描述字符串数组；"
+                    "modules、flows、ui 必须引用 project_design 中的设计条目编号。"
+                    "其余章节可用空 design_refs 表示全局约束。优先补充架构、技术选型和模块实现，"
+                    "依据确认需求与相关方案，保留仍适用的既有设计，明确依赖、边界和待决项。"
+                    "对契约已定义的错误和状态使用引用，禁止写入无依据的技术、页面、权限或实测结果。"
+                    "若系统无需 UI 或部署细节，省略对应章节。design_sections 可跨需求，contract 仍只处理本批。"
+                )
+            result = self._complete_with_compact_retry(
                 system=(
                     "你是方案整合者，现在执行设计契约细化。只处理输入 requirements 列出的需求，"
                     "不得修改需求含义或 req_id，不得为其他需求生成操作。"
@@ -779,10 +943,12 @@ class LocalAgentGateway:
                     "当输入 two_part_output=true 时，本次只生成 operations/errors/field_bounds/response_envelope，"
                     "data_model 和 nonfunctional 必须返回空数组，由紧随其后的独立调用生成。"
                     "不要输出 contract_version 或 Markdown。"
+                    + design_prompt
                 ),
                 user={
                     "title": design_spec.get("title"),
                     "requirements": batch,
+                    **project_design,
                     "two_part_output": bool(previous.get("risks")),
                     "current_contract": current_view,
                     "required_new_operation_ids": required_new_operation_ids,
@@ -829,7 +995,7 @@ class LocalAgentGateway:
                         shared_entities = [
                             item for item in shared_entities if item.get("entity") == target_entity
                         ]
-                    model_result = self._complete_with_refinement_budget(
+                    model_result = self._complete_with_compact_retry(
                         system=(
                             "你是方案整合者，现在执行设计契约细化的数据模型段。根据本批需求与已确定操作，"
                             "只生成 data_model 和 nonfunctional，不重复输出操作。实体必须覆盖本批需求，"
@@ -952,19 +1118,26 @@ class LocalAgentGateway:
                     merged["nonfunctional"].append(item)
             summaries.append(str(result.get("summary") or "完成本批契约细化。").strip())
         self._reconcile_duplicate_entities(design_spec, merged, previous)
-        return {
+        try:
+            design_sections = normalize_design_sections(
+                result.get("design_sections", design_spec.get("design_sections")),
+                (item["design_id"] for item in design_entries),
+            )
+        except ValueError as error:
+            raise AgentExecutionError(str(error)) from error
+        refinement = {
             "contract": merged,
             "summary": "；".join(summaries),
             "generation_source": "llm",
         }
+        if design_sections:
+            refinement["design_sections"] = design_sections
+        return refinement
 
     def semantic_review(self, design_spec: dict, extra_context: list[str] | None = None) -> dict:
         """四角色分别执行真实语义评审；失败会抛出，未配置模型则明确保持待审。"""
-        reviewed_sha256 = canonical_hash({
-            "requirements": design_spec.get("requirements", []),
-            "design_entries": design_spec.get("design_entries", []),
-            "contract": design_spec.get("contract", {}),
-        })
+        design_content = reviewable_design(design_spec)
+        reviewed_sha256 = canonical_hash(design_content)
         if self.llm_client.enabled():
             run_id = str((design_spec.get("phase1_source") or {}).get("run_id") or "")
 
@@ -983,9 +1156,10 @@ class LocalAgentGateway:
                         "不得把 private 可授权误判为冲突。设计阈值与实测值分字段且 planned_not_run 不填实测值时，"
                         "不得要求未实测接口返回占位数值。只指出会直接导致实现分叉或验收不可判定的具体缺口，"
                         "不得用纯命名偏好、可选增强或重复已关闭风险阻止通过。"
-                        "【严格引用纪律】判断必须严格基于 design_spec 中的 requirements、design_entries、"
-                        "contract 原文：每条 risks 必须引用具体的 op_id / 字段名 / 错误码，并复述契约中"
-                        "相关原文片段；如果你在契约里找不到你所描述的规则或冲突，就不得臆造它。"
+                        "若有 design_sections，同时核对架构、业务流程与适用界面是否遵循模块边界和契约，"
+                        "以及待决项是否阻碍实施或验收。"
+                        "【严格引用纪律】每条 risks 必须引用具体的设计条目、设计章节、操作、字段或错误码，"
+                        "并指出原文中的冲突或缺口。禁止臆造规格未声明的规则。"
                         "对于契约已明确定义的口径（权限主体、状态流转、错误码映射、隔离策略、分页上限、"
                         "变更记录等），应视为已裁决，不得因需求原文措辞差异或你自己的不同解读而判定冲突；"
                         "只有在契约文本确实自相矛盾、缺失或不可实现时才判 PENDING_AGENT_REVIEW。"
@@ -997,9 +1171,7 @@ class LocalAgentGateway:
                     ),
                     user={
                         "title": design_spec.get("title"),
-                        "requirements": design_spec.get("requirements", []),
-                        "design_entries": design_spec.get("design_entries", []),
-                        "contract": design_spec.get("contract", {}),
+                        **design_content,
                         "structural_review": design_spec.get("design_review", {}),
                         "previous_semantic_risks": (
                             (design_spec.get("design_review") or {}).get("semantic_review") or {}
@@ -1063,17 +1235,72 @@ class LocalAgentGateway:
 class ConsensusEvaluator:
     """B06 boundary: returns quality judgments; B02 alone decides what control action follows."""
 
-    def evaluate_discussion(self, blackboard: dict, round_number: int) -> dict:
+    # 有条件收敛：开放异议须 ≤ 上一轮的此比例，或已低到下限以内（基数小时持平也算稳定）。
+    CONDITIONAL_MAX_OPEN_RATIO = 0.5
+    CONDITIONAL_MAX_OPEN_FLOOR = 2
+
+    def evaluate_discussion(
+        self, blackboard: dict, round_number: int, previous_open: int | None = None, addressed: int = 0,
+    ) -> dict:
         open_items = [item for item in blackboard["objections"] if item["status"] == "open"]
         high = [item for item in open_items if item["severity"] == "high"]
         current = [item for item in open_items if item["round"] == round_number]
         needs_human = any(item["category"] == "value" for item in high)
+        stances = blackboard.get("stances", [])
+        conditional, reason = self.conditional_convergence(
+            open_items, high, stances, round_number, previous_open, addressed,
+        )
         return {
             "open_count": len(open_items), "high_count": len(high), "new_count": len(current),
             "needs_human": needs_human, "can_proceed": not open_items,
+            "conditional_convergence": conditional,
             "reason": "存在需要 agent 自动辩论的高影响价值分歧。" if needs_human else (f"仍有 {len(open_items)} 项开放异议。" if open_items else "开放异议均已处理，可进入 Proposal 审阅。"),
-            "stance_counts": self._stance_counts(blackboard["stances"]),
+            "stance_counts": self._stance_counts(stances),
+            "conditional_reason": reason,
         }
+
+    def conditional_convergence(
+        self, open_items: list[dict], high: list[dict], stances: list[dict], round_number: int,
+        previous_open: int | None, addressed: int = 0,
+    ) -> tuple[bool, str]:
+        """判断是否可以「带条件」收敛：剩余异议不是阻断，而是可验证的待办。
+
+        爱挑刺的思考模型每轮都能找到新的细节问题，``open_count == 0`` 对它来说
+        永远差最后一公里。当四位角色都已给出有条件同意、没有高影响阻断、且开放数
+        在持续下降（或已低到下限以内且没有反弹）时，再跑一轮不会改变结论，
+        应当进入下一阶段并把剩余异议转成待验证项。这是质量判断；是否采纳由 B02 决定。
+        """
+        if not open_items:
+            return False, ""
+        if round_number < 2:
+            return False, "尚未经过至少两轮批判。"
+        if addressed == 0:
+            # 本轮没有处置任何异议就全员 Conditional，说明方案还没被真正审核过
+            # （例如整合失败后各角色各自为政），不能当作有条件收敛。
+            return False, "本轮未处置任何异议。"
+        if high:
+            return False, f"仍有 {len(high)} 项高影响异议未处理。"
+        roles = {item.get("role") for item in stances}
+        if roles != set(ROLES):
+            return False, "本轮立场记录未覆盖四个角色。"
+        blockers = [item for item in stances if item.get("stance") not in ("Agree", "Conditional")]
+        if blockers:
+            return False, f"{', '.join(item.get('role', '?') for item in blockers)} 仍持反对或保留立场。"
+        if previous_open is None or previous_open == 0:
+            return False, "缺少上一轮的开放异议数据。"
+        # 「持续下降」在基数小时过于苛刻（2→2 持平其实已经稳定）：只要没有反弹
+        # 且总数已低到下限以内，也视为稳定。实测 GLM 序列 8→4→5→2→2，最后一轮
+        # 已有角色 Agree、其余全为可低成本补齐的 medium 细节。
+        stable = len(open_items) <= max(
+            previous_open * self.CONDITIONAL_MAX_OPEN_RATIO, self.CONDITIONAL_MAX_OPEN_FLOOR,
+        )
+        if not stable:
+            return False, f"开放异议未显著下降（{previous_open} → {len(open_items)}）。"
+        direction = "降至" if len(open_items) < previous_open else "稳定于"
+        return True, (
+            f"四位角色均已给出有条件同意，无高影响阻断，开放异议{direction} {len(open_items)} 项；"
+            "剩余异议转为待验证项，不阻断进入 Proposal 审阅。"
+        )
 
     def evaluate_proposal(self, blackboard: dict) -> dict:
         signoffs = blackboard.get("signoffs", [])
@@ -1251,6 +1478,19 @@ class RequirementGateway:
         normalized_scope["open_questions"] = specification_texts([
             *specification_texts(blackboard.get("open_questions")),
             *specification_texts(scope.get("open_questions")),
+        ])
+        deferred = [
+            item for item in blackboard["decisions"]
+            if item.get("kind") in ("scope_deferred", "conditional_convergence")
+        ]
+        # 两类决定都把「正式开放前须验证」的事项带入 R1：前者是明确移出首版的能力，
+        # 后者是有条件收敛时带条件放行的剩余异议。
+        normalized_scope["out_of_scope"] = specification_texts([
+            *normalized_scope["out_of_scope"],
+            *(item["content"] for item in deferred if item.get("kind") == "scope_deferred"),
+        ])
+        normalized_scope["open_questions"] = specification_texts([
+            *normalized_scope["open_questions"], *(item["verification_needed"] for item in deferred),
         ])
         return {
             "version": "R-draft", "status": "IN_REVIEW", "generation_source": source,

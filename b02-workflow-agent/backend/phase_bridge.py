@@ -1,9 +1,6 @@
 """阶段一到阶段二的产物桥接。
 
-阶段一的 R1 是需求确认结果，阶段二的 B01 需要设计规格。
-本模块只做结构化转换，不替代人工确认，也不生成领域实现细节：
-已确认的 R1 需求会成为设计规格中的 requirements，按需求生成最小
-design_entries，后续团队可以在 B01 前替换为更完整的设计规格。
+以已确认的 R1 生成需求、设计条目及契约，并登记通过结构校验的设计细化。
 """
 
 from __future__ import annotations
@@ -20,6 +17,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from workflow_runtime.canonical import canonical_hash
+from workflow_runtime.design_sections import normalize_design_sections, reviewable_design
 
 from .adapters import ROLES, r1_content_hash, specification_texts
 from .errors import WorkflowError
@@ -347,11 +345,7 @@ def apply_semantic_review(design_spec: dict[str, Any], review: dict[str, Any]) -
     if semantic == "PASSED":
         signoffs = review_copy.get("signoffs") or []
         roles = {item.get("role") for item in signoffs if isinstance(item, dict)}
-        expected_sha256 = canonical_hash({
-            "requirements": result.get("requirements", []),
-            "design_entries": result.get("design_entries", []),
-            "contract": result.get("contract", {}),
-        })
+        expected_sha256 = canonical_hash(reviewable_design(result))
         valid = (
             isinstance(signoffs, list)
             and len(signoffs) == len(ROLES)
@@ -480,13 +474,29 @@ def r1_to_design_spec(run: dict[str, Any], baseline_history: Any = None) -> dict
             design_review["structural_status"] = "FAILED"
             design_review["summary"] = "契约细化仍含泛化字段或不完整边界，已拒绝登记为新基线。"
 
-    content_hash = canonical_hash({
+    design_sections = {}
+    if refinement_used:
+        try:
+            design_sections = normalize_design_sections(
+                refinement.get("design_sections"), (item["design_id"] for item in design_entries)
+            )
+        except ValueError as error:
+            raise WorkflowError(str(error), 400) from error
+    content = {
         "r1_sha256": r1_sha256,
         "requirements": requirements,
         "design_entries": design_entries,
         "contract": contract,
         "design_review": design_review,
-    })
+    }
+    if design_sections:
+        design_review["checks"].append({
+            "check_id": "DESIGN_SECTION_REFERENCES",
+            "status": "PASS",
+            "detail": "新增设计章节使用有效的设计条目引用。",
+        })
+        content["design_sections"] = design_sections
+    content_hash = canonical_hash(content)
     history = baseline_history.record(run["run_id"], content_hash) if baseline_history is not None else {
         "revision": 1, "baseline_id": f"BL-{run['run_id']}", "parent_baseline_id": None,
     }
@@ -520,6 +530,7 @@ def r1_to_design_spec(run: dict[str, Any], baseline_history: Any = None) -> dict
         "requirements": requirements,
         "design_entries": design_entries,
         "contract": {**contract, "contract_version": contract_version},
+        **({"design_sections": design_sections} if design_sections else {}),
         "design_review": design_review,
         "design_refinement": {
             "generation_source": refinement["generation_source"],

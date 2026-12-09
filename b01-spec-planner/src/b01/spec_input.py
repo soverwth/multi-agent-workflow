@@ -11,9 +11,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from workflow_runtime.design_sections import normalize_design_sections
 
 SPEC_SCHEMA_VERSION = "b01.spec.v1"
 
@@ -43,6 +50,7 @@ class SpecDocument:
     source_sha256: str
     schema_version: str = SPEC_SCHEMA_VERSION
     warnings: list[str] = field(default_factory=list)
+    design_sections: dict[str, list[dict]] = field(default_factory=dict)
 
     def requirement_ids(self) -> list[str]:
         return [item["req_id"] for item in self.requirements]
@@ -60,6 +68,7 @@ class SpecDocument:
             "requirements": self.requirements,
             "design_entries": self.design_entries,
             "contract": self.contract,
+            **({"design_sections": self.design_sections} if self.design_sections else {}),
             "source_format": self.source_format,
             "source_sha256": self.source_sha256,
             "warnings": list(self.warnings),
@@ -232,6 +241,10 @@ def normalize_spec(
         design_entries.append(entry)
 
     contract = _normalize_contract(raw.get("contract"), contract_version, warnings=warnings)
+    try:
+        design_sections = normalize_design_sections(raw.get("design_sections"), seen_design)
+    except ValueError as error:
+        raise SpecError(str(error)) from error
 
     if source_bytes is None:
         source_bytes = json.dumps(raw, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -246,6 +259,7 @@ def normalize_spec(
         source_format=source_format,
         source_sha256=sha256_bytes(source_bytes),
         warnings=warnings,
+        design_sections=design_sections,
     )
 
 

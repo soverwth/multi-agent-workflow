@@ -12,12 +12,16 @@ import { RoundTableView } from './components/RoundTableView';
 import { SpecificationDocumentView } from './components/SpecificationDocumentView';
 import { StageNav } from './components/StageNav';
 import { STAGE_TITLES, type StageKey } from './constants/stages';
+import { canReconsiderDiscussion } from './constants/discussion';
 import { TaskDetailPanel } from './components/TaskDetailPanel';
+import { TaskDecompositionView } from './components/TaskDecompositionView';
 import { TaskTimeline } from './components/TaskTimeline';
 import { TimelineView } from './components/TimelineView';
 import { VersionChain } from './components/VersionChain';
 import { ALL_STATUSES, statusColors, statusLabels } from './constants/status';
 import {
+  controlTaskRun,
+  createProgramRun,
   createTaskRunFromDiscussion,
   createTaskRunFromPlan,
   createTaskRunFromSpec,
@@ -45,12 +49,14 @@ import {
   type ConversationMessage,
   type DiscussionMessageRequest,
   type DiscussionRun,
+  type HistoryRecordRef,
   type SpecificationReview,
 } from './api/workbenchApi';
 import { useTaskRun } from './hooks/useTaskRun';
 import { useObservation } from './hooks/useObservation';
 import type { DataSource, Task } from './types/task';
 import { reapplyPlanDraft } from './utils/reapplyPlanDraft';
+import { taskDraftShape, type TaskContent } from './utils/taskPlanFields';
 import {
   exportDefects,
   exportObservationSnapshot,
@@ -77,7 +83,7 @@ const TaskGraph = lazy(() => import('./components/TaskGraph').then(({ TaskGraph 
 const AGENT_ROLES = ['产品经理', '用户研究员', '技术架构师', '质疑者'];
 
 type ReportEvent = Pick<RunEvent, 'sequence' | 'type' | 'task_id' | 'occurred_at'> & { event_id?: string };
-type PlanView = 'dag' | 'gantt' | 'timeline' | 'activity';
+type PlanView = 'decomposition' | 'dag' | 'gantt' | 'timeline' | 'activity';
 type PlanConflict = { error: PlanRevisionConflict; planId: string; base: Task[] };
 
 function eventLogs(events: ReportEvent[]): LogEntry[] {
@@ -118,11 +124,12 @@ function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
   // 默认停留在「编排与执行」：保留原有工作流监控、DAG 与调试入口。
-  const [stage, setStage] = useState<StageKey>('orchestrate');
+  const [stage, setStage] = useState<StageKey>('overview');
   const [planView, setPlanView] = useState<PlanView>('dag');
   const [draftTasks, setDraftTasks] = useState<Task[] | null>(null);
   const [savingPlan, setSavingPlan] = useState(false);
   const [planNotice, setPlanNotice] = useState<string | null>(null);
+  const [pendingPlan, setPendingPlan] = useState<{ fromPlanId: string; planId: string; revision: number } | null>(null);
   const [planConflict, setPlanConflict] = useState<PlanConflict | null>(null);
   const [rebaseError, setRebaseError] = useState<string | null>(null);
   const [rebasing, setRebasing] = useState(false);
@@ -137,6 +144,8 @@ function App() {
   const [apiBase, setApiBase] = useState(DEFAULT_API_BASE);
   const [runIdInput, setRunIdInput] = useState('TASK-RUN-DEMO');
   const [submittedRunId, setSubmittedRunId] = useState('');
+  const [programBusy, setProgramBusy] = useState(false);
+  const [programError, setProgramError] = useState<{ runId: string; message: string } | null>(null);
 
   // 第二阶段入口：设计规格 → PM Agent → 编排器
   const [specPath, setSpecPath] = useState('b01-spec-planner/docs/fixtures/campus-lost-found.spec.json');
@@ -169,7 +178,11 @@ function App() {
   const [llmApiKey, setLlmApiKey] = useState('');
   const [llmBaseUrl, setLlmBaseUrl] = useState('https://api.deepseek.com');
   const [llmModel, setLlmModel] = useState('deepseek-chat');
+  const [llmTimeout, setLlmTimeout] = useState('45');
+  const [llmMaxOutput, setLlmMaxOutput] = useState('8192');
+  const [llmExtraBody, setLlmExtraBody] = useState('{}');
   const [llmSaving, setLlmSaving] = useState(false);
+  const [llmConfigError, setLlmConfigError] = useState('');
 
   const isReal = source === 'real';
   const real = useTaskRun({
@@ -178,12 +191,12 @@ function App() {
     enabled: isReal,
     pollIntervalMs: isReal ? 3000 : 0,
   });
+  const { reload: reloadTaskRun } = real;
   const hasCurrentRun = Boolean(submittedRunId && real.meta?.run_id === submittedRunId);
   const taskRunStatus = hasCurrentRun ? real.meta?.status : undefined;
   const executionMode = hasCurrentRun ? real.meta?.execution_mode : undefined;
   const taskRunActive = taskRunStatus === 'RUNNING' || taskRunStatus === 'READY';
   const taskRunPaused = taskRunStatus === 'PAUSED';
-  const canDriveTaskRun = isReal && taskRunActive && !real.loading && !real.controlPending;
   const canStopTaskRun = isReal && (taskRunActive || taskRunPaused) && !real.controlPending;
   const sourceDiscussionId = hasCurrentRun ? real.meta?.source_discussion_run_id : null;
   const observation = useObservation({
@@ -203,14 +216,25 @@ function App() {
     () => (isReal ? (hasCurrentRun ? real.meta : null) : simulation?.meta ?? null),
     [hasCurrentRun, isReal, real.meta, simulation],
   );
-  const selectedTask = tasks.find((task) => task.task_id === selectedId) ?? null;
+  const deliveryPackage = isReal && hasCurrentRun ? real.meta?.delivery_package : undefined;
+  const activeProgramTask = executionMode === 'runner'
+    ? tasks.find((task) => task.status === 'RUNNING' || task.status === 'REVIEWING') : undefined;
+  const programInProgress = programBusy || Boolean(activeProgramTask);
+  const programTaskSeconds = activeProgramTask?.started_at && real.lastUpdated
+    ? Math.max(0, Math.floor((Date.parse(real.lastUpdated) - Date.parse(activeProgramTask.started_at)) / 1000)) : null;
+  const hasProgramTask = tasks.some((task) => !task.removed && (task.node_type ?? 'task') === 'task'
+    && task.write_scope.includes('index.html') && task.write_scope.includes('application.exe'));
+  const planTasks = draftTasks ?? tasks;
+  const selectedTask = planTasks.find((task) => task.task_id === selectedId) ?? null;
+  const savedToOpen = pendingPlan && pendingPlan.fromPlanId === meta?.plan_id ? pendingPlan : null;
   const dirtyCount = useMemo(() => {
     if (!draftTasks) return 0;
-    const shape = (task: Task) => JSON.stringify([task.goal, task.depends_on]);
-    const base = new Map(tasks.map((task) => [task.task_id, shape(task)]));
-    const changed = draftTasks.filter((task) => base.get(task.task_id) !== shape(task)).length;
+    const base = new Map(tasks.map((task) => [task.task_id, taskDraftShape(task)]));
+    const changed = draftTasks.filter((task) => base.get(task.task_id) !== taskDraftShape(task)).length;
     return changed + tasks.filter((task) => !draftTasks.some((draft) => draft.task_id === task.task_id)).length;
   }, [draftTasks, tasks]);
+  const canDriveTaskRun = isReal && taskRunActive && !real.loading && !real.controlPending
+    && !programBusy && !savingPlan && dirtyCount === 0;
 
 
   const reportLogs = eventLogs(isReal ? real.events : simulation?.events ?? []);
@@ -233,6 +257,9 @@ function App() {
         setLlmConfig(config);
         setLlmBaseUrl(config.base_url);
         setLlmModel(config.model);
+        setLlmTimeout(String(config.timeout_seconds ?? 45));
+        setLlmMaxOutput(String(config.max_output_tokens ?? 8192));
+        setLlmExtraBody(JSON.stringify(config.extra_body ?? {}));
       })
       .catch(() => setLlmConfig(null));
   }, [apiBase]);
@@ -354,10 +381,10 @@ function App() {
     if (discussion?.blackboard?.r1) set.add('requirements');
     if (meta) set.add('spec');
     if (meta && meta.status === 'SUCCEEDED') set.add('orchestrate');
-    if (tasks.some((task) => task.outputs.length > 0)) set.add('delivery');
+    if (deliveryPackage || (!isReal && tasks.some((task) => task.outputs.length > 0))) set.add('delivery');
     if (activityEvents.length > 0) set.add('observation');
     return set;
-  }, [discussion, meta, tasks, activityEvents.length]);
+  }, [discussion, meta, tasks, activityEvents.length, deliveryPackage, isReal]);
 
   const selectRun = useCallback((key: string) => {
     setSimRunKey(key);
@@ -373,37 +400,53 @@ function App() {
 
   const handleLoadRun = useCallback(() => {
     setSubmittedRunId(runIdInput.trim());
+    setStage((current) => current === 'overview' ? 'orchestrate' : current);
     setSource('real');
     setSelectedId(null);
     setDraftTasks(null);
   }, [runIdInput]);
 
   const handleSavePlan = useCallback(async () => {
-    if (!draftTasks || !meta?.plan_id) {
-      window.alert('当前运行没有可编辑的计划（请先切换到真实接口并加载运行）。');
-      return;
-    }
+    if ((!draftTasks && !savedToOpen) || !meta?.plan_id || savingPlan) return;
+    let savedVersion = savedToOpen;
     setSavingPlan(true);
     setPlanNotice(null);
     setPlanConflict(null);
     setRebaseError(null);
     try {
-      const saved = await patchPlan(apiBase, meta.plan_id, {
-        tasks: draftTasks,
-        reason: '用户在任务图上调整依赖与任务',
-      });
-      setPlanNotice(`已保存为 v${saved.revision}：${saved.plan.plan_version}（旧版本 ${saved.previous_plan_id} 保持不变）`);
-      setDraftTasks((current) => current === draftTasks ? null : current);
+      if (!savedVersion && draftTasks) {
+        const saved = await patchPlan(apiBase, meta.plan_id, {
+          tasks: draftTasks,
+          reason: '用户在工作台调整任务或依赖',
+        });
+        savedVersion = { fromPlanId: meta.plan_id, planId: saved.plan.plan_id, revision: saved.revision };
+        setPendingPlan(savedVersion);
+      }
+      if (!savedVersion) return;
+      const created = await createTaskRunFromPlan(apiBase, savedVersion.planId);
+      setRunIdInput(created.run.run_id);
+      setSubmittedRunId(created.run.run_id);
+      setPendingPlan(null);
+      setDraftTasks(null);
+      setPlanNotice(`已保存为 v${savedVersion.revision}，已打开新版本 ${created.run.plan_version}。`);
     } catch (caught) {
-      if (caught instanceof PlanRevisionConflict) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      if (savedVersion) {
+        setPlanNotice(`已保存为 v${savedVersion.revision}，打开新版本失败。${message}`);
+      } else if (caught instanceof PlanRevisionConflict) {
         setPlanConflict({ error: caught, planId: meta.plan_id, base: tasks });
       } else {
-        setPlanNotice(`保存失败：${caught instanceof Error ? caught.message : String(caught)}`);
+        setPlanNotice(`保存计划失败。${message}`);
       }
     } finally {
       setSavingPlan(false);
     }
-  }, [apiBase, draftTasks, meta, tasks]);
+  }, [apiBase, draftTasks, meta, savedToOpen, savingPlan, tasks]);
+
+  const editTask = useCallback((taskId: string, changes: TaskContent) => {
+    setDraftTasks((draft) => (draft ?? tasks).map((task) => task.task_id === taskId ? { ...task, ...changes } : task));
+    setPlanNotice(null);
+  }, [tasks]);
 
   const handleRebasePlan = useCallback(async () => {
     if (!planConflict || !draftTasks) return;
@@ -440,6 +483,7 @@ function App() {
       setSelectedId(null);
       setDraftTasks(null);
       setStage('orchestrate');
+      setPlanView('decomposition');
     } catch (caught) {
       window.alert(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -457,6 +501,30 @@ function App() {
     setStage('orchestrate');
   }, []);
 
+  const startProgram = async () => {
+    if (!isReal || !hasCurrentRun || !hasProgramTask || !meta?.run_id || programBusy || dirtyCount || savingPlan) return;
+    let target = meta.run_id;
+    setProgramBusy(true);
+    setProgramError(null);
+    try {
+      const { run } = await createProgramRun({ baseUrl: apiBase, runId: target });
+      target = run.run_id;
+      setRunIdInput(target);
+      setSubmittedRunId(target);
+      setSelectedId(null);
+      setDraftTasks(null);
+      if (run.status === 'READY' || run.status === 'RUNNING') {
+        await controlTaskRun({ baseUrl: apiBase, runId: target }, 'run');
+      }
+      reloadTaskRun();
+    } catch (caught) {
+      setProgramError({ runId: target, message: caught instanceof Error ? caught.message : String(caught) });
+      reloadTaskRun();
+    } finally {
+      setProgramBusy(false);
+    }
+  };
+
   /** 从项目总览 / 历史项目进入某次需求讨论。 */
   const handleOpenDiscussion = useCallback((runId: string) => {
     setChatDraft(null);
@@ -465,6 +533,27 @@ function App() {
     setSourceRunId(runId);
     setStage('roundtable');
   }, []);
+
+  const handleHistoryDeleted = (entries: HistoryRecordRef[]) => {
+    const deletedDiscussions = new Set(entries.filter((record) => record.kind === 'discussion').map((record) => record.run_id));
+    const deletedTasks = new Set(entries.filter((record) => record.kind === 'task').map((record) => record.run_id));
+    if (deletedDiscussions.has(discussionRunId.trim())) {
+      setDiscussionRunId('');
+      setDiscussion(null);
+      setChatDraft(null);
+      setMessages([]);
+      setWorkbenchError('');
+    }
+    setSourceRunId((current) => deletedDiscussions.has(current.trim()) ? '' : current);
+    setLoadedSpecification((current) => current && deletedDiscussions.has(current.run_id) ? null : current);
+    if (designSource?.run_id && deletedDiscussions.has(designSource.run_id)) setDesignSpec(null);
+    setRunIdInput((current) => deletedTasks.has(current.trim()) ? '' : current);
+    if (deletedTasks.has(submittedRunId)) {
+      setSubmittedRunId('');
+      setSelectedId(null);
+      setDraftTasks(null);
+    }
+  };
 
   const handleSelectSpecificationRun = useCallback((runId: string) => {
     setDiscussionRunId(runId);
@@ -549,6 +638,7 @@ function App() {
       setSelectedId(null);
       setDraftTasks(null);
       setStage('orchestrate');
+      setPlanView('decomposition');
     } catch (caught) {
       setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -573,22 +663,41 @@ function App() {
 
   const handleSaveLlmConfig = useCallback(async () => {
     setLlmSaving(true);
-    setWorkbenchError('');
+    setLlmConfigError('');
     try {
+      let extraBody: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(llmExtraBody || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) extraBody = parsed;
+        else throw new Error('不是对象');
+      } catch {
+        throw new Error('扩展请求参数必须是 JSON 对象。');
+      }
+      const timeout = Number(llmTimeout);
+      if (!Number.isFinite(timeout) || timeout < 5 || timeout > 300) {
+        throw new Error('超时必须在 5—300 秒之间');
+      }
+      const maxOutput = Number(llmMaxOutput);
+      if (!Number.isInteger(maxOutput) || maxOutput < 256 || maxOutput > 131072) {
+        throw new Error('最大输出 token 必须在 256—131072 之间');
+      }
       const updated = await updateLlmConfig(apiBase, {
         base_url: llmBaseUrl,
         model: llmModel,
-        api_key: llmApiKey,
+        api_key: llmApiKey.trim() || undefined,
         enabled: true,
+        timeout_seconds: timeout,
+        max_output_tokens: maxOutput,
+        extra_body: extraBody,
       });
       setLlmConfig(updated);
       setLlmApiKey('');
     } catch (caught) {
-      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+      setLlmConfigError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setLlmSaving(false);
     }
-  }, [apiBase, llmApiKey, llmBaseUrl, llmModel]);
+  }, [apiBase, llmApiKey, llmBaseUrl, llmExtraBody, llmMaxOutput, llmModel, llmTimeout]);
 
   // 导出上下文在"点击导出时"构造：时间戳必须反映真实导出时刻，
   // 不能在渲染期求值（否则每次重渲染都会变，且违反 React 纯函数约束）。
@@ -644,6 +753,7 @@ function App() {
   );
 
   const planViewLabel: Record<PlanView, string> = {
+    decomposition: '任务分解',
     dag: '依赖 DAG',
     gantt: '甘特排期',
     timeline: '时间线',
@@ -652,6 +762,102 @@ function App() {
 
   const discussionReady = discussion?.status === 'COMPLETED';
   const atConfirmPoint = discussion?.stage === 'HUMAN_CONFIRMATION';
+  const canRecoverDiscussion = (discussion?.scenario === 'normal' && discussion.status === 'BLOCKED')
+    || canReconsiderDiscussion(discussion, messages);
+
+  const modelSettings = (
+    <details className="card card-pad model-settings" open>
+      <summary className="config-summary">自定义模型设置</summary>
+      <p className="muted">可接入兼容 OpenAI 的模型服务。未启用模型时，需求讨论使用本地规则。</p>
+      <div className="btn-row model-settings-toolbar">
+        <button type="button" className="btn" onClick={() => {
+          setLlmBaseUrl('https://api.deepseek.com');
+          setLlmModel('deepseek-chat');
+          setLlmTimeout('45');
+          setLlmMaxOutput('8192');
+          setLlmExtraBody('{}');
+        }}>
+          DeepSeek 预设
+        </button>
+        <span role="status" className={'badge ' + (llmConfig?.enabled ? 'ready' : 'local')}>
+          <i />{llmConfig?.enabled ? '已启用 · ' + llmConfig.model : '使用本地规则'}
+        </span>
+      </div>
+      <form className="config-grid" onSubmit={(event) => { event.preventDefault(); void handleSaveLlmConfig(); }}>
+        <label>
+          模型 API 地址
+          <input
+            aria-label="模型 API 地址"
+            value={llmBaseUrl}
+            onChange={(event) => setLlmBaseUrl(event.target.value)}
+            placeholder="https://api.deepseek.com"
+            required
+          />
+        </label>
+        <label>
+          模型名称
+          <input
+            aria-label="模型名称"
+            value={llmModel}
+            onChange={(event) => setLlmModel(event.target.value)}
+            placeholder="deepseek-chat"
+            required
+          />
+        </label>
+        <label>
+          API Key
+          <input
+            aria-label="模型 API Key"
+            type="password"
+            value={llmApiKey}
+            onChange={(event) => setLlmApiKey(event.target.value)}
+            placeholder={llmConfig?.key_configured ? '已配置，输入新 Key 可替换' : '输入 API Key'}
+          />
+        </label>
+        <label>
+          超时（秒）
+          <input
+            aria-label="超时（秒）"
+            type="number"
+            min={5}
+            max={300}
+            step="any"
+            value={llmTimeout}
+            onChange={(event) => setLlmTimeout(event.target.value)}
+            required
+          />
+        </label>
+        <label>
+          最大输出 token
+          <input
+            aria-label="最大输出 token"
+            type="number"
+            min={256}
+            max={131072}
+            value={llmMaxOutput}
+            onChange={(event) => setLlmMaxOutput(event.target.value)}
+            title="每次请求的输出 token 预算下限"
+            required
+          />
+        </label>
+        <label>
+          扩展请求参数（JSON）
+          <input
+            aria-label="扩展请求参数（JSON）"
+            value={llmExtraBody}
+            onChange={(event) => setLlmExtraBody(event.target.value)}
+            placeholder="{}"
+          />
+        </label>
+        {llmConfigError && <div className="alert error config-actions" role="alert">{llmConfigError}</div>}
+        <div className="config-actions">
+          <button type="submit" disabled={llmSaving || (!llmApiKey.trim() && !llmConfig?.key_configured)}>
+            {llmSaving ? '保存中…' : '保存并启用'}
+          </button>
+        </div>
+      </form>
+    </details>
+  );
 
   return (
     <div className="app-shell">
@@ -743,6 +949,7 @@ function App() {
                 onOpenRun={handleOpenRun}
                 onOpenDiscussion={handleOpenDiscussion}
                 onCreate={handleCreateDiscussion}
+                modelSettings={modelSettings}
               />
             </div>
           )}
@@ -806,8 +1013,11 @@ function App() {
                         >
                           开始讨论
                         </button>
-                        <button type="button" className="btn" onClick={() => void handleAdvanceDiscussion()} disabled={discussionBusy || !discussion || discussionReady}>
-                          {atConfirmPoint ? '推进讨论' : '运行到下一步'}
+                        <button type="button" className="btn"
+                          onClick={() => void handleAdvanceDiscussion(canRecoverDiscussion ? 'recover' : 'advance')}
+                          disabled={discussionBusy || (!canRecoverDiscussion && discussion?.status !== 'READY')}
+                        >
+                          {canRecoverDiscussion ? '恢复讨论并继续' : atConfirmPoint ? '推进讨论' : '运行到下一步'}
                         </button>
                         <button type="button" className="btn" onClick={() => void handleConfirmDiscussion()} disabled={discussionBusy || !atConfirmPoint}>
                           评审达成一致 → 生成需求定稿
@@ -971,35 +1181,6 @@ function App() {
 
               <VersionChain meta={meta} sourceLabel={isReal ? '真实运行' : '模拟运行'} />
 
-              <details className="card card-pad">
-                <summary className="config-summary">模型设置（可选）</summary>
-                <p className="muted" style={{ margin: '6px 0 10px' }}>可接入 DeepSeek 等大模型服务；不配置时，讨论使用本地规则。</p>
-                <div className="config-grid">
-                  <input
-                    aria-label="模型 API 地址"
-                    value={llmBaseUrl}
-                    onChange={(event) => setLlmBaseUrl(event.target.value)}
-                    placeholder="https://api.deepseek.com"
-                  />
-                  <input
-                    aria-label="模型名称"
-                    value={llmModel}
-                    onChange={(event) => setLlmModel(event.target.value)}
-                    placeholder="deepseek-chat"
-                  />
-                  <input
-                    aria-label="模型 API Key"
-                    type="password"
-                    value={llmApiKey}
-                    onChange={(event) => setLlmApiKey(event.target.value)}
-                    placeholder={llmConfig?.key_configured ? '已配置，输入新 Key 可替换' : '输入 API Key'}
-                  />
-                  <button type="button" onClick={() => void handleSaveLlmConfig()} disabled={llmSaving || !llmApiKey.trim()}>
-                    {llmSaving ? '保存中…' : '保存并启用'}
-                  </button>
-                </div>
-              </details>
-
               <details className="card spec-import">
                 <summary>导入已有规格生成计划</summary>
                 <div className="spec-launch-bar">
@@ -1099,21 +1280,23 @@ function App() {
               <div className="graph-area">
                 <div className="plan-view-switch" role="group" aria-label="任务计划视图">
                   <strong>任务计划视图</strong>
-                  {(['dag', 'gantt', 'timeline', 'activity'] as PlanView[]).map((option) => (
+                  {(['decomposition', 'dag', 'gantt', 'timeline', 'activity'] as const).map((option) => (
                     <button
                       key={option}
+                      type="button"
                       className={planView === option ? 'active' : ''}
+                      aria-pressed={planView === option}
                       onClick={() => setPlanView(option)}
                     >
                       {planViewLabel[option]}
                     </button>
                   ))}
-                  <span>{tasks.length} 个任务 · {new Set(tasks.flatMap((task) => task.depends_on)).size} 条依赖引用</span>
-                  {dirtyCount > 0 && <span className="draft-badge">有未保存的修改 ({dirtyCount})</span>}
-                  <button type="button" disabled={dirtyCount === 0 || !isReal || !meta?.plan_id || savingPlan} onClick={() => void handleSavePlan()}>
-                    {savingPlan ? '保存中…' : '保存为新版本'}
+                  <span>{planTasks.length} 个任务 · {planTasks.reduce((total, task) => total + task.depends_on.length, 0)} 条依赖</span>
+                  {dirtyCount > 0 && !savedToOpen && <span className="draft-badge">有未保存的修改 ({dirtyCount})</span>}
+                  <button type="button" disabled={(!savedToOpen && dirtyCount === 0) || !isReal || !meta?.plan_id || savingPlan} onClick={() => void handleSavePlan()}>
+                    {savingPlan ? '保存中…' : savedToOpen ? '打开已保存计划' : '保存为新版本'}
                   </button>
-                  {planNotice && <span className="plan-notice">{planNotice}</span>}
+                  {planNotice && <span className="plan-notice" role="status">{planNotice}</span>}
                 </div>
                 {planView === 'dag' && (
                   <div className="legend">
@@ -1134,13 +1317,24 @@ function App() {
                         ? '尚未加载真实任务运行：请输入运行编号后点击「加载运行」。'
                         : simulationError ? `无法读取模拟数据：${simulationError}` : '正在等待任务数据…'}
                     </div>
+                  ) : planView === 'decomposition' ? (
+                    <TaskDecompositionView
+                      key={`${apiBase}:${meta?.plan_id ?? simRunKey}`}
+                      apiBase={apiBase}
+                      planId={isReal ? meta?.plan_id : undefined}
+                      planVersion={meta?.plan_version}
+                      tasks={planTasks}
+                      selectedId={selectedId}
+                      onSelectTask={selectTask}
+                    />
                   ) : planView === 'dag' ? (
                     <Suspense fallback={<div className="canvas-empty">正在加载任务图…</div>}>
                       <TaskGraph
                         key={isReal ? `real:${submittedRunId}` : `sim:${simRunKey}`}
-                        tasks={draftTasks ?? tasks}
+                        tasks={planTasks}
                         runId={meta?.run_id}
                         selectedId={selectedId}
+                        editingDisabled={savingPlan || Boolean(savedToOpen)}
                         onDraftChange={setDraftTasks}
                         onNodeClick={(task) => selectTask(task.task_id)}
                       />
@@ -1204,7 +1398,6 @@ function App() {
               <div className="page-head">
                 <div className="page-head-text">
                   <h2>成果交付</h2>
-                  <p>展示项目代码、生成文件、测试报告和最终交付物。真实产物来自任务快照。</p>
                 </div>
                 <div className="page-head-actions">
                   <span className={`badge ${isReal ? 'real' : 'sim'}`}><i />{isReal ? '真实数据' : '演示数据'}</span>
@@ -1218,13 +1411,87 @@ function App() {
 
               {tasks.length === 0 ? (
                 <div className="stage-card">
-                  <p>尚未加载任务运行，没有可展示的交付物。请到「编排与执行」输入运行编号。</p>
+                  {programBusy ? <p role="status">正在启动真实生成…</p> : (
+                    <>
+                      {programError?.runId === submittedRunId && <p role="alert" className="danger-text">{programError.message}</p>}
+                      <p>请先在「编排与执行」加载项目运行。</p>
+                      <button type="button" className="btn" onClick={() => setStage('orchestrate')}>打开编排与执行</button>
+                    </>
+                  )}
                 </div>
 
               ) : (
                 <div className="delivery-grid">
+                  <section className="requirement-section delivery-release">
+                    <h3>项目程序</h3>
+                    {deliveryPackage ? (
+                      <>
+                        <p>{deliveryPackage.filename} · {(deliveryPackage.bytes / 1024).toFixed(0)} KB · Windows x64</p>
+                        {deliveryPackage.verification && <p className="muted">{deliveryPackage.verification === 'signed'
+                          ? '已验收 · 独立签名测试已校验'
+                          : '已验收 · 依据本地声明式检查'}</p>}
+                        <p className="mono muted">SHA-256 {deliveryPackage.sha256}</p>
+                        <div className="btn-row delivery-actions">
+                          <a className="btn primary" href={deliveryPackage.url} download={deliveryPackage.filename}>下载 Windows EXE</a>
+                        </div>
+                      </>
+                    ) : !isReal ? (
+                      <>
+                        <p className="muted">加载项目运行后可生成 Windows EXE。</p>
+                        <div className="btn-row delivery-actions">
+                          <button type="button" className="btn" onClick={() => setStage('orchestrate')}>打开编排与执行</button>
+                        </div>
+                      </>
+                    ) : !hasProgramTask ? (
+                      <>
+                        <p className="muted">此计划缺少 Windows EXE 交付节点。可从设计规格创建新版计划。</p>
+                        <div className="btn-row delivery-actions">
+                          <button type="button" className="btn" onClick={() => {
+                            if (sourceDiscussionId) setSourceRunId(sourceDiscussionId);
+                            setStage(sourceDiscussionId ? 'spec' : 'orchestrate');
+                          }}>前往生成新版计划</button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        {programInProgress ? (
+                          <div className="program-progress" role="status">
+                            <p>{taskRunPaused ? '已暂停派发，当前任务正在收尾'
+                              : taskRunStatus === 'ABORTED' ? '已停止派发，当前任务正在收尾' : '正在生成 Windows EXE'}
+                              {executionMode === 'runner' && meta ? ` · 已完成 ${meta.completed}/${meta.total} 个任务` : '…'}</p>
+                            {executionMode === 'runner' && meta && <progress aria-label="生成进度" value={meta.completed} max={meta.total} />}
+                            {activeProgramTask && <p className="muted">
+                              当前任务 {activeProgramTask.task_id} · {activeProgramTask.status === 'REVIEWING' ? '验收中' : '执行中'}
+                              {activeProgramTask.attempt_id > 1 && ` · 第 ${activeProgramTask.attempt_id} 次尝试`}
+                              {programTaskSeconds !== null && Number.isFinite(programTaskSeconds) && ` · 已用时 ${programTaskSeconds} 秒`}
+                            </p>}
+                          </div>
+                        ) : (
+                          <p className="muted">{taskRunPaused && executionMode === 'runner'
+                            ? '生成已暂停。可在「编排与执行」恢复运行。'
+                            : executionMode === 'mock'
+                              ? `当前为模拟运行。生成时会根据同一版计划新建真实运行并调用${llmConfig?.enabled ? ` ${llmConfig.model}` : '已配置的模型'}。`
+                              : taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED'
+                                ? '本次生成被失败任务阻断。可以重试失败任务，已完成的节点会保留。'
+                                : '使用已配置的模型执行任务，验收通过后可下载 Windows EXE。'}</p>
+                        )}
+                        {dirtyCount > 0 && <p className="muted">请先在「编排与执行」保存节点修改。</p>}
+                        {programError && programError.runId === meta?.run_id && <p role="alert" className="danger-text">{programError.message}</p>}
+                        <div className="btn-row delivery-actions">
+                          <button type="button" className="btn primary"
+                            disabled={programInProgress || savingPlan || dirtyCount > 0 || (executionMode === 'runner' && taskRunPaused)}
+                            onClick={() => void startProgram()}>
+                            {programInProgress ? '生成中…' : executionMode === 'runner' && (taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED')
+                              ? '重试失败任务' : executionMode === 'runner' && taskRunActive ? '继续生成项目程序' : '生成项目程序'}
+                          </button>
+                          {llmConfig?.enabled === false && <button type="button" className="btn" onClick={() => setStage('overview')}>打开模型设置</button>}
+                          {(executionMode === 'runner' || dirtyCount > 0) && <button type="button" className="btn" onClick={() => setStage('orchestrate')}>查看编排进度</button>}
+                        </div>
+                      </>
+                    )}
+                  </section>
                   <section className="requirement-section">
-                    <h3>生成文件与产物（{deliverables.length}）</h3>
+                    <h3>过程产物（{deliverables.length}）</h3>
                     {deliverables.length === 0 ? (
                       <p className="empty-state">当前运行还没有登记产物</p>
                     ) : (
@@ -1307,6 +1574,7 @@ function App() {
                 source={source}
                 onOpenDiscussion={handleOpenDiscussion}
                 onOpenRun={handleOpenRun}
+                onDeleted={handleHistoryDeleted}
               />
             </div>
           )}
@@ -1314,6 +1582,7 @@ function App() {
 
         {panelOpen && stage === 'orchestrate' && (
           <TaskDetailPanel
+            key={`${source}:${meta?.run_id ?? ''}`}
             task={selectedTask}
             dataSource={source}
             onClose={() => setPanelOpen(false)}
@@ -1322,6 +1591,7 @@ function App() {
             onRun={() => void real.runToCompletion()}
             canControl={canDriveTaskRun}
             busy={real.loading}
+            onEditTask={isReal && meta?.plan_id && !savingPlan && !savedToOpen ? editTask : undefined}
           />
         )}
       </div>
