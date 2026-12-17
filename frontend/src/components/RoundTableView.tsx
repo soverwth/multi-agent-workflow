@@ -329,7 +329,7 @@ export function RoundTableView({
     setReceipt('');
     try {
       const queued = await onSend(discussion.run_id, request);
-      setReceipt(`已收到，将在下一阶段边界应用。待应用 ${queued.pending_count} 条（${queued.message_id}）。`);
+      setReceipt(`已收到（${queued.message_id}），待处理 ${queued.pending_count} 条。`);
     } catch (caught) {
       setSendError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -648,7 +648,6 @@ export function RoundTableView({
           <div className="card-head">
             <div>
               <h3>讨论圆桌 · 你和四位评审同场</h3>
-              <p>指令和插话将在下一阶段边界应用。</p>
             </div>
           </div>
 
@@ -709,7 +708,7 @@ export function RoundTableView({
                     {message.target_role && <div className="muted">{message.target_role}{message.opponent_role ? ` ↔ ${message.opponent_role}` : ''}{message.ref_id ? ` · ${message.ref_id}` : ''}</div>}
                     <div>{message.content}</div>
                     <span className={`badge ${message.consumed_at ? 'ready' : 'local'}`}>
-                      {message.consumed_at ? (discussion?.blackboard?.r1 && message.applied_to ? `已应用 · ${message.applied_to}` : '已应用于讨论') : '待应用'}
+                      {message.consumed_at ? (discussion?.blackboard?.r1 && message.applied_to ? `已处理 · ${message.applied_to}` : '已处理') : '待处理'}
                     </span>
                   </div>
                 </div>

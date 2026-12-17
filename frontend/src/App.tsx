@@ -1125,7 +1125,7 @@ function App() {
                         <h3>你的补充</h3>
                         <span className="badge neutral">{messages.length} 条</span>
                       </div>
-                      <p className="muted">已收到，会在下一阶段边界应用到讨论中。</p>
+                      <p className="muted">已收到，会带入后续讨论。</p>
                       {messages.length === 0 ? (
                         <p className="empty-state">暂无补充记录</p>
                       ) : (
@@ -1136,7 +1136,7 @@ function App() {
                               <small className="muted">{message.created_at}</small>
                               <div>
                                 <span className={`badge ${message.consumed_at ? 'ready' : 'neutral'}`}>
-                                  {message.consumed_at ? `已应用于 ${message.applied_to || '当前阶段'}` : '待下一阶段边界应用'}
+                                  {message.consumed_at ? `已处理${message.applied_to ? ` · ${message.applied_to}` : ''}` : '待处理'}
                                 </span>
                               </div>
                             </li>
