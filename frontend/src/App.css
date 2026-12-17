@@ -1395,3 +1395,23 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
 .execution-message-head .badge { height: 19px; padding: 0 7px; font-size: 10px; }
 .execution-messages p { margin: 0; font-size: 12px; line-height: 1.65; color: var(--text-2); overflow-wrap: anywhere; }
 @media (max-width: 760px) { .execution-composer { grid-template-columns: 1fr; } }
+
+.delivery-empty { max-width: 900px; padding: 18px 20px; display: grid; gap: 14px; }
+.delivery-empty-head { display: flex; align-items: flex-start; gap: 12px; }
+.delivery-empty-mark {
+  display: grid; place-items: center; width: 38px; height: 38px; flex-shrink: 0;
+  border-radius: 10px; background: var(--primary-soft); color: var(--primary);
+  border: 1px solid var(--primary-border); font-size: 11px; font-weight: 750;
+}
+.delivery-empty-head h3 { margin: 0; font-size: 15px; color: var(--text); }
+.delivery-empty-head p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.65; }
+.delivery-run-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.delivery-run-card {
+  display: flex; flex-direction: column; gap: 4px; text-align: left; cursor: pointer;
+  padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
+  background: var(--surface-muted); color: var(--text); transition: border-color .15s, background-color .15s;
+}
+.delivery-run-card:hover { border-color: var(--primary-border); background: var(--primary-soft); }
+.delivery-run-card strong { font-size: 12.5px; font-weight: 650; line-height: 1.5; color: var(--text); }
+.delivery-run-card small { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; }
+.delivery-empty-actions { margin-top: 2px; }

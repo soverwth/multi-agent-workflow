@@ -45,6 +45,7 @@ import {
   getDiscussionRun,
   getSpecificationReview,
   listMessages,
+  listTaskRuns,
   recoverDiscussion,
   sendMessage,
   sendRoundtableAction,
@@ -57,10 +58,12 @@ import {
   type DiscussionRun,
   type HistoryRecordRef,
   type SpecificationReview,
+  type TaskRunSummary,
 } from './api/workbenchApi';
 import { useTaskRun } from './hooks/useTaskRun';
 import { useObservation } from './hooks/useObservation';
 import type { DataSource, Task } from './types/task';
+import { narrativeForStatus } from './constants/naturalLanguage';
 import { reapplyPlanDraft } from './utils/reapplyPlanDraft';
 import { taskDraftShape, type TaskContent } from './utils/taskPlanFields';
 import {
@@ -150,6 +153,7 @@ function App() {
   const [apiBase, setApiBase] = useState(DEFAULT_API_BASE);
   const [runIdInput, setRunIdInput] = useState('TASK-RUN-DEMO');
   const [submittedRunId, setSubmittedRunId] = useState('');
+  const [deliveryRuns, setDeliveryRuns] = useState<TaskRunSummary[]>([]);
   const [programBusy, setProgramBusy] = useState(false);
   const [programError, setProgramError] = useState<{ runId: string; message: string } | null>(null);
 
@@ -215,6 +219,15 @@ function App() {
     pollIntervalMs: 3000,
   });
   const observationSampledAt = observation.lastUpdated;
+
+  useEffect(() => {
+    if (stage !== 'delivery' || !isReal) return undefined;
+    const controller = new AbortController();
+    void listTaskRuns(apiBase, controller.signal)
+      .then((data) => { if (!controller.signal.aborted) setDeliveryRuns(data.runs ?? []); })
+      .catch(() => { /* 空状态仍可前往编排与执行加载运行。 */ });
+    return () => controller.abort();
+  }, [apiBase, isReal, stage, submittedRunId]);
 
   const tasks = useMemo<Task[]>(
     () => (isReal ? (hasCurrentRun ? real.tasks : []) : simulation?.tasks ?? []),
@@ -505,6 +518,15 @@ function App() {
       setLaunching(false);
     }
   }, [apiBase, specPath, decompositionMode]);
+
+  const handleOpenDeliveryRun = useCallback((runId: string) => {
+    setRunIdInput(runId);
+    setSubmittedRunId(runId);
+    setSource('real');
+    setSelectedId(null);
+    setDraftTasks(null);
+    setStage('delivery');
+  }, []);
 
   /** 从项目总览 / 历史项目进入某个任务运行。 */
   const handleOpenRun = useCallback((runId: string) => {
@@ -1503,12 +1525,35 @@ function App() {
               </div>
 
               {tasks.length === 0 ? (
-                <div className="stage-card">
+                <div className="stage-card delivery-empty">
                   {programBusy ? <p role="status">正在启动真实生成…</p> : (
                     <>
-                      {programError?.runId === submittedRunId && <p role="alert" className="danger-text">{programError.message}</p>}
-                      <p>请先在「编排与执行」加载项目运行。</p>
-                      <button type="button" className="btn" onClick={() => setStage('orchestrate')}>打开编排与执行</button>
+                      {programError?.runId === submittedRunId && <p className="alert error" role="alert">{programError.message}</p>}
+                      <div className="delivery-empty-head">
+                        <span className="delivery-empty-mark" aria-hidden="true">交付</span>
+                        <div>
+                          <h3>还没有加载项目运行</h3>
+                          <p>选择一个已跑通的项目查看交付成果，或前往「编排与执行」输入运行编号加载。</p>
+                        </div>
+                      </div>
+                      {isReal && deliveryRuns.length > 0 && (
+                        <div className="delivery-run-list" aria-label="已跑通的项目运行">
+                          {deliveryRuns.filter((run) => run.status === 'SUCCEEDED').slice(0, 6).map((run) => (
+                            <button
+                              type="button"
+                              key={run.run_id}
+                              className="delivery-run-card"
+                              onClick={() => handleOpenDeliveryRun(run.run_id)}
+                            >
+                              <strong>{run.plan_title?.trim() || run.project_id || run.run_id}</strong>
+                              <small>{run.run_id} · {narrativeForStatus(run.status ?? 'SUCCEEDED')}</small>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="btn-row delivery-empty-actions">
+                        <button type="button" className="btn" onClick={() => setStage('orchestrate')}>打开编排与执行</button>
+                      </div>
                     </>
                   )}
                 </div>
