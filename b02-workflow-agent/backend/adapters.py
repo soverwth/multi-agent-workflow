@@ -1054,6 +1054,17 @@ class LocalAgentGateway:
             if not isinstance(contract, dict):
                 raise AgentExecutionError("设计契约细化缺少 contract 对象。")
             contract.pop("contract_version", None)
+            raw_operations = contract.get("operations")
+            if isinstance(raw_operations, list):
+                # 模型偶尔会附带非本批需求的操作；保留本批引用范围内或未声明引用的操作，
+                # 避免跨批重复 op_id 被改名为 -2/-3 累积成重复契约。
+                contract["operations"] = [
+                    operation for operation in raw_operations
+                    if isinstance(operation, dict) and (
+                        not operation.get("req_refs")
+                        or batch_req_ids & {str(ref) for ref in operation.get("req_refs") or []}
+                    )
+                ]
             if previous.get("risks"):
                 def generate_model_segment(
                     target_entity: str | None = None, include_nonfunctional: bool = True,
