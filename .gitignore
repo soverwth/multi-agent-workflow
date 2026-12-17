@@ -11,6 +11,8 @@ reports/
 # 前端依赖与构建产物（由 npm ci / npm run build 生成）
 frontend/node_modules/
 frontend/dist/
+frontend/.dist-next/
+frontend/.dist-prev/
 frontend/.vite/
 
 # 本地演示与验证产生的临时状态，不入库
@@ -18,8 +20,15 @@ work/
 _measure.py
 .pytest_cache/
 .pytest_tmp/
+# 测试中 TemporaryDirectory(dir=...) 在部分 Windows 环境回收失败后的残留
+b02-workflow-agent/tmp*/
+b04-agent-integration/unused/
 *.db
 *.sqlite3
+*.pid
+*.log
+# 平台运行时的本地状态库与日志
+b02-workflow-agent/data/
 
 # 文档打包产物：成员直接读 docs/ 下的 Markdown，不入库二进制压缩包
 *.zip

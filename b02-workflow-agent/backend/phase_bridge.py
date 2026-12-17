@@ -529,4 +529,7 @@ def r1_to_design_spec(run: dict[str, Any], baseline_history: Any = None) -> dict
         "baseline": baseline,
         # 兼容一个版本：旧消费方仍可读 phase1_source，新消费方应使用 baseline。
         "phase1_source": {"run_id": run["run_id"], **baseline},
+        # DEL-01：交付类型是非哈希元数据，不参与 baseline / 语义评审签名；
+        # 真正取值由启动运行时的显式参数决定，这里只声明默认值。
+        "delivery_type": "single-page",
     }

@@ -87,6 +87,7 @@ export interface CreateRunFromSpecConfig {
   specText?: string;
   discussionRunId?: string;
   decompositionMode?: 'base' | 'enhanced' | 'hybrid';
+  deliveryType?: 'single-page' | 'full-web-project' | 'exe';
 }
 
 export interface DecompositionMeta {
@@ -122,6 +123,19 @@ export interface TaskApiResult {
     source_discussion_run_id?: string | null;
     execution_mode?: TaskExecutionMode;
     deliverable_url?: string;
+    delivery_type?: string;
+    delivery_entry?: string;
+    manifest_url?: string;
+    package_url?: string;
+    notes_url?: string;
+    runtime?: {
+      run_id: string;
+      pid: number;
+      host: string;
+      port: number;
+      log_path: string;
+      owner_token?: string;
+    } | null;
   };
   dag: DagPayload;
   events: RunEvent[];
@@ -384,7 +398,10 @@ export async function createTaskRunFromSpec(config: CreateRunFromSpecConfig): Pr
   decomposition_meta?: DecompositionMeta;
 }> {
   const base = config.baseUrl.replace(/\/+$/, '');
-  const body: Record<string, string> = { decomposition_mode: config.decompositionMode || 'base' };
+  const body: Record<string, string> = {
+    decomposition_mode: config.decompositionMode || 'base',
+    delivery_type: config.deliveryType || 'single-page',
+  };
   if (config.specPath?.trim()) body.spec_path = config.specPath.trim();
   if (config.specText?.trim()) body.spec_text = config.specText;
   if (config.discussionRunId?.trim()) body.discussion_run_id = config.discussionRunId.trim();

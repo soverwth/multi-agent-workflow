@@ -34,6 +34,14 @@ import {
   advanceDiscussion,
   confirmDiscussionByConsensus,
   createDiscussionRun,
+  deliveryPackageUrl,
+  generateDeliveryScaffold,
+  getFrontendVersion,
+  packageDelivery,
+  restartRuntime,
+  startRuntime,
+  stopRuntime,
+  type FrontendVersion,
   getDesignSpec,
   getDiscussionRun,
   getSpecificationReview,
@@ -142,7 +150,14 @@ function App() {
   const [specPath, setSpecPath] = useState('b01-spec-planner/docs/fixtures/campus-lost-found.spec.json');
   const [decompositionMode, setDecompositionMode] = useState<'base' | 'enhanced' | 'hybrid'>('base');
   const [decompositionNotice, setDecompositionNotice] = useState<DecompositionMeta | null>(null);
+  const [deliveryType, setDeliveryType] = useState<'single-page' | 'full-web-project'>('single-page');
   const [launching, setLaunching] = useState(false);
+
+  // DEL-02/03：前端构建版本与交付动作状态
+  const [frontendVersion, setFrontendVersion] = useState<FrontendVersion | null>(null);
+  const [deliveryBusy, setDeliveryBusy] = useState('');
+  const [deliveryNotice, setDeliveryNotice] = useState('');
+  const [ownerToken, setOwnerToken] = useState('');
 
   // 第一阶段：用户想法 → 讨论 → R1
   const [discussionIdea, setDiscussionIdea] = useState('');
@@ -226,6 +241,14 @@ function App() {
     });
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getFrontendVersion(apiBase)
+      .then((version) => { if (!cancelled) setFrontendVersion(version); })
+      .catch(() => { if (!cancelled) setFrontendVersion(null); });
+    return () => { cancelled = true; };
+  }, [apiBase]);
 
   useEffect(() => {
     void fetchLlmConfig(apiBase)
@@ -432,7 +455,9 @@ function App() {
   const handleCreateFromSpec = useCallback(async () => {
     setLaunching(true);
     try {
-      const created = await createTaskRunFromSpec({ baseUrl: apiBase, specPath, decompositionMode });
+      const created = await createTaskRunFromSpec({
+        baseUrl: apiBase, specPath, decompositionMode, deliveryType,
+      });
       setDecompositionNotice(created.decomposition_meta || null);
       setRunIdInput(created.run.run_id);
       setSubmittedRunId(created.run.run_id);
@@ -445,7 +470,58 @@ function App() {
     } finally {
       setLaunching(false);
     }
-  }, [apiBase, specPath, decompositionMode]);
+  }, [apiBase, specPath, decompositionMode, deliveryType]);
+
+  const activeRunId = submittedRunId || meta?.run_id || '';
+  // meta 可能是演示数据（字段更少），用类型守卫收窄到真实运行元数据。
+  const deliveryMeta = meta && 'delivery_type' in meta ? meta : null;
+  const runtimeMeta = deliveryMeta?.runtime ?? null;
+  const previewUrl = meta && 'deliverable_url' in meta ? meta.deliverable_url : null;
+  const packageUrl = deliveryMeta?.package_url ?? null;
+  const notesUrl = deliveryMeta?.notes_url ?? null;
+  const resolvedDeliveryType = deliveryMeta?.delivery_type || deliveryType;
+
+  /** DEL-01/03：交付脚手架、打包与受控进程操作，全部经后端 owner_token 校验。 */
+  const handleDeliveryAction = useCallback(async (
+    action: 'scaffold' | 'package' | 'start' | 'stop' | 'restart',
+  ) => {
+    if (!activeRunId) {
+      setDeliveryNotice('请先加载或创建一个任务运行。');
+      return;
+    }
+    const token = ownerToken || runtimeMeta?.owner_token || '';
+    setDeliveryBusy(action);
+    setDeliveryNotice('');
+    try {
+      if (action === 'scaffold') {
+        const result = await generateDeliveryScaffold(apiBase, activeRunId);
+        const written = Array.isArray(result.written) ? result.written.length : 0;
+        setDeliveryNotice(`已写入 ${written} 个脚手架文件。`);
+      } else if (action === 'package') {
+        await packageDelivery(apiBase, activeRunId);
+        setDeliveryNotice('源码包与清单已生成，可下载。');
+      } else if (action === 'start') {
+        const result = await startRuntime(apiBase, activeRunId);
+        setOwnerToken(result.process?.owner_token || '');
+        setDeliveryNotice(`后端已启动：PID ${result.process?.pid}，端口 ${result.process?.port}。`);
+      } else if (action === 'stop') {
+        if (!token) throw new Error('缺少 owner_token，无法停止进程。');
+        const result = await stopRuntime(apiBase, activeRunId, token);
+        setOwnerToken('');
+        setDeliveryNotice(`停止结果：${String(result.status || 'unknown')}。`);
+      } else if (action === 'restart') {
+        if (!token) throw new Error('缺少 owner_token，无法重启进程。');
+        const result = await restartRuntime(apiBase, activeRunId, token);
+        const next = (result as { process?: { owner_token?: string; pid?: number } }).process;
+        setOwnerToken(next?.owner_token || token);
+        setDeliveryNotice(`已受控重启：PID ${next?.pid ?? '?'}。`);
+      }
+    } catch (caught) {
+      setDeliveryNotice(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setDeliveryBusy('');
+    }
+  }, [apiBase, activeRunId, ownerToken, runtimeMeta]);
 
   /** 从项目总览 / 历史项目进入某个任务运行。 */
   const handleOpenRun = useCallback((runId: string) => {
@@ -670,6 +746,14 @@ function App() {
         </div>
 
         <div className="header-right">
+          {frontendVersion?.version ? (
+            <span
+              className="badge sim"
+              title={`构建于 ${frontendVersion.built_at || '未知'}；入口 ${frontendVersion.entry || 'index.html'}`}
+            >
+              前端版本 {frontendVersion.version}
+            </span>
+          ) : null}
           {isReal ? (
             <div className="header-inputs">
               <input
@@ -1022,6 +1106,14 @@ function App() {
                     <option value="enhanced">enhanced（规则增强）</option>
                     <option value="hybrid">hybrid（模型补充）</option>
                   </select>
+                  <select
+                    aria-label="交付类型"
+                    value={deliveryType}
+                    onChange={(event) => setDeliveryType(event.target.value as 'single-page' | 'full-web-project')}
+                  >
+                    <option value="single-page">单页网页交付</option>
+                    <option value="full-web-project">完整前后端项目</option>
+                  </select>
                   <button type="button" onClick={() => void handleCreateFromSpec()} disabled={launching || !specPath.trim()}>
                     {launching ? '正在生成计划…' : '从设计规格启动'}
                   </button>
@@ -1223,6 +1315,49 @@ function App() {
 
               ) : (
                 <div className="delivery-grid">
+                  <section className="requirement-section">
+                    <h3>交付类型与受控运行</h3>
+                    <p className="muted">当前交付类型：<b>{resolvedDeliveryType}</b></p>
+                    <div className="toolbar">
+                      {previewUrl ? (
+                        <a className="btn" href={previewUrl} target="_blank" rel="noopener noreferrer">打开预览 ↗</a>
+                      ) : null}
+                      {packageUrl ? (
+                        <a className="btn" href={deliveryPackageUrl(apiBase, activeRunId)}>下载源码包</a>
+                      ) : null}
+                      {notesUrl ? (
+                        <a className="btn" href={notesUrl} target="_blank" rel="noopener noreferrer">交付说明</a>
+                      ) : null}
+                    </div>
+                    <div className="toolbar">
+                      {resolvedDeliveryType === 'full-web-project' ? (
+                        <button type="button" onClick={() => void handleDeliveryAction('scaffold')} disabled={Boolean(deliveryBusy)}>
+                          生成完整项目脚手架
+                        </button>
+                      ) : null}
+                      <button type="button" onClick={() => void handleDeliveryAction('package')} disabled={Boolean(deliveryBusy)}>
+                        打包源码与清单
+                      </button>
+                      {resolvedDeliveryType === 'full-web-project' ? (
+                        <>
+                          <button type="button" onClick={() => void handleDeliveryAction('start')} disabled={Boolean(deliveryBusy || runtimeMeta)}>
+                            启动后端
+                          </button>
+                          <button type="button" onClick={() => void handleDeliveryAction('stop')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
+                            停止后端
+                          </button>
+                          <button type="button" onClick={() => void handleDeliveryAction('restart')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
+                            受控重启
+                          </button>
+                        </>
+                      ) : null}
+                    </div>
+                    {runtimeMeta ? (
+                      <p className="muted">后端进程：PID {runtimeMeta.pid} · {runtimeMeta.host}:{runtimeMeta.port} · 日志 {runtimeMeta.log_path}</p>
+                    ) : null}
+                    {deliveryNotice ? <div className="alert" role="status">{deliveryNotice}</div> : null}
+                  </section>
+
                   <section className="requirement-section">
                     <h3>生成文件与产物（{deliverables.length}）</h3>
                     {deliverables.length === 0 ? (

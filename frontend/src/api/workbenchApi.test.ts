@@ -149,3 +149,48 @@ describe('workbenchApi 真实接口适配', () => {
     await expect(listTaskRuns('http://127.0.0.1:7100')).rejects.toThrow('运行不存在');
   });
 });
+
+import {
+  deliveryPackageUrl,
+  generateDeliveryScaffold,
+  getDeliveryTypes,
+  getFrontendVersion,
+  packageDelivery,
+  restartRuntime,
+  startRuntime,
+  stopRuntime,
+} from './workbenchApi';
+
+describe('成果交付接口', () => {
+  it('读取前端构建版本与交付类型', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ version: 'abc123', built_at: '2026-12-17T00:00:00Z', entry: '/assets/index-abc.js', file_count: 3 }))
+      .mockResolvedValueOnce(jsonResponse({ types: ['single-page', 'full-web-project'], default: 'single-page', entries: {} }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const version = await getFrontendVersion('http://127.0.0.1:7100/');
+    const types = await getDeliveryTypes('http://127.0.0.1:7100/');
+
+    expect(fetchMock).toHaveBeenNthCalledWith(1, 'http://127.0.0.1:7100/api/frontend/version', expect.anything());
+    expect(fetchMock).toHaveBeenNthCalledWith(2, 'http://127.0.0.1:7100/api/delivery/types', expect.anything());
+    expect(version.version).toBe('abc123');
+    expect(types.types).toContain('full-web-project');
+  });
+
+  it('脚手架、打包与受控进程请求携带正确参数', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ written: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await generateDeliveryScaffold('http://127.0.0.1:7100', 'TASK-RUN-1', 5101);
+    await packageDelivery('http://127.0.0.1:7100', 'TASK-RUN-1');
+    await startRuntime('http://127.0.0.1:7100', 'TASK-RUN-1');
+    await stopRuntime('http://127.0.0.1:7100', 'TASK-RUN-1', 'token-123');
+    await restartRuntime('http://127.0.0.1:7100', 'TASK-RUN-1', 'token-123');
+
+    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:7100/api/delivery/TASK-RUN-1/scaffold');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ port: 5101 });
+    expect(JSON.parse(fetchMock.mock.calls[3][1].body)).toEqual({ run_id: 'TASK-RUN-1', owner_token: 'token-123' });
+    expect(deliveryPackageUrl('http://127.0.0.1:7100/', 'TASK-RUN-1'))
+      .toBe('http://127.0.0.1:7100/api/delivery/TASK-RUN-1/package');
+  });
+});
