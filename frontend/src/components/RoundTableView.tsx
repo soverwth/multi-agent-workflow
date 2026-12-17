@@ -92,7 +92,6 @@ export function RoundTableView({
   const [opponent, setOpponent] = useState('');
   const [refId, setRefId] = useState('');
   const [sending, setSending] = useState(false);
-  const [receipt, setReceipt] = useState('');
   const [sendError, setSendError] = useState('');
   const [issueDrafts, setIssueDrafts] = useState<Record<string, {
     selected: boolean;
@@ -326,10 +325,8 @@ export function RoundTableView({
     } : { text: content };
     setSending(true);
     setSendError('');
-    setReceipt('');
     try {
-      const queued = await onSend(discussion.run_id, request);
-      setReceipt(`已收到（${queued.message_id}），待处理 ${queued.pending_count} 条。`);
+      await onSend(discussion.run_id, request);
     } catch (caught) {
       setSendError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -776,7 +773,6 @@ export function RoundTableView({
                 onChange={(event) => onChatDraftChange(event.target.value)} disabled={!canWrite || sending} rows={2} />
               <button type="submit" className="btn primary" disabled={!canSend || sending}>{sending ? '发送中…' : '发送'}</button>
             </div>
-            {receipt && <p className="roundtable-receipt" role="status">{receipt}</p>}
             {sendError && <p className="alert error" role="alert">{sendError}</p>}
             {discussion && !canWrite && <p className="composer-hint">讨论已停止，可查看历史消息。</p>}
           </form>
