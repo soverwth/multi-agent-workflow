@@ -671,9 +671,9 @@ export function RoundTableView({
 
           <div className="chat-log" aria-label="讨论记录" ref={logRef}>
             {claims.length === 0 && messages.length === 0 && (
-              <div className="chat-msg system">
-                <span className="chat-msg-avatar">系</span>
-                <div className="chat-msg-body">讨论尚未开始。到「项目主理人」提交想法后，这里会按阶段显示各角色的观点、异议与表态。</div>
+              <div className="chat-empty">
+                <strong>讨论尚未开始</strong>
+                <span>到「项目主理人」提交想法后，这里会按阶段显示各角色的观点、异议与表态。</span>
               </div>
             )}
             {claims.slice(-6).map((claim) => {
