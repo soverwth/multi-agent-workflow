@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT.parent / "b03"))
 
+from backend.adapters import ROLES  # noqa: E402
 from backend.app import ApplicationService, RequestHandler  # noqa: E402
 
 
@@ -103,6 +104,53 @@ class DiscussionIssuesApiTests(unittest.TestCase):
         })
         self.assertEqual(409, status)
         self.assertIn("需求讨论尚未满足进入开发的条件", body.get("error", ""))
+
+    def test_semantic_risk_accept_route_and_intervention_log(self):
+        controller = self.service.controller
+        run = controller.create_run("构建校园失物招领平台", max_rounds=2)
+        for _ in range(12):
+            run = controller.run_until_control_point(run["run_id"])
+            if run["status"] == "STOPPED":
+                run = controller.recover(run["run_id"], run["events"][-1]["event_id"])
+            if run["stage"] == "HUMAN_CONFIRMATION":
+                run = controller.confirm_requirements(run["run_id"], list(ROLES))
+            if run["status"] == "COMPLETED":
+                break
+        self.assertEqual("COMPLETED", run["status"])
+        run_id = run["run_id"]
+        stored = controller.store.get(run_id)
+        stored["blackboard"]["semantic_review"] = {
+            "semantic_status": "PENDING_AGENT_REVIEW",
+            "risks": ["风险一", "风险二"],
+            "reviewed_sha256": "review-hash-api",
+        }
+        controller.store.save(stored)
+
+        status, readiness = self.call("GET", f"/api/runs/{run_id}/readiness")
+        self.assertEqual(200, status)
+        self.assertFalse(readiness["completion_check"]["ready"])
+        self.assertTrue(any(
+            item.get("code") == "SEMANTIC_RISKS_PENDING"
+            for item in readiness["completion_check"]["blockers"]
+        ))
+
+        status, first = self.call("POST", f"/api/runs/{run_id}/semantic-risks/accept", {
+            "risk_ids": ["SR-01"], "reason": "首期接受第一条风险。",
+        })
+        self.assertEqual(200, status, first)
+        self.assertEqual(["SR-01"], first["acceptance"]["accepted_risk_ids"])
+        self.assertFalse(first["completion_check"]["ready"])
+
+        status, second = self.call("POST", f"/api/runs/{run_id}/semantic-risks/accept", {
+            "risk_ids": ["SR-02"], "reason": "第二条风险后续验证。",
+        })
+        self.assertEqual(200, status, second)
+        self.assertTrue(second["completion_check"]["ready"])
+
+        status, log = self.call("GET", f"/api/runs/{run_id}/interventions")
+        self.assertEqual(200, status)
+        titles = [item.get("title") for item in log["interventions"]]
+        self.assertEqual(2, titles.count("接受语义评审风险"))
 
 
 if __name__ == "__main__":

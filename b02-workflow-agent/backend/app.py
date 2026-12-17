@@ -384,6 +384,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "readiness":
                 self._json({"completion_check": service.controller.completion_check(unquote(parts[2]))})
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "interventions":
+                self._json(service.controller.intervention_log(unquote(parts[2])))
+                return
 
             if len(parts) == 4 and parts[:2] == ["api", "delivery"] and re.fullmatch(r"[A-Z0-9-]+", parts[2]):
                 run_id, action = parts[2], parts[3]
@@ -523,6 +526,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             if len(parts) == 5 and parts[:2] == ["api", "runs"] and parts[3] == "issues" and parts[4] == "continue":
                 run = controller.continue_with_issues(unquote(parts[2]), payload)
                 self._json({"run": run})
+                return
+            if len(parts) == 5 and parts[:2] == ["api", "runs"] and parts[3] == "semantic-risks" and parts[4] == "accept":
+                self._json(controller.accept_semantic_risks(unquote(parts[2]), payload))
                 return
             if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "append":
                 run = controller.append_discussion(unquote(parts[2]), payload)
