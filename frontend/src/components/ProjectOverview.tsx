@@ -71,6 +71,7 @@ export function ProjectOverview({
   const [idea, setIdea] = useState('');
   const [constraints, setConstraints] = useState('');
   const [scenario, setScenario] = useState('normal');
+  const [maxRounds, setMaxRounds] = useState(2);
   const [submitting, setSubmitting] = useState(false);
 
   const loadProjects = useCallback(async (signal?: AbortSignal) => {
@@ -115,7 +116,7 @@ export function ProjectOverview({
         idea: idea.trim(),
         constraints: constraints.trim(),
         scenario,
-        max_rounds: 2,
+        max_rounds: maxRounds,
       });
       setIdea('');
       setConstraints('');
@@ -125,7 +126,7 @@ export function ProjectOverview({
     } finally {
       setSubmitting(false);
     }
-  }, [applyProjects, constraints, idea, loadProjects, onCreate, scenario, submitting]);
+  }, [applyProjects, constraints, idea, loadProjects, maxRounds, onCreate, scenario, submitting]);
 
   const percent = currentProject ? progressPercent(currentProject.completed, currentProject.total) : 0;
 
@@ -174,6 +175,20 @@ export function ProjectOverview({
           placeholder="例如：首期只做报名与签到，不接入支付"
           disabled={!isReal || submitting}
         />
+        <label className="field-label" htmlFor="project-max-rounds">
+          讨论轮数上限（{maxRounds} 轮；到达上限自动停止并生成问题清单）
+        </label>
+        <select
+          id="project-max-rounds"
+          aria-label="讨论轮数上限"
+          value={maxRounds}
+          onChange={(event) => setMaxRounds(Number(event.target.value))}
+          disabled={!isReal || submitting}
+        >
+          {[1, 2, 3, 4, 5].map((value) => (
+            <option key={value} value={value}>{value} 轮</option>
+          ))}
+        </select>
         <div className="project-create-row">
           <select
             aria-label="演示场景"

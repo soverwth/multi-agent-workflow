@@ -1186,3 +1186,43 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
 @media (prefers-reduced-motion: reduce) {
   .prd-tabs button, .prd-requirement { transition: none; }
 }
+.disambiguation-panel { margin-bottom: var(--space-4); }
+.disambiguation-panel .card-head { align-items: flex-start; gap: var(--space-3); flex-wrap: wrap; }
+.disambiguation-panel .card-head p { margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.disambiguation-panel .alert { margin-top: var(--space-3); }
+.decision-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
+.decision-card { padding: var(--space-3); background: var(--surface-muted); border: 1px solid var(--line-soft); border-radius: var(--radius); }
+.decision-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); }
+.decision-head strong { font-size: 13px; line-height: 1.5; }
+.decision-card p { margin: 0 0 var(--space-2); font-size: 13px; line-height: 1.7; }
+.decision-value { margin: 0 0 var(--space-2); padding: var(--space-2); background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--radius-sm); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.decision-card { display: flex; flex-direction: column; }
+.decision-card .btn-row { margin-top: auto; padding-top: var(--space-2); }
+.decision-editor { display: grid; gap: var(--space-2); margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line-soft); }
+.decision-editor label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.decision-editor textarea, .decision-editor input { width: 100%; box-sizing: border-box; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 12px; }
+.decision-editor textarea { min-height: 96px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.raw-spec { margin-top: 20px; }
+.raw-spec summary, .design-review-panel details summary { min-height: 44px; font-size: 14px; }
+
+
+.max-rounds-control { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; font-size: 12px; color: var(--muted); }
+.max-rounds-control select { font-size: 12px; padding: 2px 6px; }
+.issue-list-card { margin: 16px 0; }
+.issue-list { display: grid; gap: 12px; margin: 12px 0; }
+.issue-item { padding: 12px; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--surface-muted); }
+.issue-item.closed { opacity: .78; }
+.issue-item-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.issue-item p { margin: 4px 0; line-height: 1.6; }
+.issue-editor { display: grid; gap: 8px; margin-top: 8px; }
+.issue-editor label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.issue-editor select, .issue-editor textarea, .issue-editor input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 12px; }
+
+.budget-card, .completion-card { margin: 16px 0; }
+.budget-grid { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.append-box { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft); display: grid; gap: 8px; }
+.append-row { display: grid; grid-template-columns: 140px 1fr auto; gap: 10px; align-items: end; }
+.append-row label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.append-row select, .append-row textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 12px; }
+.issue-checkbox { display: flex !important; align-items: center; gap: 6px; color: var(--text) !important; }
+@media (max-width: 760px) { .append-row { grid-template-columns: 1fr; } }

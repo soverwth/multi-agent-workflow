@@ -37,6 +37,35 @@
 批量请求的 `entries` 数组由 `kind`（`discussion` 或 `task`）与 `run_id` 标识记录。
 响应的 `deleted`、`missing` 和 `failed` 会分别列出已删除、已不存在及删除失败的记录。
 
+### 需求讨论预算、问题处置与进入开发检查
+
+需求讨论创建时通过 `max_rounds` 设置当前批次轮数上限（1—5，默认 2），运行中可用
+`PATCH /api/runs/{run_id}/max-rounds` 调整。运行记录 `budget`：批次轮数/已用、累计轮数、
+Proposal 修订次数、模型调用数、耗时、追加批次历史、停止原因与无进展计数；上限可通过环境变量
+`SE_DISCUSSION_MAX_BATCH_ROUNDS`、`SE_DISCUSSION_MAX_CUMULATIVE_ROUNDS`（默认 10）、
+`SE_DISCUSSION_MAX_PROPOSAL_REVISIONS`（默认 3）、`SE_DISCUSSION_MAX_MODEL_CALLS`、
+`SE_DISCUSSION_MAX_SECONDS` 统一配置。连续两轮没有新增证据、方案或状态变化时自动暂停。
+到达上限或失败时把未解决异议记录到 `blackboard.discussion_issues`，并生成待决清单。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| PATCH | `/api/runs/{run_id}/max-rounds` | 调整当前批次轮数上限（1—5，不能低于当前轮次） |
+| GET | `/api/runs/{run_id}/issues` | 读取讨论问题清单、状态、处置历史、预算与停止原因 |
+| POST | `/api/runs/{run_id}/issues/continue` | 对所选问题执行修改方案 / 接受保留 / 暂不处理并继续 |
+| POST | `/api/runs/{run_id}/append` | 用户显式追加讨论批次（`rounds`、`reason`、`expected_event_id`），记录追加历史 |
+| GET | `/api/runs/{run_id}/readiness` | 读取统一的“进入开发检查”结果（阻断项、接受保留、暂缓、R1 哈希绑定） |
+| PATCH | `/api/runs/{run_id}/design-decisions/{decision_id}` | 人工覆盖确定性消歧裁决（`reset: true` 恢复默认） |
+
+`/issues/continue` 的 `issues` 每项包含 `issue_id`、`action` 和可选 `expected_version`：
+- `revise`：提交 `content` 具体修改方案，由原提出角色（或 `reviewer` 指定替代者）复核；
+  只有复核通过才变为 `resolved`，未通过保持 `pending` 并返回原因。
+- `accept`：接受保留，需 `resolution`，可带 `impact`（影响范围）和 `verification`（后续验收）。
+- `defer`：暂不处理，需 `resolution`，`blocking: true/false` 明确是否阻断本期。
+兼容旧动作 `edit`（等价修改方案）、`resolved`、`deferred`。处置请求绑定运行、问题编号、
+预期事件/问题版本与预期版本；重复提交只生效一次。每次处置追加事件并保存到黑板历史。
+未选中的问题保持开放并带入下一轮；`from-discussion` 创建任务前会在后端重新校验完成检查、
+R1 确认状态与哈希绑定，前端无法绕过。
+
 第一阶段讨论运行在 `COMPLETED` 且已发布 R1 后，可通过
 `GET /api/runs/{run_id}/design-spec` 查看 B01 可消费的设计规格。阶段二也可以直接使用
 JSON/Markdown 设计规格，不依赖校园案例。
@@ -147,7 +176,7 @@ npm run test:browser
 
 ### 预算耗尽
 
-选择“预算耗尽 → 诚实停止”。达到最大批判轮数后仍有开放异议，状态为 `STOPPED`。这不等于达成共识，不生成 Proposal 确认结果或 R1。
+选择“预算耗尽 → 诚实停止”。达到批次轮数上限后仍有开放异议，状态为 `STOPPED`，同时生成讨论问题清单（`blackboard.discussion_issues`）并记录停止原因。这不等于达成共识，不生成 Proposal 确认结果或 R1；用户可在问题清单中选择修改方案/接受保留/暂不处理，或显式追加批次（需理由，受累计上限约束）。
 
 ### Agent 失败
 

@@ -10,6 +10,7 @@ import { ProjectOverview, type CurrentProject } from './components/ProjectOvervi
 import { RequirementsView } from './components/RequirementsView';
 import { RoundTableView } from './components/RoundTableView';
 import { SpecificationDocumentView } from './components/SpecificationDocumentView';
+import { DisambiguationPanel } from './components/DisambiguationPanel';
 import { StageNav } from './components/StageNav';
 import { STAGE_TITLES, type StageKey } from './constants/stages';
 import { canReconsiderDiscussion } from './constants/discussion';
@@ -36,7 +37,9 @@ import {
 } from './api/taskRunApi';
 import {
   advanceDiscussion,
+  appendDiscussion,
   confirmDiscussionByConsensus,
+  continueDiscussionWithIssues,
   createDiscussionRun,
   getDesignSpec,
   getDiscussionRun,
@@ -46,6 +49,9 @@ import {
   sendMessage,
   sendRoundtableAction,
   stepDiscussion,
+  updateDiscussionMaxRounds,
+  type AppendDiscussionPayload,
+  type ContinueWithIssuesPayload,
   type ConversationMessage,
   type DiscussionMessageRequest,
   type DiscussionRun,
@@ -156,6 +162,7 @@ function App() {
   // 第一阶段：用户想法 → 讨论 → R1
   const [discussionIdea, setDiscussionIdea] = useState('');
   const [discussionConstraints, setDiscussionConstraints] = useState('');
+  const [discussionMaxRounds, setDiscussionMaxRounds] = useState(2);
   const [discussion, setDiscussion] = useState<DiscussionRun | null>(null);
   const [discussionBusy, setDiscussionBusy] = useState(false);
   const [discussionRunId, setDiscussionRunId] = useState('');
@@ -167,6 +174,7 @@ function App() {
   const [sourceRunId, setSourceRunId] = useState('');
   const [designSpec, setDesignSpec] = useState<Record<string, unknown> | null>(null);
   const [loadedSpecification, setLoadedSpecification] = useState<SpecificationReview | null>(null);
+  const [specDesign, setSpecDesign] = useState<Record<string, unknown> | null>(null);
   const [specLoading, setSpecLoading] = useState(false);
   const specification = loadedSpecification?.run_id === sourceRunId.trim() ? loadedSpecification : null;
   const designSource = designSpec?.phase1_source as { run_id?: string } | undefined;
@@ -318,8 +326,15 @@ function App() {
   useEffect(() => {
     if (stage !== 'spec' || !hasR1 || discussion?.run_id !== sourceRunId.trim()) return undefined;
     const controller = new AbortController();
-    void getSpecificationReview(apiBase, discussion.run_id, controller.signal)
-      .then((review) => { if (!controller.signal.aborted) setLoadedSpecification(review); })
+    void Promise.all([
+      getSpecificationReview(apiBase, discussion.run_id, controller.signal),
+      getDesignSpec(apiBase, discussion.run_id, controller.signal).catch(() => null),
+    ])
+      .then(([review, design]) => {
+        if (controller.signal.aborted) return;
+        setLoadedSpecification(review);
+        setSpecDesign(design?.design_spec ?? null);
+      })
       .catch(() => { /* “查看规格”可在需要时重试并显示错误。 */ });
     return () => controller.abort();
   }, [apiBase, discussion?.run_id, hasR1, sourceRunId, stage]);
@@ -558,6 +573,7 @@ function App() {
   const handleSelectSpecificationRun = useCallback((runId: string) => {
     setDiscussionRunId(runId);
     setSourceRunId(runId);
+    setSpecDesign(null);
   }, []);
 
   /** 项目主理人提交想法：真实写入 B02 讨论服务。 */
@@ -595,6 +611,49 @@ function App() {
       setDiscussionBusy(false);
     }
   }, [apiBase, discussion, refreshMessages]);
+
+  const handleContinueWithIssues = useCallback(async (runId: string, payload: ContinueWithIssuesPayload) => {
+    setDiscussionBusy(true);
+    setWorkbenchError('');
+    try {
+      const continued = await continueDiscussionWithIssues(apiBase, runId, payload);
+      setDiscussion((current) => current?.run_id === runId ? continued.run : current);
+      await refreshMessages();
+    } catch (caught) {
+      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+      throw caught;
+    } finally {
+      setDiscussionBusy(false);
+    }
+  }, [apiBase, refreshMessages]);
+
+  const handleAppendDiscussion = useCallback(async (runId: string, payload: AppendDiscussionPayload) => {
+    setDiscussionBusy(true);
+    setWorkbenchError('');
+    try {
+      const appended = await appendDiscussion(apiBase, runId, payload);
+      setDiscussion((current) => current?.run_id === runId ? appended.run : current);
+      await refreshMessages();
+    } catch (caught) {
+      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+      throw caught;
+    } finally {
+      setDiscussionBusy(false);
+    }
+  }, [apiBase, refreshMessages]);
+
+  const handleUpdateMaxRounds = useCallback(async (runId: string, maxRounds: number) => {
+    setDiscussionBusy(true);
+    setWorkbenchError('');
+    try {
+      const updated = await updateDiscussionMaxRounds(apiBase, runId, maxRounds);
+      setDiscussion((current) => current?.run_id === runId ? updated.run : current);
+    } catch (caught) {
+      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setDiscussionBusy(false);
+    }
+  }, [apiBase]);
 
   async function handleRoundtableSend(runId: string, request: DiscussionMessageRequest) {
     const result = request.action
@@ -652,8 +711,12 @@ function App() {
     setSpecLoading(true);
     setWorkbenchError('');
     try {
-      const review = await getSpecificationReview(apiBase, runId);
+      const [review, design] = await Promise.all([
+        getSpecificationReview(apiBase, runId),
+        getDesignSpec(apiBase, runId).catch(() => null),
+      ]);
       setLoadedSpecification(review);
+      setSpecDesign(design?.design_spec ?? null);
     } catch (caught) {
       setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -998,6 +1061,19 @@ function App() {
                         placeholder="例如：首期只做 MVP，不接入支付"
                       />
                     </div>
+                    <div className="field" style={{ marginTop: 10 }}>
+                      <label htmlFor="discussion-max-rounds">讨论轮数上限（到上限自动停止并生成问题清单）</label>
+                      <select
+                        id="discussion-max-rounds"
+                        aria-label="讨论轮数上限"
+                        value={discussionMaxRounds}
+                        onChange={(event) => setDiscussionMaxRounds(Number(event.target.value))}
+                      >
+                        {[1, 2, 3, 4, 5].map((value) => (
+                          <option key={value} value={value}>{value} 轮</option>
+                        ))}
+                      </select>
+                    </div>
                     <div className="composer-actions">
                       <div className="btn-row">
                         <button
@@ -1007,7 +1083,7 @@ function App() {
                             idea: discussionIdea,
                             constraints: discussionConstraints,
                             scenario: 'normal',
-                            max_rounds: 2,
+                            max_rounds: discussionMaxRounds,
                           })}
                           disabled={discussionBusy || !discussionIdea.trim()}
                         >
@@ -1109,6 +1185,10 @@ function App() {
                 onStep={() => void handleAdvanceDiscussion('step')}
                 onContinue={() => void handleAdvanceDiscussion()}
                 onRecover={() => void handleAdvanceDiscussion('recover')}
+                onContinueWithIssues={handleContinueWithIssues}
+                onUpdateMaxRounds={(maxRounds) => discussion && void handleUpdateMaxRounds(discussion.run_id, maxRounds)}
+                apiBase={apiBase}
+                onAppendDiscussion={handleAppendDiscussion}
                 stepping={discussionBusy}
                 stepError={workbenchError}
                 onOpenRequirements={() => setStage('requirements')}
@@ -1177,6 +1257,19 @@ function App() {
                 )}
                 {specification && !specification.design && <p className="empty-state">该讨论尚未确认 R1。</p>}
               </section>
+              {specification?.design && specDesign && (
+                <DisambiguationPanel
+                  apiBase={apiBase}
+                  runId={specification.run_id}
+                  designSpec={specDesign}
+                  onDesignSpecChange={(next) => {
+                    setSpecDesign(next);
+                    if (designSpec?.phase1_source && (designSpec.phase1_source as { run_id?: string }).run_id === specification.run_id) {
+                      setDesignSpec(next);
+                    }
+                  }}
+                />
+              )}
               {specification?.design && <SpecificationDocumentView key={specification.design.filename} doc={specification.design} kind="设计规格" />}
 
               <VersionChain meta={meta} sourceLabel={isReal ? '真实运行' : '模拟运行'} />

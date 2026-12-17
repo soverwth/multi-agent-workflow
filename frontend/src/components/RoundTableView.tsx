@@ -1,5 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { ConversationMessage, DiscussionMessageReceipt, DiscussionMessageRequest, DiscussionRun, RoundtableAction } from '../api/workbenchApi';
+import { getDiscussionReadiness } from '../api/workbenchApi';
+import type {
+  AppendDiscussionPayload,
+  CompletionCheck,
+  ContinueWithIssuesPayload,
+  ConversationMessage,
+  DiscussionIssue,
+  DiscussionMessageReceipt,
+  DiscussionMessageRequest,
+  DiscussionRun,
+  IssueAction,
+  IssueDecision,
+  RoundtableAction,
+} from '../api/workbenchApi';
 import { narrativeForDiscussionStage, narrativeForDiscussionStatus } from '../constants/naturalLanguage';
 import { canReconsiderDiscussion, DISCUSSION_PHASES, isAwaitingObjectionReview, SEATS, phaseIndexForStage } from '../constants/discussion';
 
@@ -13,6 +26,10 @@ interface Props {
   onStep: () => void;
   onContinue: () => void;
   onRecover: () => void;
+  onContinueWithIssues: (runId: string, payload: ContinueWithIssuesPayload) => Promise<void>;
+  onUpdateMaxRounds: (maxRounds: number) => void;
+  apiBase: string;
+  onAppendDiscussion: (runId: string, payload: AppendDiscussionPayload) => Promise<void>;
   stepping: boolean;
   stepError: string;
   onOpenRequirements: () => void;
@@ -34,6 +51,31 @@ const ACTION_PROMPTS: Record<RoundtableAction, string> = {
 };
 const STANCE_LABEL: Record<string, string> = { Agree: '赞同', Disagree: '反对', Conditional: '有条件赞同', Pending: '待表态' };
 const FINISHED = new Set(['COMPLETED', 'STOPPED', 'BLOCKED']);
+const ISSUE_STATUS_LABEL: Record<string, string> = {
+  pending: '待处理', open: '待处理', in_review: '处理中', responded: '处理中', pending_review: '待复核',
+  resolved: '已解决', accepted_risk: '用户接受保留', deferred: '暂缓', rejected: '已解决',
+};
+const ISSUE_ACTIONS: { value: IssueAction; label: string; hint: string }[] = [
+  { value: 'revise', label: '修改方案', hint: '提交具体修改，由原提出角色复核；复核通过才算解决' },
+  { value: 'accept', label: '接受保留', hint: '接受这个产品取舍，记录理由、影响范围和后续验收' },
+  { value: 'defer', label: '暂不处理', hint: '保留为待办，并说明是否阻断本期' },
+];
+const STOP_REASON_LABEL: Record<string, string> = {
+  ROUND_BUDGET_EXHAUSTED: '达到本批讨论轮数上限',
+  NO_PROGRESS: '连续两轮没有实质进展',
+  SCOPE_STOPPED: '未能整合出统一首版方案',
+  REVIEW_STOPPED: '统一方案仍有异议',
+  PROPOSAL_REVISION_LIMIT: 'Proposal 修订次数达到上限',
+  REVISION_REJECTED: '修改方案未通过复核',
+  BLOCKING_ISSUES_REMAIN: '仍有阻断本期的暂不处理问题',
+  MODEL_CALL_LIMIT: '模型调用次数达到上限',
+  TIME_LIMIT: '讨论耗时达到上限',
+  CUMULATIVE_ROUND_LIMIT: '累计讨论轮数达到上限',
+};
+function isActionableIssue(issue: DiscussionIssue): boolean {
+  return ['pending', 'open', 'in_review', 'responded', 'pending_review'].includes(issue.status)
+    || (issue.status === 'deferred' && Boolean(issue.blocking));
+}
 
 const EXECUTION_STAGES = new Set([
   'INTAKE', 'DIVERGE', 'CLUSTER', 'CRITIQUE', 'EVALUATE', 'PROPOSAL_REVIEW',
@@ -41,7 +83,9 @@ const EXECUTION_STAGES = new Set([
 ]);
 
 export function RoundTableView({
-  discussion, designSpec, chatDraft, onChatDraftChange, messages, onSend, onStep, onContinue, onRecover, stepping, stepError, onOpenRequirements, onOpenDiscussion,
+  discussion, designSpec, chatDraft, onChatDraftChange, messages, onSend, onStep, onContinue, onRecover,
+  onContinueWithIssues, onUpdateMaxRounds, apiBase, onAppendDiscussion, stepping, stepError,
+  onOpenRequirements, onOpenDiscussion,
 }: Props) {
   const [draftAction, setAction] = useState<RoundtableAction | null>(null);
   const [target, setTarget] = useState('');
@@ -50,6 +94,23 @@ export function RoundTableView({
   const [sending, setSending] = useState(false);
   const [receipt, setReceipt] = useState('');
   const [sendError, setSendError] = useState('');
+  const [issueDrafts, setIssueDrafts] = useState<Record<string, {
+    selected: boolean;
+    action: IssueAction;
+    content: string;
+    resolution: string;
+    verification: string;
+    impact: string;
+    reviewer: string;
+    blocking: boolean;
+  }>>({});
+  const [issueError, setIssueError] = useState('');
+  const [issueSubmitting, setIssueSubmitting] = useState(false);
+  const [readiness, setReadiness] = useState<CompletionCheck | null>(null);
+  const [appendReason, setAppendReason] = useState('');
+  const [appendRounds, setAppendRounds] = useState(1);
+  const [appendError, setAppendError] = useState('');
+  const [appendSubmitting, setAppendSubmitting] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
   const isExecutionStage = Boolean(discussion && EXECUTION_STAGES.has(discussion.stage));
   const phase = isExecutionStage ? phaseIndexForStage(discussion?.stage) : { current: -1, done: 0 };
@@ -59,6 +120,14 @@ export function RoundTableView({
   const reviewScope = discussion?.blackboard?.discussion_scope;
   const scopedIds = new Set(reviewScope?.decisions.flatMap((item) => item.objection_ids));
   const openQuestions = discussion?.blackboard?.open_questions ?? [];
+  const issues = discussion?.blackboard?.discussion_issues ?? [];
+  const openIssues = issues.filter(isActionableIssue);
+  const showIssueEditor = Boolean(discussion && discussion.status === 'STOPPED' && issues.length > 0);
+  const budget = discussion?.budget;
+  const stopReason = budget?.stop_reason || null;
+  const stopDetail = budget?.stop_detail || '';
+  const completion = readiness ?? discussion?.blackboard?.completion_check ?? null;
+  const canEditMaxRounds = Boolean(discussion && !discussion.blackboard?.r1 && discussion.status !== 'RUNNING');
   const requirementCount = discussion?.blackboard?.r1?.requirements.length
     ?? discussion?.blackboard?.requirements_draft?.requirements?.length ?? 0;
   const hasOpenObjections = objections.some((item) => item.status === 'open');
@@ -95,6 +164,128 @@ export function RoundTableView({
     const node = logRef.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [claims.length, objections.length, messages.length, discussion?.events?.length]);
+
+  useEffect(() => {
+    if (!discussion?.run_id) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    void getDiscussionReadiness(apiBase, discussion.run_id, controller.signal)
+      .then((data) => { if (!controller.signal.aborted) setReadiness(data.completion_check); })
+      .catch(() => { /* 需要时由后端创建任务入口再次校验。 */ });
+    return () => controller.abort();
+  }, [apiBase, discussion?.run_id, discussion?.status, discussion?.events?.length, discussion?.blackboard?.r1]);
+
+  const draftFor = (issue: DiscussionIssue) => issueDrafts[issue.issue_id] ?? {
+    selected: false,
+    action: 'revise' as IssueAction,
+    content: issue.proposed_change || issue.edited_content || issue.content || '',
+    resolution: '',
+    verification: issue.verification || '',
+    impact: '',
+    reviewer: '',
+    blocking: false,
+  };
+
+  const updateIssueDraft = (
+    issueId: string,
+    patch: Partial<{
+      selected: boolean; action: IssueAction; content: string; resolution: string;
+      verification: string; impact: string; reviewer: string; blocking: boolean;
+    }>,
+  ) => {
+    setIssueDrafts((current) => ({
+      ...current,
+      [issueId]: {
+        ...(current[issueId] ?? {
+          selected: false, action: 'revise' as IssueAction, content: '', resolution: '',
+          verification: '', impact: '', reviewer: '', blocking: false,
+        }),
+        ...patch,
+      },
+    }));
+  };
+
+  async function submitIssues() {
+    if (!discussion || issueSubmitting) return;
+    const selected = openIssues
+      .map((issue) => ({ issueId: issue.issue_id, version: issue.issue_version, draft: draftFor(issue) }))
+      .filter((item) => item.draft.selected);
+    if (selected.length === 0) {
+      setIssueError('请至少勾选一条要处理的问题。');
+      return;
+    }
+    const payloadIssues: IssueDecision[] = [];
+    for (const { issueId, version, draft } of selected) {
+      if (draft.action === 'revise') {
+        if (!draft.content.trim()) {
+          setIssueError(`${issueId} 需要填写具体修改方案。`);
+          return;
+        }
+        payloadIssues.push({
+          issue_id: issueId, action: 'revise', content: draft.content.trim(),
+          ...(draft.reviewer.trim() ? { reviewer: draft.reviewer.trim() } : {}),
+          ...(version ? { expected_version: version } : {}),
+        });
+      } else if (draft.action === 'accept') {
+        if (!draft.resolution.trim()) {
+          setIssueError(`${issueId} 需要填写接受保留的理由。`);
+          return;
+        }
+        payloadIssues.push({
+          issue_id: issueId, action: 'accept', resolution: draft.resolution.trim(),
+          impact: draft.impact.trim(), verification: draft.verification.trim(),
+          ...(version ? { expected_version: version } : {}),
+        });
+      } else {
+        if (!draft.resolution.trim()) {
+          setIssueError(`${issueId} 需要填写暂不处理的理由。`);
+          return;
+        }
+        payloadIssues.push({
+          issue_id: issueId, action: 'defer', resolution: draft.resolution.trim(),
+          blocking: draft.blocking,
+          ...(draft.verification.trim() ? { verification: draft.verification.trim() } : {}),
+          ...(version ? { expected_version: version } : {}),
+        });
+      }
+    }
+    setIssueError('');
+    setIssueSubmitting(true);
+    try {
+      await onContinueWithIssues(discussion.run_id, {
+        expected_event_id: discussion.events?.at(-1)?.event_id,
+        issues: payloadIssues,
+      });
+      setIssueDrafts({});
+    } catch (caught) {
+      setIssueError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setIssueSubmitting(false);
+    }
+  }
+
+  async function submitAppend() {
+    if (!discussion || appendSubmitting) return;
+    if (!appendReason.trim()) {
+      setAppendError('请填写追加讨论的理由。');
+      return;
+    }
+    setAppendError('');
+    setAppendSubmitting(true);
+    try {
+      await onAppendDiscussion(discussion.run_id, {
+        expected_event_id: discussion.events?.at(-1)?.event_id,
+        rounds: appendRounds,
+        reason: appendReason.trim(),
+      });
+      setAppendReason('');
+    } catch (caught) {
+      setAppendError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setAppendSubmitting(false);
+    }
+  }
 
   const nextStep = !discussion
     ? {
@@ -199,7 +390,25 @@ export function RoundTableView({
 
       <div className="metrics three">
         <div className="metric"><span>当前阶段</span><strong>{discussion ? narrativeForDiscussionStage(discussion.stage) : '—'}</strong></div>
-        <div className="metric"><span>讨论轮次</span><em>{discussion ? `${discussion.round ?? 0} / ${discussion.max_rounds ?? '—'}` : '—'}</em></div>
+        <div className="metric">
+          <span>讨论轮次</span>
+          <em>{discussion ? `${discussion.round ?? 0} / ${discussion.max_rounds ?? '—'}` : '—'}</em>
+          {canEditMaxRounds && discussion && (
+            <label className="max-rounds-control">
+              轮数上限
+              <select
+                aria-label="调整讨论轮数上限"
+                value={discussion.max_rounds ?? 2}
+                disabled={stepping || issueSubmitting}
+                onChange={(event) => onUpdateMaxRounds(Number(event.target.value))}
+              >
+                {[1, 2, 3, 4, 5].map((value) => (
+                  <option key={value} value={value}>{value} 轮</option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
         <div className="metric"><span>评审进度</span><em>{signoffs.length} / {SEATS.length}</em></div>
       </div>
 
@@ -225,6 +434,321 @@ export function RoundTableView({
             ? (scopeStopped ? '可以请 Agent 重新整合首版方案并复议。' : '可以请 Agent 整合首版方案并复议。')
             : '补充首版必须保留的功能、可暂缓的范围或已有证据，发送后可继续复议。'}
         </p>
+      )}
+      {discussion?.status === 'STOPPED' && stopReason && (
+        <p className="alert blocked">
+          停止原因：{STOP_REASON_LABEL[stopReason] ?? stopReason}
+          {stopDetail ? ` —— ${stopDetail}` : ''}
+        </p>
+      )}
+      {showIssueEditor && discussion && (
+        <section className="card issue-list-card" aria-label="讨论问题清单">
+          <div className="card-head">
+            <div>
+              <h3>讨论问题清单（{openIssues.length} 项待处理 / 共 {issues.length} 项）</h3>
+              <p>
+                讨论已在第 {discussion.round ?? 0} / {discussion.max_rounds ?? '—'} 轮停止。勾选要处理的问题，
+                选择“修改方案 / 接受保留 / 暂不处理”，填写内容后继续；未勾选的问题保持开放并带入下一轮。
+              </p>
+            </div>
+          </div>
+          {issueError && <p className="alert error" role="alert">{issueError}</p>}
+          <div className="issue-list">
+            {issues.map((issue) => {
+              const actionable = isActionableIssue(issue);
+              const draft = actionable ? draftFor(issue) : null;
+              const statusLabel = ISSUE_STATUS_LABEL[issue.status] ?? issue.status;
+              const closed = !actionable;
+              const review = issue.last_review;
+              return (
+                <article className={`issue-item ${closed ? 'closed' : ''}`} key={issue.issue_id}>
+                  <div className="issue-item-head">
+                    {actionable && draft ? (
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={draft.selected}
+                          disabled={issueSubmitting}
+                          onChange={(event) => updateIssueDraft(issue.issue_id, { selected: event.target.checked })}
+                        />
+                        <strong> {issue.issue_id}</strong>
+                      </label>
+                    ) : (
+                      <strong>{issue.issue_id}</strong>
+                    )}
+                    <span className={`badge ${closed ? 'ready' : issue.severity === 'high' ? 'real offline' : 'local'}`}>
+                      {statusLabel}{issue.severity === 'high' && !closed ? ' · 高影响' : ''}
+                    </span>
+                    {issue.blocking && <span className="badge real offline">阻断本期</span>}
+                    {issue.raised_by && <span className="muted">{issue.raised_by}</span>}
+                    {typeof issue.round === 'number' && <span className="muted">第 {issue.round} 轮</span>}
+                    {(issue.rounds_seen?.length ?? 0) > 1 && (
+                      <span className="muted">重复提出于第 {issue.rounds_seen?.join('、')} 轮</span>
+                    )}
+                  </div>
+                  <p>{issue.content}</p>
+                  {issue.guidance && actionable && (
+                    <p className="muted">
+                      建议：{issue.guidance.proposal || issue.guidance.plain_summary}
+                      {issue.guidance.check ? `；上线前核实：${issue.guidance.check}` : ''}
+                    </p>
+                  )}
+                  {(issue.evidence_history?.length ?? 0) > 1 && (
+                    <details>
+                      <summary>各轮证据（{issue.evidence_history?.length}）</summary>
+                      <ul className="plain-list">
+                        {issue.evidence_history?.map((item, index) => (
+                          <li key={index}>第 {item.round ?? '?'} 轮：{item.evidence}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                  {review && (
+                    <p className={review.decision === 'approved' ? 'muted' : 'alert error'}>
+                      复核（{review.reviewer}{review.reviewer_substituted ? ' · 替代复核' : ''}）：
+                      {review.decision === 'approved' ? '通过' : '未通过'} —— {review.reason}
+                      {review.review_source === 'local-rule' ? '（本地规则复核）' : ''}
+                    </p>
+                  )}
+                  {issue.review_reason && !review && <p className="muted">复核未通过原因：{issue.review_reason}</p>}
+                  {issue.verification && actionable && <p className="muted">待验证：{issue.verification}</p>}
+                  {issue.resolution && <p className="muted">处置：{issue.resolution}</p>}
+                  {issue.impact && <p className="muted">影响范围：{issue.impact}</p>}
+                  {!actionable && issue.blocking && <p className="muted">暂不处理但阻断本期，需处理后才能进入开发。</p>}
+                  {actionable && draft?.selected && (
+                    <div className="issue-editor">
+                      <label>
+                        处理方式
+                        <select
+                          aria-label={`${issue.issue_id} 处理方式`}
+                          value={draft.action}
+                          disabled={issueSubmitting}
+                          onChange={(event) => updateIssueDraft(issue.issue_id, { action: event.target.value as IssueAction })}
+                        >
+                          {ISSUE_ACTIONS.map((item) => (
+                            <option key={item.value} value={item.value}>{item.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <p className="muted">{ISSUE_ACTIONS.find((item) => item.value === draft.action)?.hint}</p>
+                      {draft.action === 'revise' ? (
+                        <>
+                          <label>
+                            修改方案（提交给原提出角色重新复核）
+                            <textarea
+                              rows={3}
+                              value={draft.content}
+                              disabled={issueSubmitting}
+                              placeholder="说明具体改为什么口径、如何满足验收；只写“同意”不会通过复核。"
+                              onChange={(event) => updateIssueDraft(issue.issue_id, { content: event.target.value })}
+                            />
+                          </label>
+                          <label>
+                            复核角色（可选，默认原提出角色 {issue.raised_by || '产品经理'}）
+                            <input
+                              value={draft.reviewer}
+                              disabled={issueSubmitting}
+                              onChange={(event) => updateIssueDraft(issue.issue_id, { reviewer: event.target.value })}
+                            />
+                          </label>
+                        </>
+                      ) : draft.action === 'accept' ? (
+                        <>
+                          <label>
+                            接受保留的理由
+                            <textarea
+                              rows={2}
+                              value={draft.resolution}
+                              disabled={issueSubmitting}
+                              placeholder="例如：团队确认首期接受该取舍"
+                              onChange={(event) => updateIssueDraft(issue.issue_id, { resolution: event.target.value })}
+                            />
+                          </label>
+                          <label>
+                            影响范围（可选）
+                            <input
+                              value={draft.impact}
+                              disabled={issueSubmitting}
+                              onChange={(event) => updateIssueDraft(issue.issue_id, { impact: event.target.value })}
+                            />
+                          </label>
+                          <label>
+                            后续验收 / 上线前核实（可选）
+                            <input
+                              value={draft.verification}
+                              disabled={issueSubmitting}
+                              onChange={(event) => updateIssueDraft(issue.issue_id, { verification: event.target.value })}
+                            />
+                          </label>
+                        </>
+                      ) : (
+                        <>
+                          <label>
+                            暂不处理的理由
+                            <textarea
+                              rows={2}
+                              value={draft.resolution}
+                              disabled={issueSubmitting}
+                              placeholder="例如：首期先按演示口径，后续版本处理"
+                              onChange={(event) => updateIssueDraft(issue.issue_id, { resolution: event.target.value })}
+                            />
+                          </label>
+                          <label className="issue-checkbox">
+                            <input
+                              type="checkbox"
+                              checked={draft.blocking}
+                              disabled={issueSubmitting}
+                              onChange={(event) => updateIssueDraft(issue.issue_id, { blocking: event.target.checked })}
+                            />
+                            阻断本期（不解决不能进入开发）
+                          </label>
+                          <label>
+                            上线前核实（可选）
+                            <input
+                              value={draft.verification}
+                              disabled={issueSubmitting}
+                              onChange={(event) => updateIssueDraft(issue.issue_id, { verification: event.target.value })}
+                            />
+                          </label>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {(issue.history?.length ?? 0) > 0 && (
+                    <details>
+                      <summary>处置历史（{issue.history?.length}）</summary>
+                      <ul className="plain-list">
+                        {issue.history?.map((item, index) => (
+                          <li key={index}>
+                            {item.at} · {item.by} · {item.action_label || item.action}：{item.from_status} → {item.to_status}
+                            {item.reason ? `；${item.reason}` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+          <div className="btn-row">
+            <button
+              type="button"
+              className="btn primary"
+              disabled={issueSubmitting || stepping || openIssues.length === 0}
+              onClick={() => void submitIssues()}
+            >
+              {issueSubmitting ? '正在处理…' : '提交所选处置并继续讨论'}
+            </button>
+          </div>
+        </section>
+      )}
+      {discussion && (
+        <section className="card budget-card" aria-label="讨论预算与批次">
+          <div className="card-head">
+            <div>
+              <h3>讨论预算与批次</h3>
+              <p>当前批次 {budget?.batch_index ?? 1}；预算、停止原因与追加记录保存在运行快照中，刷新、重启或恢复不会重置。</p>
+            </div>
+          </div>
+          <dl className="kv budget-grid">
+            <dt>当前批次轮次</dt>
+            <dd>{budget?.batch_rounds_used ?? 0} / {budget?.batch_round_limit ?? discussion.max_rounds ?? '—'}</dd>
+            <dt>累计轮次</dt>
+            <dd>{budget?.cumulative_rounds_used ?? discussion.round ?? 0} / {budget?.cumulative_round_limit ?? '—'}</dd>
+            <dt>Proposal 修订</dt>
+            <dd>{budget?.proposal_revisions_used ?? 0} / {budget?.proposal_revision_limit ?? 3}</dd>
+            <dt>模型调用</dt>
+            <dd>{budget?.model_calls_used ?? '—'} / {budget?.model_call_limit ?? '—'}</dd>
+            <dt>耗时</dt>
+            <dd>{budget?.elapsed_seconds ?? 0}s / {budget?.time_limit_seconds ?? '—'}s</dd>
+            <dt>停止原因</dt>
+            <dd>{stopReason ? (STOP_REASON_LABEL[stopReason] ?? stopReason) : '未停止'}</dd>
+          </dl>
+          {(budget?.appends?.length ?? 0) > 0 && (
+            <details>
+              <summary>追加批次记录（{budget?.appends?.length}）</summary>
+              <ul className="plain-list">
+                {budget?.appends?.map((item, index) => (
+                  <li key={index}>
+                    第 {item.batch_index} 批：追加 {item.rounds} 轮（上限变为 {item.new_max_rounds}），
+                    原因：{item.reason}，追加时已用累计 {item.cumulative_rounds_used} 轮
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {discussion.status === 'STOPPED' && !discussion.blackboard?.r1 && (
+            <div className="append-box">
+              <div className="issue-item-head">
+                <strong>追加讨论批次</strong>
+                <span className="muted">
+                  已用累计 {budget?.cumulative_rounds_used ?? discussion.round ?? 0} / {budget?.cumulative_round_limit ?? '—'} 轮
+                  {budget ? `，还可追加 ${Math.max(0, (budget.cumulative_round_limit ?? 0) - (budget.cumulative_rounds_used ?? 0))} 轮` : ''}
+                </span>
+              </div>
+              <div className="append-row">
+                <label>
+                  追加轮数
+                  <select
+                    value={appendRounds}
+                    disabled={appendSubmitting}
+                    onChange={(event) => setAppendRounds(Number(event.target.value))}
+                  >
+                    {[1, 2, 3, 4, 5].map((value) => (
+                      <option key={value} value={value} disabled={Boolean(budget) && (budget?.cumulative_rounds_used ?? 0) + value > (budget?.cumulative_round_limit ?? 0)}>
+                        {value} 轮
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  追加理由
+                  <textarea
+                    rows={2}
+                    value={appendReason}
+                    disabled={appendSubmitting}
+                    placeholder="说明新增了什么证据或范围变化，避免无休止空转"
+                    onChange={(event) => setAppendReason(event.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={appendSubmitting || stepping}
+                  onClick={() => void submitAppend()}
+                >
+                  {appendSubmitting ? '正在追加…' : '追加并继续讨论'}
+                </button>
+              </div>
+              {appendError && <p className="alert error" role="alert">{appendError}</p>}
+            </div>
+          )}
+        </section>
+      )}
+      {completion && (
+        <section className="card completion-card" aria-label="进入开发检查">
+          <div className="card-head">
+            <div>
+              <h3>进入开发检查</h3>
+              <p>讨论页、需求页、设计规格与创建任务共用这份后端检查结果。</p>
+            </div>
+            <span className={`badge ${completion.ready ? 'ready' : 'local'}`}>
+              {completion.ready ? '满足进入条件' : `${completion.blockers?.length ?? 0} 项待处理`}
+            </span>
+          </div>
+          {(completion.blockers?.length ?? 0) > 0 && (
+            <ul className="plain-list">
+              {completion.blockers?.map((item, index) => <li key={index}>{item.message}</li>)}
+            </ul>
+          )}
+          {(completion.accepted_items?.length ?? 0) > 0 && (
+            <p className="muted">用户接受保留：{completion.accepted_items?.length} 项（随确认摘要和验收计划保留）</p>
+          )}
+          {(completion.deferred_items?.length ?? 0) > 0 && (
+            <p className="muted">暂缓待办：{completion.deferred_items?.length} 项</p>
+          )}
+        </section>
       )}
       <div className="roundtable">
         <section className="card">

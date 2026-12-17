@@ -249,6 +249,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         "requirements": requirements_document(run, prd=prd),
                         "design": design_document(spec) if spec else None,
                         "design_baseline": spec["baseline"] if spec else None,
+                        "completion_check": service.controller.completion_check(run["run_id"]),
                     })
                 return
             if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "visualization":
@@ -267,6 +268,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
             if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "messages":
                 self._json({"messages": service.controller.list_messages(parts[2])})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "issues":
+                self._json(service.controller.list_discussion_issues(unquote(parts[2])))
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "readiness":
+                self._json({"completion_check": service.controller.completion_check(unquote(parts[2]))})
                 return
             if self._task_get(parts, query):
                 return
@@ -359,6 +366,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             if self._task_post(path, payload):
                 return
             parts = path.strip("/").split("/")
+            if len(parts) == 5 and parts[:2] == ["api", "runs"] and parts[3] == "issues" and parts[4] == "continue":
+                run = controller.continue_with_issues(unquote(parts[2]), payload)
+                self._json({"run": run})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "append":
+                run = controller.append_discussion(unquote(parts[2]), payload)
+                self._json({"run": run})
+                return
             if len(parts) == 4 and parts[:2] == ["api", "runs"]:
                 run_id, action = parts[2], parts[3]
                 if action == "messages":
@@ -434,6 +449,19 @@ class RequestHandler(BaseHTTPRequestHandler):
                 run = self.service.controller.update_prd(parts[2], self._payload())
                 self._json({"run": run, "prd": build_prd_document(run)})
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "max-rounds":
+                payload = self._payload()
+                run = self.service.controller.update_max_rounds(unquote(parts[2]), payload.get("max_rounds"))
+                self._json({"run": run})
+                return
+            if len(parts) == 5 and parts[:2] == ["api", "runs"] and parts[3] == "design-decisions":
+                updated = self.service.controller.override_design_decision(
+                    unquote(parts[2]),
+                    unquote(parts[4]),
+                    self._payload(),
+                )
+                self._json({"design_spec": updated, "baseline": updated.get("baseline")})
+                return
             if len(parts) == 3 and parts[:2] == ["api", "task-plans"]:
                 self._json(self.service.task_api.edit_plan(unquote(parts[2]), self._payload()))
                 return
@@ -479,7 +507,21 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._json(api.create_run_from_spec(payload), 201)
             return True
         if path == "/api/task-runs/from-discussion":
-            _, spec = self.service.controller.design_snapshot(str(payload.get("discussion_run_id") or ""))
+            discussion_run_id = str(payload.get("discussion_run_id") or "")
+            run = self.service.controller.get(discussion_run_id)
+            completion = self.service.controller.completion_check(discussion_run_id)
+            if not completion["ready"]:
+                raise WorkflowError(
+                    "需求讨论尚未满足进入开发的条件：" + "；".join(item.get("message", "") for item in completion["blockers"]),
+                    409,
+                )
+            r1 = run["blackboard"].get("r1") or {}
+            if r1.get("status") != "CONFIRMED":
+                raise WorkflowError("需求尚未确认发布 R1，不能创建开发任务。", 409)
+            binding = completion.get("binding") or {}
+            if binding.get("r1_sha256") and binding.get("r1_sha256") != r1.get("sha256"):
+                raise WorkflowError("需求确认版本已过期，请重新确认后再创建开发任务。", 409)
+            _, spec = self.service.controller.design_snapshot(discussion_run_id)
             assert spec is not None
             self._json(api.create_run_from_spec({
                 **payload,
