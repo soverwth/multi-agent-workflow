@@ -38,7 +38,6 @@ interface Props {
   modelSettings: ReactNode;
   onOpenRun: (runId: string) => void;
   onOpenDiscussion: (runId: string) => void;
-  onGoCreate: () => void;
 }
 
 export function ProjectOverview({
@@ -50,7 +49,6 @@ export function ProjectOverview({
   modelSettings,
   onOpenRun,
   onOpenDiscussion,
-  onGoCreate,
 }: Props) {
   const isReal = source === 'real';
   const [discussions, setDiscussions] = useState<DiscussionRun[]>([]);
@@ -114,23 +112,6 @@ export function ProjectOverview({
       {modelSettings}
 
       {error && <div className="alert error" role="alert">读取项目列表失败：{error}</div>}
-
-      <div className="project-create-card project-create-entry">
-        <div>
-          <h3>创建新项目</h3>
-          <p>项目想法统一在「项目主理人」中提交，由四位评审角色开始需求讨论；这里只做汇总与跳转。</p>
-        </div>
-        <button
-          type="button"
-          className="btn primary"
-          onClick={onGoCreate}
-          disabled={!isReal}
-          title={isReal ? '前往项目主理人提交项目想法' : '请先切换到「真实接口」'}
-        >
-          去项目主理人创建项目
-        </button>
-        {!isReal && <span className="hint">创建项目会写入后端，请先切换到「真实接口」。</span>}
-      </div>
 
       <div className="project-current-card">
         <div className="project-current-head">

@@ -1011,7 +1011,6 @@ function App() {
                 selectedRunId={submittedRunId}
                 onOpenRun={handleOpenRun}
                 onOpenDiscussion={handleOpenDiscussion}
-                onGoCreate={() => setStage('discussion')}
                 modelSettings={modelSettings}
               />
             </div>
