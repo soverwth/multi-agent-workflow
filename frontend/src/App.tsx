@@ -1011,6 +1011,7 @@ function App() {
                 selectedRunId={submittedRunId}
                 onOpenRun={handleOpenRun}
                 onOpenDiscussion={handleOpenDiscussion}
+                onDeleted={handleHistoryDeleted}
                 modelSettings={modelSettings}
               />
             </div>
