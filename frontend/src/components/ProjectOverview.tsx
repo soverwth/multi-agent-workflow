@@ -282,8 +282,8 @@ export function ProjectOverview({
                     onClick={() => onOpenRun(run.run_id)}
                   >
                     <span className="project-card-kind">任务运行</span>
-                    <strong>{run.run_id}</strong>
-                    <small>{run.project_id ?? run.plan_id ?? '未关联项目'}</small>
+                    <strong>{run.plan_title?.trim() || run.project_id || run.plan_id || '未命名项目'}</strong>
+                    <small>{run.run_id}{run.project_id ? ` · ${run.project_id}` : ''}</small>
                     <span className="project-card-meta">
                       {narrativeForStatus(run.status ?? 'PENDING')} · {run.plan_version ?? '版本未知'}
                     </span>
