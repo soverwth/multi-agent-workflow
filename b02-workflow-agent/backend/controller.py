@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from .adapters import ROLES, ConsensusEvaluator, LocalAgentGateway, RequirementGateway, r1_content_hash, specification_texts
 from .contract_consistency import find_issues, repair
-from .discussion_readiness import evaluate_completion
+from .discussion_readiness import evaluate_completion, semantic_risk_ids
 from .errors import AgentExecutionError, InvalidTransition, WorkflowError
 from .history import OBSERVATION_TABLES, delete_history_record
 from .prd import current_prd_revision, prd_snapshot
@@ -574,6 +574,7 @@ class DiscussionController:
                     board["design_refinement"] = previous
                 raise
             board.pop("semantic_review", None)
+            board.pop("semantic_risk_acceptance", None)
             self._record(run, "DESIGN_REFINED", {
                 "baseline_id": updated["baseline"]["baseline_id"],
                 "revision": updated["baseline"]["revision"],
@@ -613,6 +614,7 @@ class DiscussionController:
             previous_overrides = json.loads(json.dumps(overrides, ensure_ascii=False))
             previous_refinement = board.get("design_refinement")
             previous_review = board.get("semantic_review")
+            previous_acceptance = board.get("semantic_risk_acceptance")
             reset = bool(payload.get("reset"))
 
             if reset:
@@ -628,7 +630,7 @@ class DiscussionController:
                     "decision_id": decision_id,
                     "category": decision.get("category"),
                     "previous_reason": str((removed or {}).get("reason") or ""),
-                    "invalidated": ["design_refinement", "semantic_review"],
+                    "invalidated": ["design_refinement", "semantic_review", "semantic_risk_acceptance"],
                 }
             else:
                 if "value" not in payload:
@@ -662,11 +664,12 @@ class DiscussionController:
                     "previous_value": decision.get("value"),
                     "value": payload.get("value"),
                     "reason": reason,
-                    "invalidated": ["design_refinement", "semantic_review"],
+                    "invalidated": ["design_refinement", "semantic_review", "semantic_risk_acceptance"],
                 }
 
             board.pop("design_refinement", None)
             board.pop("semantic_review", None)
+            board.pop("semantic_risk_acceptance", None)
             self._record(run, event_type, event_payload)
             try:
                 return r1_to_design_spec(run, self.baseline_history)
@@ -683,6 +686,10 @@ class DiscussionController:
                     board["semantic_review"] = previous_review
                 else:
                     board.pop("semantic_review", None)
+                if previous_acceptance is not None:
+                    board["semantic_risk_acceptance"] = previous_acceptance
+                else:
+                    board.pop("semantic_risk_acceptance", None)
                 self.store.save(run)
                 raise
 
@@ -708,13 +715,158 @@ class DiscussionController:
             )
             updated = apply_semantic_review(design_spec, review)
             run["blackboard"]["semantic_review"] = review
+            run["blackboard"].pop("semantic_risk_acceptance", None)
             self._record(run, "DESIGN_SEMANTIC_REVIEWED", {
                 "semantic_status": updated["design_review"]["semantic_status"],
                 "review_source": review.get("review_source"),
             })
             return updated
 
-    def list_messages(self, run_id: str) -> list[dict]:
+    def accept_semantic_risks(self, run_id: str, payload: dict) -> dict:
+        """用户逐条接受语义评审风险；绑定当前语义评审与 R1 哈希，变更后自动失效。"""
+        from .phase_bridge import apply_semantic_review, r1_to_design_spec
+
+        if not isinstance(payload, dict):
+            raise WorkflowError("接受语义风险的请求体必须是对象。", 400)
+        reason = str(payload.get("reason") or "").strip()
+        if not reason:
+            raise WorkflowError("接受语义风险必须填写理由。", 400)
+        with self._lock:
+            run = self.store.get(run_id)
+            board = run["blackboard"]
+            r1 = board.get("r1") or {}
+            if run.get("status") != "COMPLETED" or r1.get("status") != "CONFIRMED":
+                raise InvalidTransition("只有已完成并发布 R1 的运行才能确认语义风险。", 409)
+            semantic = board.get("semantic_review")
+            if not isinstance(semantic, dict) or not semantic:
+                raise WorkflowError("当前运行还没有语义评审结果。", 409)
+            status = str(semantic.get("semantic_status") or semantic.get("status") or "PENDING_AGENT_REVIEW")
+            if status == "PASSED":
+                raise WorkflowError("语义评审已通过，无需接受风险。", 409)
+            risk_ids = semantic_risk_ids(semantic)
+            if not risk_ids:
+                raise WorkflowError("当前语义评审没有列出的风险项。", 409)
+            requested = payload.get("risk_ids")
+            if not isinstance(requested, list) or not requested:
+                raise WorkflowError("请至少选择一条要接受的语义风险。", 400)
+            requested_ids = list(dict.fromkeys(str(item) for item in requested))
+            unknown = sorted(set(requested_ids) - set(risk_ids))
+            if unknown:
+                raise WorkflowError("未知语义风险编号：" + ", ".join(unknown), 400)
+            existing = board.get("semantic_risk_acceptance")
+            accepted: set[str] = set()
+            if isinstance(existing, dict) and (
+                existing.get("reviewed_sha256") == semantic.get("reviewed_sha256")
+                and existing.get("r1_sha256") == r1.get("sha256")
+            ):
+                accepted = {str(item) for item in existing.get("accepted_risk_ids") or []}
+            accepted.update(requested_ids)
+            accepted_ids = [risk_id for risk_id in risk_ids if risk_id in accepted]
+            remaining = [risk_id for risk_id in risk_ids if risk_id not in accepted]
+            risks = list(semantic.get("risks") or [])
+            acceptance = {
+                "accepted_risk_ids": accepted_ids,
+                "remaining_risk_ids": remaining,
+                "reason": reason,
+                "decided_by": "user",
+                "decided_at": now_iso(),
+                "reviewed_sha256": semantic.get("reviewed_sha256"),
+                "r1_sha256": r1.get("sha256"),
+                "risk_count": len(risks),
+            }
+            board["semantic_risk_acceptance"] = acceptance
+            self._record(run, "SEMANTIC_RISKS_ACCEPTED", {
+                "accepted_risk_ids": accepted_ids,
+                "remaining_risk_ids": remaining,
+                "reason": reason,
+                "decided_by": "user",
+                "reviewed_sha256": semantic.get("reviewed_sha256"),
+                "r1_sha256": r1.get("sha256"),
+                "risk_count": len(risks),
+            })
+            spec = apply_semantic_review(r1_to_design_spec(run, self.baseline_history), semantic)
+            return {
+                "design_spec": spec,
+                "acceptance": acceptance,
+                "completion_check": evaluate_completion(run),
+            }
+
+    @staticmethod
+    def _intervention_summary(event: dict) -> dict | None:
+        event_type = str(event.get("type") or "")
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        base = {"sequence": event.get("sequence"), "time": event.get("time"), "type": event_type}
+        if event_type == "DISCUSSION_ISSUE_DISPOSED":
+            dispositions = payload.get("dispositions") or []
+            return {
+                **base,
+                "actor": "user",
+                "title": "处置讨论问题",
+                "detail": "；".join(
+                    f"{item.get('issue_id')} {item.get('action')}（{item.get('from_status')} → {item.get('to_status')}）"
+                    for item in dispositions if isinstance(item, dict)
+                ),
+                "reason": "",
+                "payload": payload,
+            }
+        mapping = {
+            "DISCUSSION_ISSUES_CONTINUED": ("user", "提交问题处置并继续讨论", "processed"),
+            "DISCUSSION_ISSUES_RESOLVED": ("user", "处置后进入下一阶段", "processed"),
+            "DISCUSSION_ISSUES_BLOCKED": ("user", "处置后仍有阻断本期的问题", "blocking_issue_ids"),
+            "DISCUSSION_REVISION_REJECTED": ("agent-review", "修改方案未通过复核", "rejected"),
+            "DISCUSSION_APPENDED": ("user", "追加讨论批次", "append"),
+            "MAX_ROUNDS_UPDATED": ("user", "调整讨论轮数上限", None),
+            "PRD_USER_EDITED": ("user", "编辑 PRD", "decision_id"),
+            "DESIGN_DECISION_OVERRIDDEN": ("user", "覆盖消歧裁决", "decision_id"),
+            "DESIGN_DECISION_RESET": ("user", "恢复默认消歧裁决", "decision_id"),
+            "SEMANTIC_RISKS_ACCEPTED": ("user", "接受语义评审风险", "accepted_risk_ids"),
+        }
+        if event_type not in mapping:
+            return None
+        actor, title, key = mapping[event_type]
+        detail = ""
+        if event_type == "DISCUSSION_APPENDED":
+            append = payload.get("append") or {}
+            detail = (
+                f"追加 {append.get('rounds')} 轮（上限变为 {append.get('new_max_rounds')}）："
+                f"{append.get('reason') or payload.get('reason') or ''}"
+            )
+        elif event_type == "MAX_ROUNDS_UPDATED":
+            detail = f"上限 {payload.get('previous')} → {payload.get('max_rounds')}"
+        elif event_type == "PRD_USER_EDITED":
+            detail = f"PRD 版本 r{payload.get('from_revision')} → r{payload.get('to_revision')}；旧细化与语义评审失效"
+        elif event_type in ("DESIGN_DECISION_OVERRIDDEN", "DESIGN_DECISION_RESET"):
+            detail = f"裁决 {payload.get('decision_id')}"
+        elif event_type == "SEMANTIC_RISKS_ACCEPTED":
+            detail = (
+                f"接受 {len(payload.get('accepted_risk_ids') or [])} 条风险"
+                f"（剩余 {len(payload.get('remaining_risk_ids') or [])} 条）"
+            )
+        elif key:
+            value = payload.get(key)
+            if isinstance(value, list):
+                detail = ", ".join(str(item) for item in value)
+            elif isinstance(value, dict):
+                detail = "；".join(f"{k}={v}" for k, v in value.items())
+            else:
+                detail = str(value or "")
+        reason = ""
+        if event_type in ("DESIGN_DECISION_OVERRIDDEN", "DESIGN_DECISION_RESET",
+                          "SEMANTIC_RISKS_ACCEPTED", "DISCUSSION_APPENDED"):
+            reason = str(payload.get("reason") or "")
+        return {**base, "actor": actor, "title": title, "detail": detail, "reason": reason, "payload": payload}
+
+    def intervention_log(self, run_id: str) -> dict:
+        with self._lock:
+            run = self.store.get(run_id)
+            entries = []
+            for event in run.get("events") or []:
+                summary = self._intervention_summary(event)
+                if summary is not None:
+                    entries.append(summary)
+            return {"run_id": run_id, "interventions": entries}
+
+    def list_messages(self, run_id: str) -> list[str]:
         if self.conversation is None:
             return []
         return self.conversation.list(run_id)
@@ -2390,12 +2542,14 @@ class DiscussionController:
             # 内容变化后，旧设计细化与语义签核不能继续冒充当前版本证据。
             board.pop("design_refinement", None)
             board.pop("semantic_review", None)
+            board.pop("semantic_risk_acceptance", None)
             history.append(prd_snapshot(run, note=note, edited_at=edited_at))
             self._record(run, "PRD_USER_EDITED", {
                 "from_revision": current_revision,
                 "to_revision": current_revision + 1,
                 "decision_id": decision_id,
                 "r1_id": (board.get("r1") or {}).get("r1_id"),
+                "invalidated": ["design_refinement", "semantic_review", "semantic_risk_acceptance"],
             })
             return run
 

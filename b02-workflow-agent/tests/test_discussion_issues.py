@@ -311,6 +311,78 @@ class DiscussionIssuesTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "需求完成检查未通过"):
             r1_to_design_spec(blocked)
 
+    def _completed_run(self):
+        run = self.controller.create_run("构建校园失物招领平台", max_rounds=2)
+        for _ in range(12):
+            run = self.controller.run_until_control_point(run["run_id"])
+            if run["status"] == "STOPPED":
+                run = self.controller.recover(run["run_id"], run["events"][-1]["event_id"])
+            if run["stage"] == "HUMAN_CONFIRMATION":
+                run = self.controller.confirm_requirements(run["run_id"], list(ROLES))
+            if run["status"] == "COMPLETED":
+                break
+        self.assertEqual("COMPLETED", run["status"])
+        return run
+
+    def test_semantic_risk_acceptance_gates_completion_until_all_risks_confirmed(self):
+        run = self._completed_run()
+        stored = self.store.get(run["run_id"])
+        stored["blackboard"]["semantic_review"] = {
+            "semantic_status": "PENDING_AGENT_REVIEW",
+            "status": "PENDING_AGENT_REVIEW",
+            "risks": ["风险一：字段边界未闭合", "风险二：状态流转需确认"],
+            "reviewed_sha256": "review-hash-1",
+        }
+        self.store.save(stored)
+        report = self.controller.completion_check(run["run_id"])
+        self.assertFalse(report["ready"])
+        self.assertTrue(any(item.get("code") == "SEMANTIC_RISKS_PENDING" for item in report["blockers"]))
+        self.assertEqual(["SR-01", "SR-02"], report["semantic_review"]["risk_ids"])
+
+        partial = self.controller.accept_semantic_risks(run["run_id"], {
+            "risk_ids": ["SR-01"], "reason": "首期接受字段边界风险，后续版本补齐。",
+        })
+        self.assertEqual(["SR-01"], partial["acceptance"]["accepted_risk_ids"])
+        self.assertEqual(["SR-02"], partial["acceptance"]["remaining_risk_ids"])
+        self.assertFalse(partial["completion_check"]["ready"])
+        self.assertEqual("PENDING_AGENT_REVIEW", partial["design_spec"]["design_review"]["semantic_status"])
+
+        complete = self.controller.accept_semantic_risks(run["run_id"], {
+            "risk_ids": ["SR-02"], "reason": "状态流转按测试账号口径验证。",
+        })
+        self.assertEqual(["SR-01", "SR-02"], complete["acceptance"]["accepted_risk_ids"])
+        self.assertEqual([], complete["acceptance"]["remaining_risk_ids"])
+        self.assertTrue(complete["completion_check"]["ready"])
+        self.assertTrue(any(
+            item.get("source") == "semantic_risk"
+            for item in complete["completion_check"]["accepted_items"]
+        ))
+        log = self.controller.intervention_log(run["run_id"])
+        accepted_events = [item for item in log["interventions"] if item["type"] == "SEMANTIC_RISKS_ACCEPTED"]
+        self.assertEqual(2, len(accepted_events))
+        self.assertIn("接受语义评审风险", [item["title"] for item in log["interventions"]])
+
+        invalid = self.store.get(run["run_id"])
+        invalid["blackboard"]["r1"]["sha256"] = "stale-hash"
+        self.store.save(invalid)
+        stale_report = self.controller.completion_check(run["run_id"])
+        self.assertFalse(stale_report["ready"])
+        self.assertTrue(any(item.get("code") == "SEMANTIC_RISKS_PENDING" for item in stale_report["blockers"]))
+
+    def test_semantic_risk_acceptance_requires_reason_and_known_ids(self):
+        run = self._completed_run()
+        stored = self.store.get(run["run_id"])
+        stored["blackboard"]["semantic_review"] = {
+            "semantic_status": "PENDING_AGENT_REVIEW",
+            "risks": ["风险一"],
+            "reviewed_sha256": "review-hash-1",
+        }
+        self.store.save(stored)
+        with self.assertRaisesRegex(WorkflowError, "理由"):
+            self.controller.accept_semantic_risks(run["run_id"], {"risk_ids": ["SR-01"], "reason": ""})
+        with self.assertRaisesRegex(WorkflowError, "未知语义风险编号"):
+            self.controller.accept_semantic_risks(run["run_id"], {"risk_ids": ["SR-99"], "reason": "确认"})
+
 
 if __name__ == "__main__":
     unittest.main()

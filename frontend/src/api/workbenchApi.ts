@@ -123,6 +123,28 @@ export interface CompletionBlocker {
   message?: string;
 }
 
+export interface SemanticReviewResult {
+  semantic_status?: string;
+  status?: string;
+  summary?: string;
+  risks?: (string | Record<string, unknown>)[];
+  signoffs?: Record<string, unknown>[];
+  reviewed_sha256?: string;
+  review_source?: string;
+  [key: string]: unknown;
+}
+
+export interface SemanticRiskAcceptance {
+  accepted_risk_ids?: string[];
+  remaining_risk_ids?: string[];
+  reason?: string;
+  decided_by?: string;
+  decided_at?: string;
+  reviewed_sha256?: string;
+  r1_sha256?: string;
+  risk_count?: number;
+}
+
 export interface CompletionCheck {
   schema_version?: string;
   ready: boolean;
@@ -132,6 +154,13 @@ export interface CompletionCheck {
   accepted_items?: Record<string, unknown>[];
   deferred_items?: Record<string, unknown>[];
   pending_issues?: Record<string, unknown>[];
+  semantic_review?: {
+    semantic_status?: string;
+    risk_ids?: string[];
+    accepted_risk_ids?: string[];
+    remaining_risk_ids?: string[];
+    reviewed_sha256?: string;
+  } | null;
   binding?: Record<string, unknown>;
   spec_quality?: { passed?: boolean; failed_checks?: string[] };
 }
@@ -351,6 +380,9 @@ export interface Blackboard {
   r1?: R1Result | null;
   discussion_issues?: DiscussionIssue[];
   completion_check?: CompletionCheck | null;
+  semantic_review?: SemanticReviewResult | null;
+  semantic_risk_acceptance?: SemanticRiskAcceptance | null;
+  design_refinement?: Record<string, unknown> | null;
   visual_history?: VisualHistoryEntry[];
   scorecard?: ScorecardItem[];
   clarification_history?: ClarificationHistoryItem[];
@@ -697,6 +729,44 @@ export function getDiscussionReadiness(baseUrl: string, runId: string, signal?: 
   completion_check: CompletionCheck;
 }> {
   return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/readiness`, signal);
+}
+
+export interface SemanticRiskAcceptPayload {
+  risk_ids: string[];
+  reason: string;
+}
+
+export interface SemanticRiskAcceptResult {
+  design_spec: Record<string, unknown>;
+  acceptance: SemanticRiskAcceptance;
+  completion_check: CompletionCheck;
+}
+
+export function acceptSemanticRisks(
+  baseUrl: string,
+  runId: string,
+  payload: SemanticRiskAcceptPayload,
+): Promise<SemanticRiskAcceptResult> {
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/semantic-risks/accept`, payload);
+}
+
+export interface InterventionEntry {
+  sequence?: number;
+  time?: string;
+  type: string;
+  actor?: string;
+  title?: string;
+  detail?: string;
+  reason?: string;
+  payload?: Record<string, unknown>;
+}
+
+export function getInterventionLog(
+  baseUrl: string,
+  runId: string,
+  signal?: AbortSignal,
+): Promise<{ run_id: string; interventions: InterventionEntry[] }> {
+  return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/interventions`, signal);
 }
 
 export function appendDiscussion(

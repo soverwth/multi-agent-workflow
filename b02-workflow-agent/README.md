@@ -53,7 +53,9 @@ Proposal 修订次数、模型调用数、耗时、追加批次历史、停止�
 | GET | `/api/runs/{run_id}/issues` | 读取讨论问题清单、状态、处置历史、预算与停止原因 |
 | POST | `/api/runs/{run_id}/issues/continue` | 对所选问题执行修改方案 / 接受保留 / 暂不处理并继续 |
 | POST | `/api/runs/{run_id}/append` | 用户显式追加讨论批次（`rounds`、`reason`、`expected_event_id`），记录追加历史 |
-| GET | `/api/runs/{run_id}/readiness` | 读取统一的“进入开发检查”结果（阻断项、接受保留、暂缓、R1 哈希绑定） |
+| GET | `/api/runs/{run_id}/readiness` | 读取统一的“进入开发检查”结果（阻断项、接受保留、暂缓、语义风险确认、R1 哈希绑定） |
+| POST | `/api/runs/{run_id}/semantic-risks/accept` | 逐条确认接受语义评审风险（`risk_ids`、`reason`），绑定当前评审与 R1 哈希 |
+| GET | `/api/runs/{run_id}/interventions` | 读取阶段一人工干预与决策记录（问题处置、追加批次、覆盖裁决、编辑 PRD、接受语义风险） |
 | PATCH | `/api/runs/{run_id}/design-decisions/{decision_id}` | 人工覆盖确定性消歧裁决（`reset: true` 恢复默认） |
 
 `/issues/continue` 的 `issues` 每项包含 `issue_id`、`action` 和可选 `expected_version`：
@@ -65,6 +67,10 @@ Proposal 修订次数、模型调用数、耗时、追加批次历史、停止�
 预期事件/问题版本与预期版本；重复提交只生效一次。每次处置追加事件并保存到黑板历史。
 未选中的问题保持开放并带入下一轮；`from-discussion` 创建任务前会在后端重新校验完成检查、
 R1 确认状态与哈希绑定，前端无法绕过。
+
+语义评审为 `PENDING_AGENT_REVIEW` 时，`completion_check` 会列出未确认风险（`SR-01` 等）；
+用户必须通过 `/semantic-risks/accept` 逐条接受并填写理由，或重新细化/评审，才能满足进入开发条件。
+接受记录绑定当前 `reviewed_sha256` 与 R1 哈希；编辑 PRD、覆盖消歧裁决或重新细化后自动失效。
 
 第一阶段讨论运行在 `COMPLETED` 且已发布 R1 后，可通过
 `GET /api/runs/{run_id}/design-spec` 查看 B01 可消费的设计规格。阶段二也可以直接使用

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  acceptSemanticRisks,
   getDiscussionRun,
+  getInterventionLog,
   getSpecificationReview,
   getVisualization,
   listDiscussionRuns,
@@ -8,6 +10,7 @@ import {
   reviewDesignSemantics,
   updatePrdDocument,
   type DiscussionRun,
+  type InterventionEntry,
   type PrdDocument,
   type RequirementItem,
   type SpecificationReview,
@@ -78,6 +81,12 @@ function sourceLabel(source: string): string {
 
 function statusLabel(status: string): string {
   return { CONFIRMED: '已确认', IN_REVIEW: '讨论中', DRAFT: '草稿' }[status] || status;
+}
+
+function semanticRiskText(risk: string | Record<string, unknown>): string {
+  if (typeof risk === 'string') return risk;
+  const text = risk.content ?? risk.message ?? risk.summary ?? risk.detail;
+  return typeof text === 'string' && text.trim() ? text.trim() : JSON.stringify(risk);
 }
 
 function proposalText(value: unknown): string {
@@ -178,6 +187,11 @@ export function RequirementsView({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [editor, setEditor] = useState<PrdEditorState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [interventions, setInterventions] = useState<InterventionEntry[]>([]);
+  const [semanticSelection, setSemanticSelection] = useState<Set<string>>(() => new Set());
+  const [semanticReason, setSemanticReason] = useState('');
+  const [semanticBusy, setSemanticBusy] = useState(false);
+  const [semanticError, setSemanticError] = useState('');
   const detail = loadedRun?.run_id === selectedRunId ? loadedRun : null;
   const prd = loadedPrd?.run_id === selectedRunId ? loadedPrd : null;
   const specification = loadedReview?.run_id === selectedRunId && loadedReview.prd.revision === prd?.revision ? loadedReview : null;
@@ -204,13 +218,20 @@ export function RequirementsView({
       getDiscussionRun(apiBase, selectedRunId, controller.signal),
       getSpecificationReview(apiBase, selectedRunId, controller.signal),
       getVisualization(apiBase, selectedRunId, controller.signal),
+      getInterventionLog(apiBase, selectedRunId, controller.signal).catch(() => ({
+        run_id: selectedRunId, interventions: [] as InterventionEntry[],
+      })),
     ])
-      .then(([detailData, review, visualData]) => {
+      .then(([detailData, review, visualData, interventionData]) => {
         if (controller.signal.aborted) return;
         setDetail(detailData.run);
         setPrd(review.prd);
         setReview(review);
         setVisualization(visualData);
+        setInterventions(interventionData.interventions ?? []);
+        setSemanticSelection(new Set());
+        setSemanticReason('');
+        setSemanticError('');
         setExpanded(new Set(review.prd.requirements.map((item) => item.req_id)));
         setEditor(null);
         setActiveTab('document');
@@ -231,6 +252,18 @@ export function RequirementsView({
   const r1 = board?.r1 ?? null;
   const completion = specification?.completion_check ?? board?.completion_check ?? null;
   const canEnterDevelopment = Boolean(r1) && (completion ? completion.ready : true);
+  const semanticReview = board?.semantic_review ?? null;
+  const semanticStatus = String(semanticReview?.semantic_status || semanticReview?.status || '');
+  const semanticRisks = Array.isArray(semanticReview?.risks) ? semanticReview!.risks! : [];
+  const semanticRiskIds = semanticRisks.map((_, index) => `SR-${String(index + 1).padStart(2, '0')}`);
+  const acceptedRiskIds = new Set(
+    completion?.semantic_review?.accepted_risk_ids
+    ?? board?.semantic_risk_acceptance?.accepted_risk_ids
+    ?? []
+  );
+  const remainingRiskIds = completion?.semantic_review?.remaining_risk_ids
+    ?? semanticRiskIds.filter((id) => !acceptedRiskIds.has(id));
+  const semanticPending = Boolean(semanticReview && semanticStatus !== 'PASSED' && semanticStatus !== 'pass');
   const requirementSections = new Map(specification?.requirements.sections
     .flatMap((section) => section.sections)
     .filter((section) => section.requirement_id)
@@ -272,6 +305,43 @@ export function RequirementsView({
         setError((current) => current || (caught instanceof Error ? caught.message : String(caught)));
       }
       setReviewing(null);
+    }
+  };
+
+  const handleAcceptSemanticRisks = async () => {
+    if (!selectedRunId || semanticBusy) return;
+    const riskIds = [...semanticSelection].filter((id) => !acceptedRiskIds.has(id));
+    if (riskIds.length === 0) {
+      setSemanticError('请先勾选要接受的语义风险。');
+      return;
+    }
+    if (!semanticReason.trim()) {
+      setSemanticError('请填写接受这些风险的理由与后续验证计划。');
+      return;
+    }
+    setSemanticBusy(true);
+    setSemanticError('');
+    try {
+      await acceptSemanticRisks(apiBase, selectedRunId, {
+        risk_ids: riskIds,
+        reason: semanticReason.trim(),
+      });
+      const [detailData, reviewData, interventionData] = await Promise.all([
+        getDiscussionRun(apiBase, selectedRunId),
+        getSpecificationReview(apiBase, selectedRunId),
+        getInterventionLog(apiBase, selectedRunId).catch(() => ({ run_id: selectedRunId, interventions: [] as InterventionEntry[] })),
+      ]);
+      setDetail(detailData.run);
+      setPrd(reviewData.prd);
+      setReview(reviewData);
+      setInterventions(interventionData.interventions ?? []);
+      setSemanticSelection(new Set());
+      setSemanticReason('');
+      setNotice(`已接受 ${riskIds.length} 条语义风险并记录理由；确认与当前 R1 哈希绑定，修改需求后会自动失效。`);
+    } catch (caught: unknown) {
+      setSemanticError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSemanticBusy(false);
     }
   };
 
@@ -324,7 +394,7 @@ export function RequirementsView({
       setDetail(result.run);
       setPrd(result.prd);
       setEditor(null);
-      setNotice(`修改已保存为 r${result.prd.revision}，旧设计评审已失效。`);
+      setNotice(`修改已保存为 r${result.prd.revision}，旧设计细化、语义评审与风险确认已失效，请重新生成/复审。`);
       const latest = await getSpecificationReview(apiBase, selectedRunId);
       setReview(latest);
     } catch (caught: unknown) {
@@ -600,6 +670,100 @@ export function RequirementsView({
             <div className="prd-secondary-view">
               {specification?.design ? (
                 <>
+                  {semanticPending && semanticRisks.length > 0 && (
+                    <section className="card semantic-risk-panel" aria-label="语义评审风险确认">
+                      <div className="card-head">
+                        <div>
+                          <h3>语义评审风险确认</h3>
+                          <p>
+                            语义评审仍为待确认。请逐条勾选并接受风险，或先重新细化 / 重新评审；未确认的风险会阻止进入开发阶段。
+                            接受确认绑定当前设计基线，修改需求或决策后自动失效。
+                          </p>
+                        </div>
+                        <span className={`badge ${remainingRiskIds.length === 0 ? 'ready' : 'local'}`}>
+                          {acceptedRiskIds.size} / {semanticRisks.length} 已确认
+                        </span>
+                      </div>
+                      <ul className="semantic-risk-list">
+                        {semanticRisks.map((risk, index) => {
+                          const riskId = semanticRiskIds[index];
+                          const accepted = acceptedRiskIds.has(riskId);
+                          return (
+                            <li key={riskId} className={accepted ? 'accepted' : ''}>
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  checked={accepted || semanticSelection.has(riskId)}
+                                  disabled={accepted || semanticBusy}
+                                  onChange={(event) => {
+                                    setSemanticError('');
+                                    setSemanticSelection((current) => {
+                                      const next = new Set(current);
+                                      if (event.target.checked) next.add(riskId);
+                                      else next.delete(riskId);
+                                      return next;
+                                    });
+                                  }}
+                                />
+                                <div>
+                                  <div className="semantic-risk-head">
+                                    <strong>{riskId}</strong>
+                                    {accepted && <span className="badge ready">已接受</span>}
+                                  </div>
+                                  <p>{semanticRiskText(risk)}</p>
+                                </div>
+                              </label>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      {remainingRiskIds.length > 0 ? (
+                        <>
+                          <div className="semantic-risk-toolbar">
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={semanticBusy}
+                              onClick={() => setSemanticSelection(new Set(remainingRiskIds))}
+                            >
+                              全选未确认风险（{remainingRiskIds.length}）
+                            </button>
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={semanticBusy || semanticSelection.size === 0}
+                              onClick={() => setSemanticSelection(new Set())}
+                            >
+                              清空选择
+                            </button>
+                          </div>
+                          <div className="semantic-risk-accept">
+                            <label className="field">
+                              <span>接受理由（必填）</span>
+                              <textarea
+                                rows={2}
+                                value={semanticReason}
+                                disabled={semanticBusy}
+                                placeholder="说明为什么接受这些风险、影响范围以及后续如何验证"
+                                onChange={(event) => setSemanticReason(event.target.value)}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              className="btn primary"
+                              disabled={semanticBusy || semanticSelection.size === 0}
+                              onClick={() => void handleAcceptSemanticRisks()}
+                            >
+                              {semanticBusy ? '正在保存…' : `接受所选风险（${semanticSelection.size}）`}
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <p className="muted">全部语义风险已由用户确认接受；修改需求、范围或设计决策后确认会自动失效。</p>
+                      )}
+                      {semanticError && <p className="alert error" role="alert">{semanticError}</p>}
+                    </section>
+                  )}
                   <div className="btn-row design-review-panel">
                     <button type="button" className="btn" onClick={() => void handleDesignReview('refine')} disabled={Boolean(reviewing) || !r1}>
                       {reviewing === 'refine' ? '正在细化与复审…' : '细化设计并复审'}
@@ -612,6 +776,23 @@ export function RequirementsView({
                 </>
               ) : <p className="empty-state">确认需求后可查看设计规格。</p>}
             </div>
+          )}
+          {interventions.length > 0 && (
+            <details className="card intervention-log">
+              <summary>阶段一人工干预与决策记录（{interventions.length}）</summary>
+              <ul className="intervention-list">
+                {[...interventions].reverse().map((item) => (
+                  <li key={`${item.sequence}-${item.type}`}>
+                    <time>{item.time ? item.time.replace('T', ' ').slice(0, 19) : '时间未记录'}</time>
+                    <div>
+                      <strong>{item.title || item.type}</strong>
+                      {item.detail && <p>{item.detail}</p>}
+                      {item.reason && <small>理由：{item.reason}</small>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </>
       )}

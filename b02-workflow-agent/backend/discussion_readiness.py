@@ -19,6 +19,11 @@ from .spec_quality import (
 ACTIVE_ISSUE_STATUSES = ("pending", "in_review", "pending_review")
 
 
+def semantic_risk_ids(review: dict[str, Any]) -> list[str]:
+    risks = review.get("risks") if isinstance(review, dict) else []
+    return [f"SR-{index:02d}" for index in range(1, len(risks or []) + 1)]
+
+
 def normalize_issue_status(status: Any) -> str:
     return {
         "open": "pending",
@@ -128,6 +133,55 @@ def evaluate_completion(run: dict[str, Any]) -> dict[str, Any]:
             "message": "规格质量门未通过：" + ", ".join(quality.get("failed_checks") or []),
         })
 
+    semantic = board.get("semantic_review") if isinstance(board.get("semantic_review"), dict) else {}
+    semantic_summary: dict[str, Any] = {}
+    if semantic:
+        semantic_status = str(
+            semantic.get("semantic_status") or semantic.get("status") or "PENDING_AGENT_REVIEW"
+        )
+        risk_ids = semantic_risk_ids(semantic)
+        accepted_ids: list[str] = []
+        acceptance = board.get("semantic_risk_acceptance")
+        if isinstance(acceptance, dict):
+            valid_binding = (
+                acceptance.get("reviewed_sha256") == semantic.get("reviewed_sha256")
+                and acceptance.get("r1_sha256") == r1.get("sha256")
+            )
+            if valid_binding:
+                accepted_ids = [
+                    risk_id for risk_id in (acceptance.get("accepted_risk_ids") or [])
+                    if risk_id in risk_ids
+                ]
+        remaining = [risk_id for risk_id in risk_ids if risk_id not in accepted_ids]
+        semantic_summary = {
+            "semantic_status": semantic_status,
+            "risk_ids": risk_ids,
+            "accepted_risk_ids": accepted_ids,
+            "remaining_risk_ids": remaining,
+            "reviewed_sha256": semantic.get("reviewed_sha256"),
+        }
+        if semantic_status != "PASSED":
+            if not risk_ids:
+                blockers.append({
+                    "type": "semantic_review",
+                    "code": "SEMANTIC_REVIEW_PENDING",
+                    "message": "语义评审尚未通过，请重新评审或明确接受风险。",
+                })
+            elif remaining:
+                blockers.append({
+                    "type": "semantic_review",
+                    "code": "SEMANTIC_RISKS_PENDING",
+                    "message": f"语义评审仍有 {len(remaining)} 条风险未确认：{', '.join(remaining)}；请逐条接受或重新细化/评审。",
+                    "risk_ids": remaining,
+                })
+            else:
+                accepted_items.append({
+                    "source": "semantic_risk",
+                    "status": "accepted_risk",
+                    "risk_ids": accepted_ids,
+                    "reason": (acceptance or {}).get("reason") if isinstance(acceptance, dict) else "",
+                })
+
     if r1:
         binding = {
             "prd_revision": board.get("prd_revision"),
@@ -155,5 +209,6 @@ def evaluate_completion(run: dict[str, Any]) -> dict[str, Any]:
         "accepted_items": accepted_items,
         "deferred_items": deferred_items,
         "pending_issues": pending_issues,
+        "semantic_review": semantic_summary or None,
         "binding": binding,
     }
