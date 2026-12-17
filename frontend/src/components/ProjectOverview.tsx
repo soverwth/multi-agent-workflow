@@ -38,20 +38,8 @@ interface Props {
   modelSettings: ReactNode;
   onOpenRun: (runId: string) => void;
   onOpenDiscussion: (runId: string) => void;
-  onCreate: (payload: {
-    idea: string;
-    constraints: string;
-    scenario: string;
-    max_rounds: number;
-  }) => Promise<void>;
+  onGoCreate: () => void;
 }
-
-const SCENARIOS = [
-  { value: 'normal', label: '正常收敛（评审达成一致）' },
-  { value: 'value_conflict', label: '价值分歧（自动辩论后判定）' },
-  { value: 'budget_exhaustion', label: '预算耗尽（诚实停止）' },
-  { value: 'agent_failure', label: 'Agent 失败（阻断）' },
-];
 
 export function ProjectOverview({
   apiBase,
@@ -62,17 +50,12 @@ export function ProjectOverview({
   modelSettings,
   onOpenRun,
   onOpenDiscussion,
-  onCreate,
+  onGoCreate,
 }: Props) {
   const isReal = source === 'real';
   const [discussions, setDiscussions] = useState<DiscussionRun[]>([]);
   const [taskRuns, setTaskRuns] = useState<TaskRunSummary[]>([]);
   const [error, setError] = useState('');
-  const [idea, setIdea] = useState('');
-  const [constraints, setConstraints] = useState('');
-  const [scenario, setScenario] = useState('normal');
-  const [maxRounds, setMaxRounds] = useState(2);
-  const [submitting, setSubmitting] = useState(false);
 
   const loadProjects = useCallback(async (signal?: AbortSignal) => {
     const [discussionData, taskData] = await Promise.all([
@@ -108,26 +91,6 @@ export function ProjectOverview({
     };
   }, [applyProjects, isReal, loadProjects]);
 
-  const handleCreate = useCallback(async () => {
-    if (submitting || idea.trim().length < 3) return;
-    setSubmitting(true);
-    try {
-      await onCreate({
-        idea: idea.trim(),
-        constraints: constraints.trim(),
-        scenario,
-        max_rounds: maxRounds,
-      });
-      setIdea('');
-      setConstraints('');
-      applyProjects(await loadProjects());
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setSubmitting(false);
-    }
-  }, [applyProjects, constraints, idea, loadProjects, maxRounds, onCreate, scenario, submitting]);
-
   const percent = currentProject ? progressPercent(currentProject.completed, currentProject.total) : 0;
 
   return (
@@ -152,64 +115,21 @@ export function ProjectOverview({
 
       {error && <div className="alert error" role="alert">读取项目列表失败：{error}</div>}
 
-      <div className="project-create-card">
+      <div className="project-create-card project-create-entry">
         <div>
           <h3>创建新项目</h3>
-          <p>提交项目想法后，由 B02 讨论服务创建真实讨论运行；后续需求分析与确认在「项目主理人」阶段查看。</p>
+          <p>项目想法统一在「项目主理人」中提交，由四位评审角色开始需求讨论；这里只做汇总与跳转。</p>
         </div>
-        <label className="field-label" htmlFor="project-idea">项目想法</label>
-        <textarea
-          id="project-idea"
-          value={idea}
-          onChange={(event) => setIdea(event.target.value)}
-          placeholder="例如：做一个实验室设备借用工具"
-          rows={2}
-          maxLength={500}
-          disabled={!isReal || submitting}
-        />
-        <label className="field-label" htmlFor="project-constraints">约束与目标（可选）</label>
-        <input
-          id="project-constraints"
-          value={constraints}
-          onChange={(event) => setConstraints(event.target.value)}
-          placeholder="例如：首期只做报名与签到，不接入支付"
-          disabled={!isReal || submitting}
-        />
-        <label className="field-label" htmlFor="project-max-rounds">
-          讨论轮数上限（{maxRounds} 轮；到达上限自动停止并生成问题清单）
-        </label>
-        <select
-          id="project-max-rounds"
-          aria-label="讨论轮数上限"
-          value={maxRounds}
-          onChange={(event) => setMaxRounds(Number(event.target.value))}
-          disabled={!isReal || submitting}
+        <button
+          type="button"
+          className="btn primary"
+          onClick={onGoCreate}
+          disabled={!isReal}
+          title={isReal ? '前往项目主理人提交项目想法' : '请先切换到「真实接口」'}
         >
-          {[1, 2, 3, 4, 5].map((value) => (
-            <option key={value} value={value}>{value} 轮</option>
-          ))}
-        </select>
-        <div className="project-create-row">
-          <select
-            aria-label="演示场景"
-            value={scenario}
-            onChange={(event) => setScenario(event.target.value)}
-            disabled={!isReal || submitting}
-          >
-            {SCENARIOS.map((item) => (
-              <option key={item.value} value={item.value}>{item.label}</option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="primary-button"
-            onClick={() => void handleCreate()}
-            disabled={!isReal || submitting || idea.trim().length < 3}
-          >
-            {submitting ? '正在创建…' : '提交想法，创建项目'}
-          </button>
-          {!isReal && <span className="hint">创建项目会写入后端，请先切换到「真实接口」。</span>}
-        </div>
+          去项目主理人创建项目
+        </button>
+        {!isReal && <span className="hint">创建项目会写入后端，请先切换到「真实接口」。</span>}
       </div>
 
       <div className="project-current-card">

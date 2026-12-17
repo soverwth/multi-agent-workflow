@@ -1286,3 +1286,7 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
 .budget-card details details { margin-top: 8px; font-size: 12px; color: var(--muted); }
 .completion-card .card-head { align-items: center; }
 .completion-card .muted { margin: 4px 0 0; }
+
+.project-create-entry { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.project-create-entry p { margin: 4px 0 0; }
+.project-create-entry .btn { flex-shrink: 0; }
