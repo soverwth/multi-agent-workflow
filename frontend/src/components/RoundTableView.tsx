@@ -651,7 +651,7 @@ export function RoundTableView({
               <p>当前批次 {budget?.batch_index ?? 1}；预算、停止原因与追加记录保存在运行快照中，刷新、重启或恢复不会重置。</p>
             </div>
           </div>
-          <dl className="kv budget-grid">
+          <dl className="kv">
             <dt>当前批次轮次</dt>
             <dd>{budget?.batch_rounds_used ?? 0} / {budget?.batch_round_limit ?? discussion.max_rounds ?? '—'}</dd>
             <dt>累计轮次</dt>
