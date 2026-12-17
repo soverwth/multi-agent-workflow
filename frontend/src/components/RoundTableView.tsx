@@ -643,113 +643,6 @@ export function RoundTableView({
           </div>
         </section>
       )}
-      {discussion && (
-        <section className="card budget-card" aria-label="讨论预算与批次">
-          <div className="card-head">
-            <div>
-              <h3>讨论预算与批次</h3>
-              <p>当前批次 {budget?.batch_index ?? 1}；预算、停止原因与追加记录保存在运行快照中，刷新、重启或恢复不会重置。</p>
-            </div>
-          </div>
-          <dl className="kv">
-            <dt>当前批次轮次</dt>
-            <dd>{budget?.batch_rounds_used ?? 0} / {budget?.batch_round_limit ?? discussion.max_rounds ?? '—'}</dd>
-            <dt>累计轮次</dt>
-            <dd>{budget?.cumulative_rounds_used ?? discussion.round ?? 0} / {budget?.cumulative_round_limit ?? '—'}</dd>
-            <dt>Proposal 修订</dt>
-            <dd>{budget?.proposal_revisions_used ?? 0} / {budget?.proposal_revision_limit ?? 3}</dd>
-            <dt>模型调用</dt>
-            <dd>{budget?.model_calls_used ?? '—'} / {budget?.model_call_limit ?? '—'}</dd>
-            <dt>耗时</dt>
-            <dd>{budget?.elapsed_seconds ?? 0}s / {budget?.time_limit_seconds ?? '—'}s</dd>
-            <dt>停止原因</dt>
-            <dd>{stopReason ? (STOP_REASON_LABEL[stopReason] ?? stopReason) : '未停止'}</dd>
-          </dl>
-          {(budget?.appends?.length ?? 0) > 0 && (
-            <details>
-              <summary>追加批次记录（{budget?.appends?.length}）</summary>
-              <ul className="plain-list">
-                {budget?.appends?.map((item, index) => (
-                  <li key={index}>
-                    第 {item.batch_index} 批：追加 {item.rounds} 轮（上限变为 {item.new_max_rounds}），
-                    原因：{item.reason}，追加时已用累计 {item.cumulative_rounds_used} 轮
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
-          {discussion.status === 'STOPPED' && !discussion.blackboard?.r1 && (
-            <div className="append-box">
-              <div className="issue-item-head">
-                <strong>追加讨论批次</strong>
-                <span className="muted">
-                  已用累计 {budget?.cumulative_rounds_used ?? discussion.round ?? 0} / {budget?.cumulative_round_limit ?? '—'} 轮
-                  {budget ? `，还可追加 ${Math.max(0, (budget.cumulative_round_limit ?? 0) - (budget.cumulative_rounds_used ?? 0))} 轮` : ''}
-                </span>
-              </div>
-              <div className="append-row">
-                <label>
-                  追加轮数
-                  <select
-                    value={appendRounds}
-                    disabled={appendSubmitting}
-                    onChange={(event) => setAppendRounds(Number(event.target.value))}
-                  >
-                    {[1, 2, 3, 4, 5].map((value) => (
-                      <option key={value} value={value} disabled={Boolean(budget) && (budget?.cumulative_rounds_used ?? 0) + value > (budget?.cumulative_round_limit ?? 0)}>
-                        {value} 轮
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  追加理由
-                  <textarea
-                    rows={2}
-                    value={appendReason}
-                    disabled={appendSubmitting}
-                    placeholder="说明新增了什么证据或范围变化，避免无休止空转"
-                    onChange={(event) => setAppendReason(event.target.value)}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={appendSubmitting || stepping}
-                  onClick={() => void submitAppend()}
-                >
-                  {appendSubmitting ? '正在追加…' : '追加并继续讨论'}
-                </button>
-              </div>
-              {appendError && <p className="alert error" role="alert">{appendError}</p>}
-            </div>
-          )}
-        </section>
-      )}
-      {completion && (
-        <section className="card completion-card" aria-label="进入开发检查">
-          <div className="card-head">
-            <div>
-              <h3>进入开发检查</h3>
-              <p>讨论页、需求页、设计规格与创建任务共用这份后端检查结果。</p>
-            </div>
-            <span className={`badge ${completion.ready ? 'ready' : 'local'}`}>
-              {completion.ready ? '满足进入条件' : `${completion.blockers?.length ?? 0} 项待处理`}
-            </span>
-          </div>
-          {(completion.blockers?.length ?? 0) > 0 && (
-            <ul className="plain-list">
-              {completion.blockers?.map((item, index) => <li key={index}>{item.message}</li>)}
-            </ul>
-          )}
-          {(completion.accepted_items?.length ?? 0) > 0 && (
-            <p className="muted">用户接受保留：{completion.accepted_items?.length} 项（随确认摘要和验收计划保留）</p>
-          )}
-          {(completion.deferred_items?.length ?? 0) > 0 && (
-            <p className="muted">暂缓待办：{completion.deferred_items?.length} 项</p>
-          )}
-        </section>
-      )}
       <div className="roundtable">
         <section className="card">
           <div className="card-head">
@@ -891,6 +784,115 @@ export function RoundTableView({
         </section>
 
         <aside style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {discussion && (
+            <section className="card card-pad budget-card" aria-label="讨论预算与批次">
+              <details open={discussion.status === 'STOPPED' && !discussion.blackboard?.r1}>
+                <summary className="budget-summary">
+                  <span className="budget-summary-title">讨论预算</span>
+                  <span className="muted">
+                    轮次 {budget?.batch_rounds_used ?? 0}/{budget?.batch_round_limit ?? discussion.max_rounds ?? '—'}
+                    {' · '}累计 {budget?.cumulative_rounds_used ?? discussion.round ?? 0}/{budget?.cumulative_round_limit ?? '—'}
+                  </span>
+                </summary>
+                <dl className="kv budget-kv">
+                  <dt>当前批次</dt>
+                  <dd>
+                    第 {budget?.batch_index ?? 1} 批，{budget?.batch_rounds_used ?? 0} / {budget?.batch_round_limit ?? discussion.max_rounds ?? '—'} 轮
+                  </dd>
+                  <dt>累计轮次</dt>
+                  <dd>{budget?.cumulative_rounds_used ?? discussion.round ?? 0} / {budget?.cumulative_round_limit ?? '—'}</dd>
+                  <dt>Proposal 修订</dt>
+                  <dd>{budget?.proposal_revisions_used ?? 0} / {budget?.proposal_revision_limit ?? 3}</dd>
+                  <dt>模型调用</dt>
+                  <dd>{budget?.model_calls_used ?? '—'} / {budget?.model_call_limit ?? '—'}</dd>
+                  <dt>耗时</dt>
+                  <dd>{budget?.elapsed_seconds ?? 0}s / {budget?.time_limit_seconds ?? '—'}s</dd>
+                  <dt>停止原因</dt>
+                  <dd>{stopReason ? (STOP_REASON_LABEL[stopReason] ?? stopReason) : '未停止'}</dd>
+                </dl>
+                {(budget?.appends?.length ?? 0) > 0 && (
+                  <details>
+                    <summary>追加批次记录（{budget?.appends?.length}）</summary>
+                    <ul className="plain-list">
+                      {budget?.appends?.map((item, index) => (
+                        <li key={index}>
+                          第 {item.batch_index} 批：追加 {item.rounds} 轮（上限变为 {item.new_max_rounds}），
+                          原因：{item.reason}，追加时已用累计 {item.cumulative_rounds_used} 轮
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {discussion.status === 'STOPPED' && !discussion.blackboard?.r1 && (
+                  <div className="append-box">
+                    <div className="issue-item-head">
+                      <strong>追加讨论批次</strong>
+                      <span className="muted">
+                        已用累计 {budget?.cumulative_rounds_used ?? discussion.round ?? 0} / {budget?.cumulative_round_limit ?? '—'} 轮
+                        {budget ? `，还可追加 ${Math.max(0, (budget.cumulative_round_limit ?? 0) - (budget.cumulative_rounds_used ?? 0))} 轮` : ''}
+                      </span>
+                    </div>
+                    <div className="append-row">
+                      <label>
+                        追加轮数
+                        <select
+                          value={appendRounds}
+                          disabled={appendSubmitting}
+                          onChange={(event) => setAppendRounds(Number(event.target.value))}
+                        >
+                          {[1, 2, 3, 4, 5].map((value) => (
+                            <option key={value} value={value} disabled={Boolean(budget) && (budget?.cumulative_rounds_used ?? 0) + value > (budget?.cumulative_round_limit ?? 0)}>
+                              {value} 轮
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        追加理由
+                        <textarea
+                          rows={2}
+                          value={appendReason}
+                          disabled={appendSubmitting}
+                          placeholder="说明新增了什么证据或范围变化"
+                          onChange={(event) => setAppendReason(event.target.value)}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn primary"
+                        disabled={appendSubmitting || stepping}
+                        onClick={() => void submitAppend()}
+                      >
+                        {appendSubmitting ? '正在追加…' : '追加并继续'}
+                      </button>
+                    </div>
+                    {appendError && <p className="alert error" role="alert">{appendError}</p>}
+                  </div>
+                )}
+              </details>
+            </section>
+          )}
+          {completion && (
+            <section className="card card-pad completion-card" aria-label="进入开发检查">
+              <div className="card-head" style={{ marginBottom: 8 }}>
+                <h3>进入开发检查</h3>
+                <span className={`badge ${completion.ready ? 'ready' : 'local'}`}>
+                  {completion.ready ? '满足进入条件' : `${completion.blockers?.length ?? 0} 项待处理`}
+                </span>
+              </div>
+              {!completion.ready && (completion.blockers?.length ?? 0) > 0 && (
+                <ul className="plain-list">
+                  {completion.blockers?.map((item, index) => <li key={index}>{item.message}</li>)}
+                </ul>
+              )}
+              {completion.ready && <p className="muted">核心需求与阻断项检查通过，可进入开发。</p>}
+              {((completion.accepted_items?.length ?? 0) > 0 || (completion.deferred_items?.length ?? 0) > 0) && (
+                <p className="muted">
+                  用户接受保留 {completion.accepted_items?.length ?? 0} 项 · 暂缓待办 {completion.deferred_items?.length ?? 0} 项
+                </p>
+              )}
+            </section>
+          )}
           {reviewItems.length > 0 && (
             <section className="card card-pad" aria-label="异议处理">
               <div className="card-head">

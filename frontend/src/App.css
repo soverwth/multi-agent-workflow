@@ -1267,3 +1267,22 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
 .append-row select:focus, .append-row textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
 .append-row textarea { min-height: 44px; resize: vertical; line-height: 1.6; }
 @media (max-width: 760px) { .append-row { grid-template-columns: 1fr; } }
+
+
+/* 右侧信息栏：预算与进入开发检查紧凑卡片 */
+.budget-card, .completion-card { margin: 0; }
+.budget-card details > summary.budget-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  cursor: pointer; color: var(--text); font-size: 12px; list-style: none;
+}
+.budget-summary::-webkit-details-marker { display: none; }
+.budget-summary::after { content: '展开'; font-size: 11px; color: var(--muted); flex-shrink: 0; }
+.budget-card details[open] > summary.budget-summary::after { content: '收起'; }
+.budget-summary-title { font-size: 13px; font-weight: 700; color: var(--text); }
+.budget-card .budget-kv { margin-top: 10px; gap: 4px 12px; font-size: 12px; }
+.budget-card .append-box { margin-top: 10px; padding-top: 10px; }
+.budget-card .append-row { grid-template-columns: 1fr; gap: 8px; }
+.budget-card .append-row .btn { width: 100%; }
+.budget-card details details { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.completion-card .card-head { align-items: center; }
+.completion-card .muted { margin: 4px 0 0; }
