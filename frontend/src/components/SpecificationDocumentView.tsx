@@ -82,11 +82,11 @@ export function SpecificationDocumentView({ doc, kind }: {
           下载{kind} Markdown
         </button>
       </header>
-      {doc.sections.map((section, index) => (
+      {doc.sections.map((section) => (
         <ReviewSection
           key={section.title}
           section={section}
-          expanded={index === 0 || section.title === '功能需求'}
+          expanded={section.title === '功能需求'}
           expandFirstChild={section.title === '功能需求'}
         />
       ))}
