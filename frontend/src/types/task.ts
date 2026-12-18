@@ -88,6 +88,7 @@ export interface Task {
   capability?: string;          // 能力编号
   priority?: string;            // P0 / P1 / P2
   inputs?: string[];            // 声明的输入引用
+  planned_outputs?: string[];   // 计划要求的输出
   design_refs?: string[];       // 设计条目引用
   req_refs?: string[];          // 需求引用
   acceptance?: string[];        // 验收条件

@@ -5,9 +5,12 @@
  * 只渲染传入的数据；控制动作通过回调交给 App → API，不在前端直接改任务状态。
  */
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { agentLabel, blockName, capabilityLabel } from '../constants/agentLabels';
 import { statusColors, statusLabels } from '../constants/status';
 import type { DataSource, Task } from '../types/task';
+import type { TaskContent } from '../utils/taskPlanFields';
+import { TaskNodeEditor } from './TaskNodeEditor';
 
 interface Props {
   task: Task | null;
@@ -20,16 +23,8 @@ interface Props {
   onRun?: () => void;
   canControl?: boolean;
   busy?: boolean;
+  onEditTask?: (taskId: string, changes: TaskContent) => void;
 }
-
-const BLOCK_LABELS: Record<string, string> = {
-  B01: 'B01 规格与计划',
-  B02: 'B02 任务编排',
-  B03: 'B03 状态持久化',
-  B04: 'B04 Agent 执行',
-  B05: 'B05 交互展示',
-  B06: 'B06 质量验收',
-};
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -76,7 +71,9 @@ export function TaskDetailPanel({
   onRun,
   canControl = false,
   busy = false,
+  onEditTask,
 }: Props) {
+  const [editingId, setEditingId] = useState<string | null>(null);
   if (!task) {
     return (
       <aside className="detail-panel detail-panel-empty">
@@ -107,21 +104,38 @@ export function TaskDetailPanel({
         )}
       </header>
 
-      <p className="detail-goal">{task.goal}</p>
+      {onEditTask && editingId === task.task_id ? (
+        <TaskNodeEditor
+          key={task.task_id}
+          task={task}
+          onCancel={() => setEditingId(null)}
+          onApply={(changes) => {
+            onEditTask(task.task_id, changes);
+            setEditingId(null);
+          }}
+        />
+      ) : (
+        <>
+          <p className="detail-goal">{task.goal}</p>
+          {onEditTask && (
+            <div className="detail-actions">
+              <button type="button" className="btn" onClick={() => setEditingId(task.task_id)}>编辑节点</button>
+            </div>
+          )}
+        </>
+      )}
 
       <Section title="人工介入">
         {needsAttention ? (
           <div className={`alert ${task.status === 'BLOCKED' ? 'blocked' : 'error'}`}>
             <strong>{task.status === 'BLOCKED' ? '任务被阻断' : '任务失败'}</strong>
-            <div>{task.error || task.blocked_reason || '后端未提供具体原因，请结合事件流排查。'}</div>
-            <div className="hint">
-              重试预算由后端状态机控制（retry {task.retry_count}）；前端只发起控制指令，不直接改写状态。
-            </div>
+            <div>{task.error || task.blocked_reason || '未提供具体原因，可在操作记录中查看经过。'}</div>
+            <div className="hint">已重试 {task.retry_count} 次。</div>
           </div>
         ) : task.status === 'REVIEWING' ? (
           <div className="alert info">
-            <strong>等待质量门验收</strong>
-            <div>质量门结论：{task.review?.decision || '待返回'}</div>
+            <strong>等待验收</strong>
+            <div>验收结论：{task.review?.decision === 'approved' ? '通过' : task.review?.decision === 'rejected' ? '未通过' : task.review?.decision || '待返回'}</div>
             {findings.map((item) => (
               <div key={`${item.code}-${item.message}`} className="hint">
                 {item.code}: {item.message}
@@ -129,7 +143,7 @@ export function TaskDetailPanel({
             ))}
           </div>
         ) : (
-          <div className="hint">当前状态无需人工介入；可单步推进观察状态迁移。</div>
+          <div className="hint">当前无需人工处理，可逐步推进查看进度。</div>
         )}
         {canControl ? (
           <div className="control-grid detail-controls">
@@ -141,31 +155,34 @@ export function TaskDetailPanel({
             </button>
           </div>
         ) : (
-          <div className="hint">模拟数据不发送控制指令；切到「真实接口」后可操作。</div>
+          <div className="hint">演示数据不支持控制操作；切到「真实接口」后可操作。</div>
         )}
       </Section>
 
-      <Section title="负责与追踪">
-        <div>{BLOCK_LABELS[task.block_id ?? ''] || task.block_id || '—'}</div>
+      <Section title="分工与进度">
+        <div>{blockName(task.block_id) || '—'}</div>
         <div>
-          角色 {task.role_id || task.assignee || '—'} · 能力 {task.capability || '—'} · 优先级 {task.priority || '—'}
+          角色 {agentLabel(task.role_id || task.assignee)} · 能力 {capabilityLabel(task.capability) || '—'} · 优先级 {task.priority || '—'}
         </div>
         <div>
-          尝试 #{task.attempt_id} · 重试 {task.retry_count}
+          第 {task.attempt_id ?? 1} 次尝试 · 重试 {task.retry_count} 次
           {typeof task.duration_seconds === 'number' ? ` · 耗时 ${task.duration_seconds.toFixed(2)}s` : ''}
         </div>
-        <div className="mono">输入快照 {task.input_snapshot || '—'}</div>
       </Section>
 
-      <Section title="依赖（上游任务）">
+      <Section title="前置任务">
         <Chips items={task.depends_on} empty="无依赖（根任务）" onItemClick={onSelectTask} />
       </Section>
 
-      <Section title="输入">
+      <Section title="输入内容">
         <Chips items={task.inputs ?? []} empty="未声明输入" />
       </Section>
 
-      <Section title="输出产物">
+      <Section title="预期成果">
+        <Chips items={task.planned_outputs ?? []} empty="未声明预期成果" />
+      </Section>
+
+      <Section title="产出文件">
         {task.outputs.length ? (
           <ul className="plain-list">
             {task.outputs.map((artifact) => (
@@ -184,11 +201,11 @@ export function TaskDetailPanel({
         <Chips items={task.acceptance ?? []} empty="未声明验收条件" />
       </Section>
 
-      <Section title="规定测试编号">
-        <Chips items={task.required_test_ids ?? []} empty="未声明测试编号" />
+      <Section title="要求测试">
+        <Chips items={task.required_test_ids ?? []} empty="未声明要求测试" />
       </Section>
 
-      <Section title="证据与测试">
+      <Section title="测试结果">
         {task.evidence.length ? (
           <ul className="plain-list">
             {task.evidence.map((item) => (
@@ -199,7 +216,7 @@ export function TaskDetailPanel({
             ))}
           </ul>
         ) : (
-          <span className="muted">尚无证据</span>
+          <span className="muted">暂无测试结果</span>
         )}
       </Section>
 
@@ -207,9 +224,8 @@ export function TaskDetailPanel({
         {task.logs && task.logs.length ? (
           <ul className="plain-list">
             {task.logs.map((log) => (
-              <li key={log.name}>
+              <li key={log.name} title={`SHA-256: ${log.sha256}`}>
                 <code>{log.name}</code>
-                <span className="muted"> {log.sha256.slice(0, 12)}</span>
               </li>
             ))}
           </ul>
@@ -218,8 +234,8 @@ export function TaskDetailPanel({
         )}
       </Section>
 
-      <Section title="提交">
-        {task.candidate_commit ? <code>{task.candidate_commit}</code> : <span className="muted">尚无候选提交</span>}
+      <Section title="提交记录">
+        {task.candidate_commit ? <code>{task.candidate_commit}</code> : <span className="muted">暂无提交</span>}
       </Section>
 
       <Section title="缺陷 / 异议">
@@ -251,18 +267,19 @@ export function TaskDetailPanel({
         </Section>
       )}
 
-      <Section title="尝试历史">
+      <Section title="执行记录">
         {task.attempts.length ? (
           <ul className="plain-list">
             {task.attempts.map((attempt) => (
               <li key={`${attempt.attempt_id}-${attempt.started_at}`}>
-                #{attempt.attempt_id} · {attempt.result} · retry {attempt.retry_count}
+                第 {attempt.attempt_id} 次 · {attempt.result}
+                {attempt.retry_count > 0 ? ` · 重试 ${attempt.retry_count} 次` : ''}
                 {attempt.note ? ` · ${attempt.note}` : ''}
               </li>
             ))}
           </ul>
         ) : (
-          <span className="muted">尚无尝试记录</span>
+          <span className="muted">暂无执行记录</span>
         )}
       </Section>
     </aside>

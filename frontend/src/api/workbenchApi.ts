@@ -111,6 +111,84 @@ export interface SpecificationReview {
   requirements: SpecificationDocument;
   design: SpecificationDocument | null;
   design_baseline: Record<string, unknown> | null;
+  completion_check?: CompletionCheck | null;
+}
+
+export interface CompletionBlocker {
+  type?: string;
+  code?: string;
+  issue_id?: string;
+  objection_id?: string;
+  severity?: string;
+  message?: string;
+}
+
+export interface SemanticReviewResult {
+  semantic_status?: string;
+  status?: string;
+  summary?: string;
+  risks?: (string | Record<string, unknown>)[];
+  signoffs?: Record<string, unknown>[];
+  reviewed_sha256?: string;
+  review_source?: string;
+  [key: string]: unknown;
+}
+
+export interface SemanticRiskAcceptance {
+  accepted_risk_ids?: string[];
+  remaining_risk_ids?: string[];
+  reason?: string;
+  decided_by?: string;
+  decided_at?: string;
+  reviewed_sha256?: string;
+  r1_sha256?: string;
+  risk_count?: number;
+}
+
+export interface CompletionCheck {
+  schema_version?: string;
+  ready: boolean;
+  requirements_count?: number;
+  blockers?: CompletionBlocker[];
+  accepted_risks?: Record<string, unknown>[];
+  accepted_items?: Record<string, unknown>[];
+  deferred_items?: Record<string, unknown>[];
+  pending_issues?: Record<string, unknown>[];
+  semantic_review?: {
+    semantic_status?: string;
+    risk_ids?: string[];
+    accepted_risk_ids?: string[];
+    remaining_risk_ids?: string[];
+    reviewed_sha256?: string;
+  } | null;
+  binding?: Record<string, unknown>;
+  spec_quality?: { passed?: boolean; failed_checks?: string[] };
+}
+
+export interface DiscussionBudgetView {
+  batch_index?: number;
+  batch_round_limit?: number;
+  batch_rounds_used?: number;
+  cumulative_rounds_used?: number;
+  cumulative_round_limit?: number;
+  proposal_revisions_used?: number;
+  proposal_revision_limit?: number;
+  model_calls_used?: number | null;
+  model_call_limit?: number;
+  elapsed_seconds?: number;
+  time_limit_seconds?: number;
+  remaining_rounds?: number;
+  stop_reason?: string | null;
+  stop_detail?: string | null;
+  no_progress_rounds?: number;
+  appends?: {
+    batch_index?: number;
+    rounds?: number;
+    new_max_rounds?: number;
+    reason?: string;
+    appended_at?: string;
+    cumulative_rounds_used?: number;
+  }[];
 }
 
 export interface DiscussionClaim {
@@ -132,12 +210,103 @@ export interface DiscussionObjection {
   severity?: string;
   status?: string;
   response?: string;
+  verification_needed?: string;
   guidance?: {
     plain_summary: string;
     proposal: string;
     check: string;
     generation_source: string;
   };
+}
+
+export interface IssueHistoryEntry {
+  at?: string;
+  action?: string;
+  action_label?: string;
+  by?: string;
+  from_status?: string;
+  to_status?: string;
+  reason?: string;
+  impact?: string;
+  blocking?: boolean;
+  request_event_id?: string;
+  review?: IssueReviewResult | null;
+}
+
+export interface IssueReviewResult {
+  decision?: 'approved' | 'rejected' | string;
+  reason?: string;
+  reviewer?: string;
+  reviewer_substituted?: boolean;
+  review_source?: string;
+  conditions?: string[];
+  reviewed_at?: string;
+}
+
+export interface DiscussionIssue {
+  issue_id: string;
+  objection_id?: string;
+  source?: string;
+  req_refs?: string[];
+  status: 'pending' | 'in_review' | 'pending_review' | 'resolved' | 'accepted_risk' | 'deferred' | string;
+  content: string;
+  original_content?: string;
+  edited_content?: string;
+  category?: string;
+  severity?: string;
+  raised_by?: string;
+  target_id?: string;
+  evidence?: string;
+  round?: number;
+  guidance?: {
+    plain_summary: string;
+    proposal: string;
+    check: string;
+    generation_source: string;
+  } | null;
+  verification?: string;
+  resolution?: string;
+  resolved_by?: string;
+  updated_at?: string;
+  blocking?: boolean;
+  issue_version?: number;
+  history?: IssueHistoryEntry[];
+  proposed_change?: string;
+  review_reason?: string;
+  reviewer?: string;
+  reviewer_substituted?: boolean;
+  last_review?: IssueReviewResult | null;
+  impact?: string;
+  accepted_by?: string;
+  evidence_history?: { round?: number; evidence?: string }[];
+  rounds_seen?: number[];
+  legacy_status?: string;
+  legacy_source?: string;
+}
+
+export type IssueAction = 'revise' | 'accept' | 'defer' | 'resolved' | 'deferred' | 'edit';
+
+export interface IssueDecision {
+  issue_id: string;
+  action: IssueAction;
+  resolution?: string;
+  content?: string;
+  verification?: string;
+  impact?: string;
+  reviewer?: string;
+  blocking?: boolean;
+  expected_version?: number;
+}
+
+export interface AppendDiscussionPayload {
+  expected_event_id?: string;
+  rounds: number;
+  reason: string;
+}
+
+export interface ContinueWithIssuesPayload {
+  expected_event_id?: string;
+  issues: IssueDecision[];
 }
 
 export interface DiscussionSignoff {
@@ -196,9 +365,24 @@ export interface Blackboard {
   }[];
   open_questions?: string[];
   proposal_draft?: string;
+  user_context?: string[];
+  discussion_scope?: {
+    scope: string;
+    decisions: {
+      objection_ids: string[];
+      disposition: 'adopt' | 'defer';
+      change: string;
+      check: string;
+    }[];
+  };
   signoffs?: DiscussionSignoff[];
   requirements_draft?: { requirements?: RequirementItem[] } | null;
   r1?: R1Result | null;
+  discussion_issues?: DiscussionIssue[];
+  completion_check?: CompletionCheck | null;
+  semantic_review?: SemanticReviewResult | null;
+  semantic_risk_acceptance?: SemanticRiskAcceptance | null;
+  design_refinement?: Record<string, unknown> | null;
   visual_history?: VisualHistoryEntry[];
   scorecard?: ScorecardItem[];
   clarification_history?: ClarificationHistoryItem[];
@@ -216,6 +400,7 @@ export interface DiscussionRun {
   created_at?: string;
   updated_at?: string;
   blackboard?: Blackboard;
+  budget?: DiscussionBudgetView;
   latest_consensus?: {
     reason?: string;
     open_count?: number;
@@ -238,8 +423,12 @@ export interface TaskRunSummary {
   run_id: string;
   plan_id?: string;
   plan_version?: string;
+  plan_title?: string | null;
   project_id?: string;
+  source_discussion_run_id?: string | null;
   status?: string;
+  execution_mode?: string | null;
+  active_tasks?: number;
   created_at?: string;
   updated_at?: string;
 }
@@ -398,6 +587,21 @@ function baseOf(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
 }
 
+export interface HistoryRecordRef {
+  kind: 'discussion' | 'task';
+  run_id: string;
+}
+
+export interface HistoryDeleteResult {
+  deleted: HistoryRecordRef[];
+  missing: HistoryRecordRef[];
+  failed: (HistoryRecordRef & { status: number; error: string })[];
+}
+
+export function deleteHistory(baseUrl: string, entries: HistoryRecordRef[]): Promise<HistoryDeleteResult> {
+  return postJson(`${baseOf(baseUrl)}/api/history/delete`, { entries });
+}
+
 /** 讨论运行列表：项目总览与历史项目的数据源。 */
 export function listDiscussionRuns(baseUrl: string, signal?: AbortSignal): Promise<{ runs: DiscussionRun[] }> {
   return fetchJson(`${baseOf(baseUrl)}/api/runs`, signal);
@@ -456,6 +660,40 @@ export function getDesignSpec(
   return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/design-spec`, signal);
 }
 
+export interface DesignDecisionOverridePayload {
+  value?: unknown;
+  reason?: string;
+  resolution?: string;
+  reset?: boolean;
+}
+
+export interface DesignDecisionUpdate {
+  design_spec: Record<string, unknown>;
+  baseline: Record<string, unknown> | null;
+}
+
+/** 人工覆盖确定性消歧裁决；reset=true 时恢复默认裁决。 */
+export function overrideDesignDecision(
+  baseUrl: string,
+  runId: string,
+  decisionId: string,
+  payload: DesignDecisionOverridePayload,
+): Promise<DesignDecisionUpdate> {
+  return sendJson(
+    `${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/design-decisions/${encodeURIComponent(decisionId)}`,
+    'PATCH',
+    payload,
+  );
+}
+
+export function resetDesignDecision(
+  baseUrl: string,
+  runId: string,
+  decisionId: string,
+): Promise<DesignDecisionUpdate> {
+  return overrideDesignDecision(baseUrl, runId, decisionId, { reset: true, reason: '恢复默认裁决' });
+}
+
 export function getSpecificationReview(baseUrl: string, runId: string, signal?: AbortSignal): Promise<SpecificationReview> {
   return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/specification-review`, signal);
 }
@@ -471,6 +709,82 @@ export function stepDiscussion(baseUrl: string, runId: string): Promise<{ run: D
 
 export function recoverDiscussion(baseUrl: string, runId: string, eventId: string): Promise<{ run: DiscussionRun }> {
   return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/recover`, { expected_event_id: eventId });
+}
+
+export function updateDiscussionMaxRounds(baseUrl: string, runId: string, maxRounds: number): Promise<{ run: DiscussionRun }> {
+  return sendJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/max-rounds`, 'PATCH', { max_rounds: maxRounds });
+}
+
+export function listDiscussionIssues(baseUrl: string, runId: string, signal?: AbortSignal): Promise<{
+  run_id: string;
+  issues: DiscussionIssue[];
+  open_count: number;
+  round: number;
+  max_rounds: number;
+  stop_reason?: string | null;
+  budget?: DiscussionBudgetView;
+}> {
+  return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/issues`, signal);
+}
+
+export function getDiscussionReadiness(baseUrl: string, runId: string, signal?: AbortSignal): Promise<{
+  completion_check: CompletionCheck;
+}> {
+  return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/readiness`, signal);
+}
+
+export interface SemanticRiskAcceptPayload {
+  risk_ids: string[];
+  reason: string;
+}
+
+export interface SemanticRiskAcceptResult {
+  design_spec: Record<string, unknown>;
+  acceptance: SemanticRiskAcceptance;
+  completion_check: CompletionCheck;
+}
+
+export function acceptSemanticRisks(
+  baseUrl: string,
+  runId: string,
+  payload: SemanticRiskAcceptPayload,
+): Promise<SemanticRiskAcceptResult> {
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/semantic-risks/accept`, payload);
+}
+
+export interface InterventionEntry {
+  sequence?: number;
+  time?: string;
+  type: string;
+  actor?: string;
+  title?: string;
+  detail?: string;
+  reason?: string;
+  payload?: Record<string, unknown>;
+}
+
+export function getInterventionLog(
+  baseUrl: string,
+  runId: string,
+  signal?: AbortSignal,
+): Promise<{ run_id: string; interventions: InterventionEntry[] }> {
+  return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/interventions`, signal);
+}
+
+export function appendDiscussion(
+  baseUrl: string,
+  runId: string,
+  payload: AppendDiscussionPayload,
+): Promise<{ run: DiscussionRun }> {
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/append`, payload);
+}
+
+export function continueDiscussionWithIssues(
+  baseUrl: string,
+  runId: string,
+  payload: ContinueWithIssuesPayload,
+): Promise<{ run: DiscussionRun }> {
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/issues/continue`, payload);
 }
 
 /**
@@ -592,4 +906,93 @@ export function listDiscussionObservations(
   if (query.limit !== undefined) params.set('limit', String(query.limit));
   const suffix = params.toString() ? `?${params.toString()}` : '';
   return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/observations${suffix}`, signal);
+}
+
+// ---- DEL-01/02/03：成果交付、版本展示与受控进程 ----
+
+export interface FrontendVersion {
+  version: string | null;
+  built_at: string | null;
+  entry: string | null;
+  file_count: number;
+}
+
+export interface DeliveryTypes {
+  types: string[];
+  default: string;
+  entries: Record<string, string[]>;
+}
+
+export interface RuntimeProcess {
+  run_id: string;
+  pid: number;
+  host: string;
+  port: number;
+  log_path: string;
+  started_at: string;
+  owner_token: string;
+}
+
+/** 工作台前端构建版本（B02 读取 dist/build-info.json 与产物哈希）。 */
+export function getFrontendVersion(baseUrl: string, signal?: AbortSignal): Promise<FrontendVersion> {
+  return fetchJson(`${baseOf(baseUrl)}/api/frontend/version`, signal);
+}
+
+/** 支持的交付类型及各自最小入口清单。 */
+export function getDeliveryTypes(baseUrl: string, signal?: AbortSignal): Promise<DeliveryTypes> {
+  return fetchJson(`${baseOf(baseUrl)}/api/delivery/types`, signal);
+}
+
+export function getDeliveryNotes(baseUrl: string, runId: string, signal?: AbortSignal): Promise<{ run_id: string; notes: string }> {
+  return fetchJson(`${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/notes`, signal);
+}
+
+export function getDeliveryManifest(baseUrl: string, runId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  return fetchJson(`${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/manifest`, signal);
+}
+
+/** 交付源码包下载地址（浏览器直接导航）。 */
+export function deliveryPackageUrl(baseUrl: string, runId: string): string {
+  return `${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/package`;
+}
+
+export interface ScaffoldResult {
+  written?: string[];
+  files?: string[];
+  delivery_type?: string;
+  delivery_root?: string;
+  notes_path?: string;
+}
+
+export interface DeliveryPackageResult {
+  manifest?: Record<string, unknown>;
+  package_url?: string;
+  manifest_url?: string;
+  notes_url?: string;
+  package_path?: string;
+  manifest_path?: string;
+  notes_path?: string;
+  delivery_root?: string;
+  file_count?: number;
+  bytes?: number;
+}
+
+export function generateDeliveryScaffold(baseUrl: string, runId: string, port = 5000): Promise<ScaffoldResult> {
+  return postJson(`${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/scaffold`, { port });
+}
+
+export function packageDelivery(baseUrl: string, runId: string): Promise<DeliveryPackageResult> {
+  return postJson(`${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/package`, {});
+}
+
+export function startRuntime(baseUrl: string, runId: string, port?: number): Promise<{ process: RuntimeProcess; health_url: string }> {
+  return postJson(`${baseOf(baseUrl)}/api/runtime/start`, port ? { run_id: runId, port } : { run_id: runId });
+}
+
+export function stopRuntime(baseUrl: string, runId: string, ownerToken: string): Promise<Record<string, unknown>> {
+  return postJson(`${baseOf(baseUrl)}/api/runtime/stop`, { run_id: runId, owner_token: ownerToken });
+}
+
+export function restartRuntime(baseUrl: string, runId: string, ownerToken: string): Promise<Record<string, unknown>> {
+  return postJson(`${baseOf(baseUrl)}/api/runtime/restart`, { run_id: runId, owner_token: ownerToken });
 }

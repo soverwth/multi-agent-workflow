@@ -1,4 +1,4 @@
-import { addEdge, ReactFlow, Background, Controls, MiniMap, useNodesState, useEdgesState } from '@xyflow/react';
+import { addEdge, ReactFlow, Background, MiniMap, Panel, useNodesState, useEdgesState, useReactFlow, useViewport } from '@xyflow/react';
 import type { Connection, Edge, ReactFlowInstance } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent } from 'react';
@@ -9,10 +9,36 @@ import { TaskNode } from './TaskNode';
 
 const nodeTypes = { taskNode: TaskNode };
 
+function GraphZoomControls({ selectedId }: { selectedId?: string | null }) {
+  const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
+  const { zoom } = useViewport();
+  return (
+    <Panel position="bottom-left" className="graph-zoom-controls">
+      <button type="button" onClick={() => zoomOut({ duration: 180 })} title="缩小（也可滚轮缩放）" aria-label="缩小">−</button>
+      <span className="graph-zoom-value" aria-label="当前缩放比例">{Math.round(zoom * 100)}%</span>
+      <button type="button" onClick={() => zoomIn({ duration: 180 })} title="放大（也可滚轮缩放）" aria-label="放大">+</button>
+      <span className="graph-zoom-divider" aria-hidden="true" />
+      <button type="button" className="wide" onClick={() => zoomTo(1, { duration: 180 })} title="恢复到 100% 原始比例">100%</button>
+      <button type="button" className="wide" onClick={() => fitView({ padding: 0.15, duration: 200 })} title="自动调整比例，显示全部任务">适应画布</button>
+      {selectedId && (
+        <button
+          type="button"
+          className="wide"
+          onClick={() => fitView({ nodes: [{ id: selectedId }], padding: 0.8, maxZoom: 1.2, duration: 220 })}
+          title="放大并定位到当前选中的任务"
+        >
+          定位选中
+        </button>
+      )}
+    </Panel>
+  );
+}
+
 interface Props {
   tasks: Task[];
   runId?: string;
   selectedId?: string | null;
+  editingDisabled?: boolean;
   onNodeClick?: (task: Task) => void;
   onDraftChange: (draft: Task[]) => void;
 }
@@ -64,7 +90,7 @@ function nextTaskId(tasks: Task[]): string {
   return `T${index}`;
 }
 
-export function TaskGraph({ tasks: draft, runId, selectedId, onNodeClick, onDraftChange }: Props) {
+export function TaskGraph({ tasks: draft, runId, selectedId, editingDisabled, onNodeClick, onDraftChange }: Props) {
   const [toast, setToast] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [newGoal, setNewGoal] = useState('');
@@ -162,7 +188,7 @@ export function TaskGraph({ tasks: draft, runId, selectedId, onNodeClick, onDraf
       setToast(`依赖任务不存在：${missing}`);
       return;
     }
-    const template = draft[0];
+    const template = draft.find((task) => !task.node_type || task.node_type === 'task');
     const task: Task = {
       ...(template || {} as Task),
       task_id: id,
@@ -175,18 +201,22 @@ export function TaskGraph({ tasks: draft, runId, selectedId, onNodeClick, onDraf
       input_snapshot: template?.input_snapshot || '',
       attempt_id: 0,
       retry_count: 0,
+      node_type: 'task',
+      removed: false,
       write_scope: [],
       outputs: [],
+      planned_outputs: [],
       evidence: [],
       objections: [],
       attempts: [],
     };
     onDraftChange([...draft, task]);
+    onNodeClick?.(task);
     setNewGoal('');
     setNewDeps('');
     setAdding(false);
     setToast(`已新增任务 ${id}`);
-  }, [draft, newDeps, newGoal, onDraftChange]);
+  }, [draft, newDeps, newGoal, onDraftChange, onNodeClick]);
 
   function revealFocusedEdge(event: FocusEvent<HTMLDivElement>) {
     const edge = event.target;
@@ -208,15 +238,15 @@ export function TaskGraph({ tasks: draft, runId, selectedId, onNodeClick, onDraf
 
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', position: 'relative' }}>
-      <div className="plan-edit-toolbar" style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 8px', flexWrap: 'wrap' }}>
-        <button type="button" onClick={() => setAdding((value) => !value)}>{adding ? '取消' : '新增任务'}</button>
-        <button type="button" disabled={!selectedId} onClick={() => selectedId && deleteTask(selectedId)}>删除选中</button>
-        <span className="plan-edit-hint">拖动节点保存位置 · 从右侧连接点拖到左侧建立依赖 · 右键删除</span>
+      <div className="plan-edit-toolbar">
+        <button type="button" className="btn sm" disabled={editingDisabled} onClick={() => setAdding((value) => !value)}>{adding ? '取消' : '新增任务'}</button>
+        <button type="button" className="btn sm" disabled={editingDisabled || !selectedId} onClick={() => selectedId && deleteTask(selectedId)}>删除选中</button>
+        <span className="plan-edit-hint">拖动节点调整位置 · 从连接点拖线建立依赖 · 右键删除</span>
         {adding && (
-          <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+          <span className="plan-add-form">
             <input value={newGoal} onChange={(event) => setNewGoal(event.target.value)} placeholder="任务目标" aria-label="新任务目标" />
             <input value={newDeps} onChange={(event) => setNewDeps(event.target.value)} placeholder="依赖（逗号分隔）" aria-label="新任务依赖" style={{ width: 140 }} />
-            <button type="button" onClick={createTask}>确认新增</button>
+            <button type="button" className="btn sm primary" disabled={editingDisabled} onClick={createTask}>确认新增</button>
           </span>
         )}
       </div>
@@ -224,17 +254,19 @@ export function TaskGraph({ tasks: draft, runId, selectedId, onNodeClick, onDraf
         <ReactFlow
           nodes={nodes}
           edges={edges}
+          nodesConnectable={!editingDisabled}
+          deleteKeyCode={editingDisabled ? null : undefined}
           onInit={setFlow}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
-          onEdgesDelete={(removed) => {
+          onEdgesDelete={editingDisabled ? undefined : (removed) => {
             const removedIds = new Set(removed.map((edge) => edge.id));
             onDraftChange(draft.map((task) => ({
               ...task,
               depends_on: (task.depends_on || []).filter((dep) => !removedIds.has(`${dep}-${task.task_id}`)),
             })));
           }}
-          onConnect={onConnect}
+          onConnect={editingDisabled ? undefined : onConnect}
           onNodeDragStop={(_, node) => savePositions(node)}
           onNodeContextMenu={(event, node) => {
             event.preventDefault();
@@ -244,6 +276,9 @@ export function TaskGraph({ tasks: draft, runId, selectedId, onNodeClick, onDraf
           nodeTypes={nodeTypes}
           fitView
           fitViewOptions={{ padding: 0.15 }}
+          minZoom={0.2}
+          maxZoom={2.5}
+          zoomOnDoubleClick={false}
           proOptions={{ hideAttribution: true }}
           onNodeClick={(_, node) => {
             const clicked = draft.find((t) => t.task_id === node.id);
@@ -251,10 +286,12 @@ export function TaskGraph({ tasks: draft, runId, selectedId, onNodeClick, onDraf
           }}
         >
           <Background gap={18} size={1} color="var(--border)" />
-          <Controls showInteractive={false} />
+          <GraphZoomControls selectedId={selectedId} />
           <MiniMap
             pannable
             zoomable
+            position="bottom-right"
+            style={{ width: 152, height: 96 }}
             nodeColor={(node) => {
               const status = (node.data as { task?: { status?: TaskStatus } })?.task?.status;
               return status ? statusColors[status] : 'var(--border-strong)';
@@ -263,7 +300,7 @@ export function TaskGraph({ tasks: draft, runId, selectedId, onNodeClick, onDraf
           />
         </ReactFlow>
       </div>
-      {contextMenu && (
+      {contextMenu && !editingDisabled && (
         <div className="plan-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }}>
           <button type="button" onClick={() => deleteTask(contextMenu.id)}>删除 {contextMenu.id}</button>
         </div>

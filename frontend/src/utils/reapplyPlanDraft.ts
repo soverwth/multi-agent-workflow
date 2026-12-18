@@ -1,6 +1,7 @@
 import type { Task } from '../types/task';
+import { taskContentKeys, taskContentLabels, taskFieldMatches } from './taskPlanFields';
 
-/** 在最新计划上重放用户对任务列表、目标和依赖的修改。 */
+/** 在最新计划上重放用户对任务列表、内容和依赖的修改。 */
 export function reapplyPlanDraft(base: Task[], draft: Task[], latest: Task[]): Task[] {
   const baseById = new Map(base.map((task) => [task.task_id, task]));
   const draftById = new Map(draft.map((task) => [task.task_id, task]));
@@ -18,18 +19,20 @@ export function reapplyPlanDraft(base: Task[], draft: Task[], latest: Task[]): T
       continue;
     }
 
-    const goalChanged = edited.goal !== original.goal;
+    const editedFields = taskContentKeys.filter((key) => !taskFieldMatches(edited, original, key));
     const addedDependencies = edited.depends_on.filter((parent) => !original.depends_on.includes(parent));
     const removedDependencies = new Set(original.depends_on.filter((parent) => !edited.depends_on.includes(parent)));
-    if (!goalChanged && !addedDependencies.length && !removedDependencies.size) continue;
+    if (!editedFields.length && !addedDependencies.length && !removedDependencies.size) continue;
     if (!current) throw new Error(`最新计划已删除任务 ${id}，无法应用对此任务的修改。`);
-    if (goalChanged && current.goal !== original.goal && current.goal !== edited.goal) {
-      throw new Error(`任务 ${id} 的目标已在最新计划中修改，请核对草稿。`);
+    for (const key of editedFields) {
+      if (!taskFieldMatches(current, original, key) && !taskFieldMatches(current, edited, key)) {
+        throw new Error(`任务 ${id} 的${taskContentLabels[key]}已在最新计划中修改，请核对草稿。`);
+      }
     }
 
     latestById.set(id, {
       ...current,
-      goal: goalChanged ? edited.goal : current.goal,
+      ...Object.fromEntries(editedFields.map((key) => [key, edited[key]])),
       depends_on: [...new Set([
         ...current.depends_on.filter((parent) => !removedDependencies.has(parent)),
         ...addedDependencies,

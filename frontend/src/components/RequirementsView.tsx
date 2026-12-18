@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
+  acceptSemanticRisks,
   getDiscussionRun,
+  getInterventionLog,
   getSpecificationReview,
   getVisualization,
   listDiscussionRuns,
@@ -8,18 +10,28 @@ import {
   reviewDesignSemantics,
   updatePrdDocument,
   type DiscussionRun,
+  type InterventionEntry,
   type PrdDocument,
   type RequirementItem,
   type SpecificationReview,
   type VisualizationData,
 } from '../api/workbenchApi';
 import {
+  formatDateTime,
   narrativeForDiscussionStage,
   narrativeForDiscussionStatus,
 } from '../constants/naturalLanguage';
 import type { DataSource } from '../types/task';
 import { downloadSpecification } from '../utils/export';
 import { SpecificationBlocks, SpecificationDocumentView } from './SpecificationDocumentView';
+
+/** 异议状态的中文文案；``deferred`` 是有条件收敛时带条件放行、待验证的异议。 */
+const OBJECTION_STATUS_LABEL: Record<string, string> = {
+  open: '待复核',
+  responded: '已回应 · 暂缓',
+  resolved: '已复核关闭',
+  deferred: '带条件放行 · 待验证',
+};
 
 interface Props {
   apiBase: string;
@@ -43,7 +55,7 @@ type WorkspaceTab = 'document' | 'discussion' | 'design';
 
 const PROPOSAL_LABELS: Record<string, string> = {
   title: '方案名称', background: '背景', summary: '方案说明', objectives: '产品目标',
-  mvp: 'MVP 范围', scope_in: '首期包含', scope_out: '首期不做', key_flows: '核心流程',
+  mvp: '首期范围', scope_in: '首期包含', scope_out: '首期不做', key_flows: '核心流程',
   privacy_and_security: '隐私与安全', architecture: '技术方案', risks: '风险与应对',
   risk: '风险', level: '等级', mitigation: '应对措施', validation_plan: '验证计划',
   hypotheses: '待验证假设', experiments: '验证方式', success_metrics: '成功指标',
@@ -70,6 +82,12 @@ function sourceLabel(source: string): string {
 
 function statusLabel(status: string): string {
   return { CONFIRMED: '已确认', IN_REVIEW: '讨论中', DRAFT: '草稿' }[status] || status;
+}
+
+function semanticRiskText(risk: string | Record<string, unknown>): string {
+  if (typeof risk === 'string') return risk;
+  const text = risk.content ?? risk.message ?? risk.summary ?? risk.detail;
+  return typeof text === 'string' && text.trim() ? text.trim() : JSON.stringify(risk);
 }
 
 function proposalText(value: unknown): string {
@@ -104,6 +122,118 @@ function scalarText(value: unknown): string {
   return String(value);
 }
 
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) nodes.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith('**')) {
+      nodes.push(<strong key={`${match.index}-b`}>{token.slice(2, -2)}</strong>);
+    } else {
+      nodes.push(<code key={`${match.index}-c`}>{token.slice(1, -1)}</code>);
+    }
+    last = match.index + token.length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+function joinParagraphLines(lines: string[]): string {
+  return lines.reduce((current, line) => {
+    if (!current) return line.trim();
+    const next = line.trim();
+    if (!next) return current;
+    const needsSpace = /[A-Za-z0-9,.;:!?)]$/.test(current) && /^[A-Za-z0-9(]/.test(next);
+    return current + (needsSpace ? ' ' : '') + next;
+  }, '');
+}
+
+function MarkdownText({ text }: { text: string }) {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const blocks: ReactNode[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) {
+      index += 1;
+      continue;
+    }
+    const fence = line.match(/^\s*```(.*)$/);
+    if (fence) {
+      const code: string[] = [];
+      index += 1;
+      while (index < lines.length && !/^\s*```/.test(lines[index])) {
+        code.push(lines[index]);
+        index += 1;
+      }
+      if (index < lines.length) index += 1;
+      blocks.push(<pre className="proposal-md-code" key={`code-${index}`}><code>{code.join('\n')}</code></pre>);
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+    if (heading) {
+      const level = Math.min(heading[1].length, 4);
+      blocks.push(
+        <h4 className={`proposal-md-heading proposal-md-h${level}`} key={`h-${index}`}>
+          {renderInlineMarkdown(heading[2])}
+        </h4>,
+      );
+      index += 1;
+      continue;
+    }
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items: string[] = [];
+      while (index < lines.length && /^\s*[-*+]\s+/.test(lines[index])) {
+        items.push(lines[index].replace(/^\s*[-*+]\s+/, ''));
+        index += 1;
+      }
+      blocks.push(
+        <ul className="proposal-md-list" key={`ul-${index}`}>
+          {items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>)}
+        </ul>,
+      );
+      continue;
+    }
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      while (index < lines.length && /^\s*\d+[.)]\s+/.test(lines[index])) {
+        items.push(lines[index].replace(/^\s*\d+[.)]\s+/, ''));
+        index += 1;
+      }
+      blocks.push(
+        <ol className="proposal-md-list" key={`ol-${index}`}>
+          {items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>)}
+        </ol>,
+      );
+      continue;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      const quotes: string[] = [];
+      while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+        quotes.push(lines[index].replace(/^\s*>\s?/, ''));
+        index += 1;
+      }
+      blocks.push(
+        <blockquote className="proposal-md-quote" key={`quote-${index}`}>
+          {renderInlineMarkdown(joinParagraphLines(quotes))}
+        </blockquote>,
+      );
+      continue;
+    }
+    const paragraph: string[] = [];
+    while (index < lines.length && lines[index].trim()
+      && !/^\s*(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?|```)/.test(lines[index])) {
+      paragraph.push(lines[index]);
+      index += 1;
+    }
+    blocks.push(<p className="proposal-md-paragraph" key={`p-${index}`}>{renderInlineMarkdown(joinParagraphLines(paragraph))}</p>);
+  }
+  return <div className="prd-proposal-markdown">{blocks}</div>;
+}
+
 function ProposalValue({ value }: { value: unknown }) {
   if (Array.isArray(value)) {
     if (!value.length) return <p className="prd-empty-inline">暂无</p>;
@@ -122,7 +252,7 @@ function ProposalValue({ value }: { value: unknown }) {
                   </div>
                 ))}
               </div>
-            ) : scalarText(item)}
+            ) : renderInlineMarkdown(scalarText(item))}
           </li>
         ))}
       </ul>
@@ -140,7 +270,7 @@ function ProposalValue({ value }: { value: unknown }) {
       </div>
     );
   }
-  return <p className="prd-proposal-text">{scalarText(value)}</p>;
+  return <MarkdownText text={scalarText(value)} />;
 }
 
 function ProposalView({ proposal }: { proposal: Record<string, unknown> }) {
@@ -170,6 +300,11 @@ export function RequirementsView({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [editor, setEditor] = useState<PrdEditorState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [interventions, setInterventions] = useState<InterventionEntry[]>([]);
+  const [semanticSelection, setSemanticSelection] = useState<Set<string>>(() => new Set());
+  const [semanticReason, setSemanticReason] = useState('');
+  const [semanticBusy, setSemanticBusy] = useState(false);
+  const [semanticError, setSemanticError] = useState('');
   const detail = loadedRun?.run_id === selectedRunId ? loadedRun : null;
   const prd = loadedPrd?.run_id === selectedRunId ? loadedPrd : null;
   const specification = loadedReview?.run_id === selectedRunId && loadedReview.prd.revision === prd?.revision ? loadedReview : null;
@@ -196,13 +331,20 @@ export function RequirementsView({
       getDiscussionRun(apiBase, selectedRunId, controller.signal),
       getSpecificationReview(apiBase, selectedRunId, controller.signal),
       getVisualization(apiBase, selectedRunId, controller.signal),
+      getInterventionLog(apiBase, selectedRunId, controller.signal).catch(() => ({
+        run_id: selectedRunId, interventions: [] as InterventionEntry[],
+      })),
     ])
-      .then(([detailData, review, visualData]) => {
+      .then(([detailData, review, visualData, interventionData]) => {
         if (controller.signal.aborted) return;
         setDetail(detailData.run);
         setPrd(review.prd);
         setReview(review);
         setVisualization(visualData);
+        setInterventions(interventionData.interventions ?? []);
+        setSemanticSelection(new Set());
+        setSemanticReason('');
+        setSemanticError('');
         setExpanded(new Set(review.prd.requirements.map((item) => item.req_id)));
         setEditor(null);
         setActiveTab('document');
@@ -221,6 +363,20 @@ export function RequirementsView({
 
   const board = detail?.blackboard;
   const r1 = board?.r1 ?? null;
+  const completion = specification?.completion_check ?? board?.completion_check ?? null;
+  const canEnterDevelopment = Boolean(r1) && (completion ? completion.ready : true);
+  const semanticReview = board?.semantic_review ?? null;
+  const semanticStatus = String(semanticReview?.semantic_status || semanticReview?.status || '');
+  const semanticRisks = Array.isArray(semanticReview?.risks) ? semanticReview!.risks! : [];
+  const semanticRiskIds = semanticRisks.map((_, index) => `SR-${String(index + 1).padStart(2, '0')}`);
+  const acceptedRiskIds = new Set(
+    completion?.semantic_review?.accepted_risk_ids
+    ?? board?.semantic_risk_acceptance?.accepted_risk_ids
+    ?? []
+  );
+  const remainingRiskIds = completion?.semantic_review?.remaining_risk_ids
+    ?? semanticRiskIds.filter((id) => !acceptedRiskIds.has(id));
+  const semanticPending = Boolean(semanticReview && semanticStatus !== 'PASSED' && semanticStatus !== 'pass');
   const requirementSections = new Map(specification?.requirements.sections
     .flatMap((section) => section.sections)
     .filter((section) => section.requirement_id)
@@ -251,7 +407,7 @@ export function RequirementsView({
     try {
       if (action === 'refine') await refineDesignContract(apiBase, selectedRunId);
       await reviewDesignSemantics(apiBase, selectedRunId);
-      setNotice('语义评审结果已更新。');
+      setNotice('评审结果已更新。');
     } catch (caught: unknown) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -262,6 +418,39 @@ export function RequirementsView({
         setError((current) => current || (caught instanceof Error ? caught.message : String(caught)));
       }
       setReviewing(null);
+    }
+  };
+
+  const handleAcceptSemanticRisks = async () => {
+    if (!selectedRunId || semanticBusy) return;
+    const riskIds = [...semanticSelection].filter((id) => !acceptedRiskIds.has(id));
+    if (riskIds.length === 0) {
+      setSemanticError('请先勾选要接受的风险。');
+      return;
+    }
+    setSemanticBusy(true);
+    setSemanticError('');
+    try {
+      await acceptSemanticRisks(apiBase, selectedRunId, {
+        risk_ids: riskIds,
+        reason: semanticReason.trim(),
+      });
+      const [detailData, reviewData, interventionData] = await Promise.all([
+        getDiscussionRun(apiBase, selectedRunId),
+        getSpecificationReview(apiBase, selectedRunId),
+        getInterventionLog(apiBase, selectedRunId).catch(() => ({ run_id: selectedRunId, interventions: [] as InterventionEntry[] })),
+      ]);
+      setDetail(detailData.run);
+      setPrd(reviewData.prd);
+      setReview(reviewData);
+      setInterventions(interventionData.interventions ?? []);
+      setSemanticSelection(new Set());
+      setSemanticReason('');
+      setNotice(`已接受 ${riskIds.length} 条风险；修改需求后需要重新确认。`);
+    } catch (caught: unknown) {
+      setSemanticError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSemanticBusy(false);
     }
   };
 
@@ -314,7 +503,7 @@ export function RequirementsView({
       setDetail(result.run);
       setPrd(result.prd);
       setEditor(null);
-      setNotice(`修改已保存为 r${result.prd.revision}，旧设计评审已失效。`);
+      setNotice(`修改已保存为 r${result.prd.revision}。之前的设计与风险确认需要重新生成。`);
       const latest = await getSpecificationReview(apiBase, selectedRunId);
       setReview(latest);
     } catch (caught: unknown) {
@@ -331,7 +520,6 @@ export function RequirementsView({
           <h2>需求与方案</h2>
           <p>把讨论结果整理成可阅读、可修改、可下载的产品需求文档。</p>
         </div>
-        <div className="source-note sim">当前是演示快照，不包含真实讨论。切换到「真实接口」即可查看项目需求文档。</div>
         <div className="prd-empty-guide">
           <h3>三步得到你的需求文档</h3>
           <ol>
@@ -362,13 +550,31 @@ export function RequirementsView({
           {runs.map((run) => <option key={run.run_id} value={run.run_id}>{run.idea} · {run.run_id}</option>)}
         </select>
         {selectedRunId && detail && (
-          <button type="button" className="btn" onClick={() => onCreateTaskRun(selectedRunId)} disabled={!r1} title={r1 ? '使用当前已确认需求进入开发阶段' : '生成需求定稿后才能进入开发'}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onCreateTaskRun(selectedRunId)}
+            disabled={!canEnterDevelopment}
+            title={!r1 ? '生成需求定稿后才能进入开发' : !canEnterDevelopment ? '仍有待处理问题或阻断项，处理后才能进入开发' : '使用当前已确认需求进入开发阶段'}
+          >
             进入开发阶段
           </button>
         )}
       </div>
 
       {error && <div className="alert error" role="alert"><strong>操作未完成：</strong>{error}</div>}
+      {completion && (
+        <div className={`alert ${completion.ready ? 'success-alert' : 'blocked'}`} role="status">
+          <strong>{completion.ready ? '满足进入开发条件' : '尚未满足进入开发条件'}</strong>
+          {!completion.ready && (
+            <ul className="plain-list">
+              {completion.blockers?.map((item, index) => <li key={index}>{item.message}</li>)}
+            </ul>
+          )}
+          {(completion.accepted_items?.length ?? 0) > 0 && <span> 用户接受保留：{completion.accepted_items?.length} 项。</span>}
+          {(completion.deferred_items?.length ?? 0) > 0 && <span> 暂缓待办：{completion.deferred_items?.length} 项。</span>}
+        </div>
+      )}
       {notice && (
         <div className="alert success-alert prd-notice" role="status">
           <span>{notice}</span>
@@ -381,7 +587,7 @@ export function RequirementsView({
         <>
           <nav className="prd-tabs" aria-label="需求与方案内容导航">
             <button type="button" className={activeTab === 'document' ? 'active' : ''} aria-current={activeTab === 'document' ? 'page' : undefined} onClick={() => setActiveTab('document')}>需求文档 <span>{prd.requirements.length}</span></button>
-            <button type="button" className={activeTab === 'discussion' ? 'active' : ''} aria-current={activeTab === 'discussion' ? 'page' : undefined} onClick={() => setActiveTab('discussion')}>讨论证据 <span>{board?.claims?.length ?? 0}</span></button>
+            <button type="button" className={activeTab === 'discussion' ? 'active' : ''} aria-current={activeTab === 'discussion' ? 'page' : undefined} onClick={() => setActiveTab('discussion')}>讨论过程 <span>{board?.claims?.length ?? 0}</span></button>
             <button type="button" className={activeTab === 'design' ? 'active' : ''} aria-current={activeTab === 'design' ? 'page' : undefined} onClick={() => setActiveTab('design')}>设计规格 <span>{specification?.design ? '已生成' : '待生成'}</span></button>
           </nav>
 
@@ -518,11 +724,11 @@ export function RequirementsView({
                 </section>
                 <section>
                   <h3>当前状态</h3>
-                  <dl className="kv"><dt>文档状态</dt><dd>{statusLabel(prd.status)}</dd><dt>当前版本</dt><dd>r{prd.revision}</dd><dt>确认方式</dt><dd>{prd.confirmed_by.includes('user') ? '用户确认修订' : prd.confirmed_by.length ? `${prd.confirmed_by.length} 位评审达成一致` : '待确认'}</dd><dt>最后更新</dt><dd>{prd.edited_at || prd.updated_at || '未记录'}</dd></dl>
+                  <dl className="kv"><dt>文档状态</dt><dd>{statusLabel(prd.status)}</dd><dt>当前版本</dt><dd>r{prd.revision}</dd><dt>确认方式</dt><dd>{prd.confirmed_by.includes('user') ? '用户确认修订' : prd.confirmed_by.length ? `${prd.confirmed_by.length} 位评审达成一致` : '待确认'}</dd><dt>最后更新</dt><dd>{formatDateTime(prd.edited_at || prd.updated_at)}</dd></dl>
                 </section>
                 <details className="prd-versions" open={prd.versions.length > 1}>
                   <summary>版本记录 <span>{prd.versions.length}</span></summary>
-                  <ol>{prd.versions.map((version, index) => <li key={`${version.revision}-${version.r1_id || index}`}><div><strong>r{version.revision}</strong><span className={index === 0 ? 'current-version' : ''}>{index === 0 ? '当前' : '历史'}</span></div><p>{version.note || '版本快照'}</p><small>{sourceLabel(version.generation_source)} · {version.edited_at || '时间未记录'}</small>{version.r1_id && <code>{version.r1_id}</code>}</li>)}</ol>
+                  <ol>{prd.versions.map((version, index) => <li key={`${version.revision}-${version.r1_id || index}`}><div><strong>r{version.revision}</strong><span className={index === 0 ? 'current-version' : ''}>{index === 0 ? '当前' : '历史'}</span></div><p>{version.note || '版本记录'}</p><small>{sourceLabel(version.generation_source)} · {formatDateTime(version.edited_at)}</small>{version.r1_id && <code>{version.r1_id}</code>}</li>)}</ol>
                 </details>
               </aside>
             </div>
@@ -538,14 +744,14 @@ export function RequirementsView({
               </div>
 
               <section className="requirement-section">
-                <div className="prd-section-heading"><div><h3>四个角色的独立观点</h3><p>这些观点是方案的证据来源，不是 PRD 正文。</p></div></div>
+                <div className="prd-section-heading"><div><h3>四个角色的独立观点</h3><p>这些观点是方案的依据来源，不属于需求文档正文。</p></div></div>
                 {board?.claims?.length ? <div className="discussion-card-grid">{board.claims.map((claim) => <article className="discussion-card" key={claim.claim_id}><span>{claim.role}</span><h4>{claim.claim}</h4><p>{claim.reason || '未记录理由'}</p>{claim.evidence && <small>依据：{claim.evidence}</small>}</article>)}</div> : <p className="empty-state">尚未进行独立发散。</p>}
               </section>
 
               <section className="requirement-section">
                 <h3>异议与决定</h3>
                 <div className="requirement-grid">
-                  <div><b>异议处理</b>{board?.objections?.length ? <ul>{board.objections.map((item) => <li key={item.objection_id}><strong>{item.objection_id} · {item.content}</strong><br />{item.status || '未记录状态'}{item.response ? ` · ${item.response}` : ''}</li>)}</ul> : <p>暂无异议记录。</p>}</div>
+                  <div><b>异议处理</b>{board?.objections?.length ? <ul>{board.objections.map((item) => <li key={item.objection_id}><strong>{item.objection_id} · {item.content}</strong><br />{OBJECTION_STATUS_LABEL[item.status ?? ''] ?? item.status ?? '未记录状态'}{item.response ? ` · ${item.response}` : ''}{item.verification_needed ? <><br /><span className="muted">待验证：{item.verification_needed}</span></> : null}</li>)}</ul> : <p>暂无异议记录。</p>}</div>
                   <div><b>讨论决定</b>{board?.decisions?.length ? <ul>{board.decisions.map((item, index) => <li key={item.decision_id ?? index}>{item.decided_by ? `${item.decided_by}：` : ''}{item.content}{item.response && <><br />回应：{item.response}</>}</li>)}</ul> : <p>暂无决定记录。</p>}</div>
                 </div>
               </section>
@@ -557,14 +763,14 @@ export function RequirementsView({
               </section>
 
               <section className="requirement-section">
-                <h3>讨论演化与质量评分</h3>
+                <h3>讨论过程与质量评分</h3>
                 <div className="requirement-grid">
                   <div><b>观点与异议变化</b>{visualization?.visual_history.length ? <ul className="plain-list">{visualization.visual_history.map((item) => <li key={item.change_id}><strong>{item.change_id} · {item.action}</strong>：{item.reason || '未记录原因'}<br /><span className="muted">观点 +{item.added_claims?.length ?? 0} / -{item.removed_claims?.length ?? 0}；异议 +{item.added_objections?.length ?? 0} / -{item.removed_objections?.length ?? 0}</span></li>)}</ul> : <p>尚未记录变化。</p>}</div>
                   <div><b>质量评分（每项 5 分）</b>{visualization?.scorecard.length ? <ul className="plain-list">{visualization.scorecard.map((item, index) => <li key={`${item.stage}-${item.dimension}-${index}`}><strong>{item.stage} · {item.dimension}：{item.score}/5</strong><br /><span className="muted">{item.reason}</span></li>)}</ul> : <p>尚未执行共识评分。</p>}</div>
-                  <div><b>动态澄清历史</b>{visualization?.clarification_history.length ? <ul className="plain-list">{visualization.clarification_history.map((item) => <li key={item.round}><strong>第 {item.round} 轮 · {item.generation_source || '来源未记录'}</strong><br />回答：{item.answer || '本轮仅生成问题'}<br />问题：{item.questions.join('；') || '无'}</li>)}</ul> : <p>尚未发起动态澄清。</p>}</div>
+                  <div><b>追问与回答记录</b>{visualization?.clarification_history.length ? <ul className="plain-list">{visualization.clarification_history.map((item) => <li key={item.round}><strong>第 {item.round} 轮 · {item.generation_source || '来源未记录'}</strong><br />回答：{item.answer || '本轮仅生成问题'}<br />问题：{item.questions.join('；') || '无'}</li>)}</ul> : <p>尚未发起动态澄清。</p>}</div>
                 </div>
               </section>
-              {detail.failure && <div className="alert error">讨论失败：{detail.failure.message || '未知原因'}（{detail.failure.stage || detail.stage}）</div>}
+              {detail.failure && <div className="alert error">讨论失败：{detail.failure.message || '未知原因'}（{narrativeForDiscussionStage(detail.failure.stage || detail.stage)}）</div>}
             </div>
           )}
 
@@ -572,18 +778,129 @@ export function RequirementsView({
             <div className="prd-secondary-view">
               {specification?.design ? (
                 <>
+                  {semanticPending && semanticRisks.length > 0 && (
+                    <section className="card semantic-risk-panel" aria-label="风险确认">
+                      <div className="card-head">
+                        <div>
+                          <h3>风险确认</h3>
+                          <p>
+                            以下风险需要你逐条确认：勾选并接受，或先重新细化 / 重新评审。
+                            未确认前不能进入开发；修改需求后需要重新确认。
+                          </p>
+                        </div>
+                        <span className={`badge ${remainingRiskIds.length === 0 ? 'ready' : 'local'}`}>
+                          {acceptedRiskIds.size} / {semanticRisks.length} 已确认
+                        </span>
+                      </div>
+                      <ul className="semantic-risk-list">
+                        {semanticRisks.map((risk, index) => {
+                          const riskId = semanticRiskIds[index];
+                          const accepted = acceptedRiskIds.has(riskId);
+                          return (
+                            <li key={riskId} className={accepted ? 'accepted' : ''}>
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  checked={accepted || semanticSelection.has(riskId)}
+                                  disabled={accepted || semanticBusy}
+                                  onChange={(event) => {
+                                    setSemanticError('');
+                                    setSemanticSelection((current) => {
+                                      const next = new Set(current);
+                                      if (event.target.checked) next.add(riskId);
+                                      else next.delete(riskId);
+                                      return next;
+                                    });
+                                  }}
+                                />
+                                <div>
+                                  <div className="semantic-risk-head">
+                                    <strong>{riskId}</strong>
+                                    {accepted && <span className="badge ready">已接受</span>}
+                                  </div>
+                                  <p>{semanticRiskText(risk)}</p>
+                                </div>
+                              </label>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      {remainingRiskIds.length > 0 ? (
+                        <>
+                          <div className="semantic-risk-toolbar">
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={semanticBusy}
+                              onClick={() => setSemanticSelection(new Set(remainingRiskIds))}
+                            >
+                              全选未确认风险（{remainingRiskIds.length}）
+                            </button>
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={semanticBusy || semanticSelection.size === 0}
+                              onClick={() => setSemanticSelection(new Set())}
+                            >
+                              清空选择
+                            </button>
+                          </div>
+                          <div className="semantic-risk-accept">
+                            <label className="field">
+                              <span>接受理由（选填）</span>
+                              <textarea
+                                rows={2}
+                                value={semanticReason}
+                                disabled={semanticBusy}
+                                placeholder="说明为什么接受这些风险、影响范围以及后续如何验证"
+                                onChange={(event) => setSemanticReason(event.target.value)}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              className="btn primary"
+                              disabled={semanticBusy || semanticSelection.size === 0}
+                              onClick={() => void handleAcceptSemanticRisks()}
+                            >
+                              {semanticBusy ? '正在保存…' : `接受所选风险（${semanticSelection.size}）`}
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <p className="muted">全部风险已确认接受；修改需求或设计后需要重新确认。</p>
+                      )}
+                      {semanticError && <p className="alert error" role="alert">{semanticError}</p>}
+                    </section>
+                  )}
                   <div className="btn-row design-review-panel">
                     <button type="button" className="btn" onClick={() => void handleDesignReview('refine')} disabled={Boolean(reviewing) || !r1}>
-                      {reviewing === 'refine' ? '正在细化与复审…' : '细化契约并复审'}
+                      {reviewing === 'refine' ? '正在细化与复审…' : '细化设计并复审'}
                     </button>
                     <button type="button" className="btn" onClick={() => void handleDesignReview('review')} disabled={Boolean(reviewing) || !r1}>
-                      {reviewing === 'review' ? '正在评审…' : '重新执行语义评审'}
+                      {reviewing === 'review' ? '正在评审…' : '重新评审'}
                     </button>
                   </div>
                   <SpecificationDocumentView key={specification.design.filename} doc={specification.design} kind="设计规格" />
                 </>
               ) : <p className="empty-state">确认需求后可查看设计规格。</p>}
             </div>
+          )}
+          {interventions.length > 0 && (
+            <details className="card intervention-log">
+              <summary>操作记录（{interventions.length}）</summary>
+              <ul className="intervention-list">
+                {[...interventions].reverse().map((item) => (
+                  <li key={`${item.sequence}-${item.type}`}>
+                    <time>{formatDateTime(item.time)}</time>
+                    <div>
+                      <strong>{item.title || item.type}</strong>
+                      {item.detail && <p>{item.detail}</p>}
+                      {item.reason && <small>理由：{item.reason}</small>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </>
       )}

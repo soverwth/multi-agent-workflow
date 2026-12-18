@@ -28,7 +28,6 @@ export function VersionChain({ meta, sourceLabel }: Props) {
     { label: '设计规格', value: meta.contract_version },
     { label: '开发计划', value: meta.plan_version },
     { label: '本次运行', value: meta.run_id },
-    { label: '版本存档', value: meta.input_snapshot ? meta.input_snapshot.slice(0, 12) : null },
   ];
 
   return (

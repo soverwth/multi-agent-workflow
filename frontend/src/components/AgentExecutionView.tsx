@@ -13,6 +13,7 @@ import {
   narrativeForEvent,
   narrativeForStatus,
 } from '../constants/naturalLanguage';
+import { agentLabel, blockName, capabilityLabel } from '../constants/agentLabels';
 import { statusColors, statusLabels } from '../constants/status';
 import type { DataSource, Task } from '../types/task';
 
@@ -70,30 +71,23 @@ function groupByAgent(tasks: Task[], events: ActivityEvent[]): AgentGroup[] {
   return [...byName.values()].sort((left, right) => right.tasks.length - left.tasks.length);
 }
 
-export function AgentExecutionView({ tasks, events, source, onSelectTask }: Props) {
+export function AgentExecutionView({ tasks, events, onSelectTask }: Props) {
   const groups = useMemo(() => groupByAgent(tasks, events), [tasks, events]);
   const totalLogs = events.length;
 
   return (
-    <div className="stage-panel agents-stage">
+    <div className="agents-stage">
       <div className="stage-panel-head">
-        <h2>06 · Agent 执行中心</h2>
+        <h2>智能体执行中心</h2>
         <p>
-          按执行角色汇总任务：当前任务、真实事件日志、测试结果与异常信息都来自后端快照。
-          点击任务可回到「编排与执行」查看完整详情。
+          按智能体汇总当前任务、日志、测试结果与异常。点击任务可回到「编排与执行」查看详情。
+          共 {totalLogs} 条记录、{groups.length} 个智能体。
         </p>
-      </div>
-
-      <div className={`source-note ${source === 'real' ? 'real' : 'sim'}`}>
-        {source === 'real'
-          ? '真实数据：角色由 role_id 得出，日志由 /events 事件流得出。'
-          : '演示数据：来自真实编排器生成的本地快照，不是实时执行。'}
-        <span>共 {totalLogs} 条事件、{groups.length} 个执行角色。</span>
       </div>
 
       {tasks.length === 0 ? (
         <div className="stage-card">
-          <p>尚未加载任务运行。请到「编排与执行」输入运行编号，或先创建一个项目。</p>
+          <p>尚未加载任务。请到「编排与执行」加载运行，或先创建一个项目。</p>
         </div>
       ) : (
         <div className="agent-groups">
@@ -116,12 +110,14 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
               <section className="agent-group" key={group.name}>
                 <header className="agent-group-head">
                   <div>
-                    <h3>{group.name}</h3>
-                    <p>
-                      {[group.capability && `能力 ${group.capability}`, group.block && `归属 ${group.block}`]
-                        .filter(Boolean)
-                        .join(' · ') || '未登记能力信息'}
-                    </p>
+                    <h3>{agentLabel(group.name)}</h3>
+                    {[capabilityLabel(group.capability), blockName(group.block)].filter(Boolean).length > 0 && (
+                      <p>
+                        {[capabilityLabel(group.capability), blockName(group.block)]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
                   </div>
                   <div className="agent-group-stats">
                     <span>{group.tasks.length} 个任务</span>
@@ -144,9 +140,9 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
 
                 <div className="agent-columns">
                   <div className="agent-column">
-                    <h4>执行日志（最近事件）</h4>
+                    <h4>最近日志</h4>
                     {group.logs.length === 0 ? (
-                      <p className="empty-state">该角色暂无事件日志</p>
+                      <p className="empty-state">暂无日志</p>
                     ) : (
                       <ul className="agent-log">
                         {group.logs.slice(0, 8).map((event) => (
@@ -163,7 +159,7 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
                   <div className="agent-column">
                     <h4>测试结果</h4>
                     {evidences.length === 0 && requiredTests.length === 0 ? (
-                      <p className="empty-state">该角色暂无测试证据</p>
+                      <p className="empty-state">暂无测试结果</p>
                     ) : (
                       <>
                         <ul className="agent-evidence">
@@ -178,19 +174,19 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
                           ))}
                         </ul>
                         {requiredTests.length > 0 && (
-                          <p className="hint">规定测试编号：{requiredTests.slice(0, 12).join('、')}</p>
+                          <p className="hint">要求测试：{requiredTests.slice(0, 12).join('、')}</p>
                         )}
                       </>
                     )}
                     {reviews.length > 0 && (
-                      <p className="hint">质量门结论：{reviews.map((task) => task.review?.decision).join('、')}</p>
+                      <p className="hint">验收结论：{reviews.map((task) => task.review?.decision === 'approved' ? '通过' : task.review?.decision === 'rejected' ? '未通过' : task.review?.decision).join('、')}</p>
                     )}
                   </div>
 
                   <div className="agent-column">
                     <h4>异常与缺陷</h4>
                     {problems.length === 0 ? (
-                      <p className="empty-state">该角色暂无异常记录</p>
+                      <p className="empty-state">暂无异常</p>
                     ) : (
                       <ul className="agent-problems">
                         {problems.slice(0, 6).map((task) => (

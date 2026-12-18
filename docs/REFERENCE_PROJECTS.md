@@ -9,7 +9,7 @@
 | 项目 | 值 |
 |---|---|
 | 仓库 | https://github.com/cocoliler/SE-lib |
-| 本地检出 | `D:\School\SE-lib`（HEAD `699d136`，2026-11-19，与远端 main 一致） |
+| 检出版本 | HEAD `699d136`（2026-11-19，与远端 main 一致） |
 | 实际产品名 | **FlowStudio** |
 | 自述定位 | 「通用可定制的智能软件工程工作流平台」 |
 | 后端 | FastAPI + Pydantic + SQLAlchemy + Alembic |

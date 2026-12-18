@@ -1,23 +1,30 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+// 开发代理的后端地址可配置：默认仍指向 B02 的 7100，旧启动方式不变。
+// 使用 7101 等端口时只需设置 WORKBENCH_API_PORT=7101，三处代理同时生效。
+const backendHost = process.env.WORKBENCH_API_HOST || '127.0.0.1'
+const backendPort = Number(process.env.WORKBENCH_API_PORT || 7100)
+const apiTarget = `http://${backendHost}:${backendPort}`
+const wsTarget = `ws://${backendHost}:${backendPort}`
+const devPort = Number(process.env.WORKBENCH_DEV_PORT || 5173)
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
-  // 可选的独立 Vite 热更新模式：前端仍通过相对地址访问 API，
-  // 开发服务器把请求转发到 B02 的唯一后端端口。
   server: {
+    port: devPort,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:7100',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/preview': {
-        target: 'http://127.0.0.1:7100',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://127.0.0.1:7100',
+        target: wsTarget,
         ws: true,
       },
     },

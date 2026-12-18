@@ -10,14 +10,19 @@ import { ProjectOverview, type CurrentProject } from './components/ProjectOvervi
 import { RequirementsView } from './components/RequirementsView';
 import { RoundTableView } from './components/RoundTableView';
 import { SpecificationDocumentView } from './components/SpecificationDocumentView';
+import { DisambiguationPanel } from './components/DisambiguationPanel';
 import { StageNav } from './components/StageNav';
 import { STAGE_TITLES, type StageKey } from './constants/stages';
+import { canReconsiderDiscussion } from './constants/discussion';
 import { TaskDetailPanel } from './components/TaskDetailPanel';
+import { TaskDecompositionView } from './components/TaskDecompositionView';
 import { TaskTimeline } from './components/TaskTimeline';
 import { TimelineView } from './components/TimelineView';
 import { VersionChain } from './components/VersionChain';
 import { ALL_STATUSES, statusColors, statusLabels } from './constants/status';
 import {
+  controlTaskRun,
+  createProgramRun,
   createTaskRunFromDiscussion,
   createTaskRunFromPlan,
   createTaskRunFromSpec,
@@ -32,25 +37,39 @@ import {
 } from './api/taskRunApi';
 import {
   advanceDiscussion,
+  appendDiscussion,
   confirmDiscussionByConsensus,
+  continueDiscussionWithIssues,
   createDiscussionRun,
+  deliveryPackageUrl,
+  packageDelivery,
   getDesignSpec,
   getDiscussionRun,
   getSpecificationReview,
   listMessages,
+  listTaskRuns,
   recoverDiscussion,
   sendMessage,
   sendRoundtableAction,
   stepDiscussion,
+  updateDiscussionMaxRounds,
+  type AppendDiscussionPayload,
+  type ContinueWithIssuesPayload,
   type ConversationMessage,
   type DiscussionMessageRequest,
+  type DeliveryPackageResult,
   type DiscussionRun,
+  type HistoryRecordRef,
   type SpecificationReview,
+  type TaskRunSummary,
 } from './api/workbenchApi';
 import { useTaskRun } from './hooks/useTaskRun';
 import { useObservation } from './hooks/useObservation';
 import type { DataSource, Task } from './types/task';
+import { blockName } from './constants/agentLabels';
+import { formatDateTime, narrativeForDiscussionStage, narrativeForDiscussionStatus, narrativeForStatus } from './constants/naturalLanguage';
 import { reapplyPlanDraft } from './utils/reapplyPlanDraft';
+import { taskDraftShape, type TaskContent } from './utils/taskPlanFields';
 import {
   exportDefects,
   exportObservationSnapshot,
@@ -77,7 +96,7 @@ const TaskGraph = lazy(() => import('./components/TaskGraph').then(({ TaskGraph 
 const AGENT_ROLES = ['产品经理', '用户研究员', '技术架构师', '质疑者'];
 
 type ReportEvent = Pick<RunEvent, 'sequence' | 'type' | 'task_id' | 'occurred_at'> & { event_id?: string };
-type PlanView = 'dag' | 'gantt' | 'timeline' | 'activity';
+type PlanView = 'decomposition' | 'dag' | 'gantt' | 'timeline' | 'activity';
 type PlanConflict = { error: PlanRevisionConflict; planId: string; base: Task[] };
 
 function eventLogs(events: ReportEvent[]): LogEntry[] {
@@ -118,11 +137,12 @@ function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
   // 默认停留在「编排与执行」：保留原有工作流监控、DAG 与调试入口。
-  const [stage, setStage] = useState<StageKey>('orchestrate');
+  const [stage, setStage] = useState<StageKey>('overview');
   const [planView, setPlanView] = useState<PlanView>('dag');
   const [draftTasks, setDraftTasks] = useState<Task[] | null>(null);
   const [savingPlan, setSavingPlan] = useState(false);
   const [planNotice, setPlanNotice] = useState<string | null>(null);
+  const [pendingPlan, setPendingPlan] = useState<{ fromPlanId: string; planId: string; revision: number } | null>(null);
   const [planConflict, setPlanConflict] = useState<PlanConflict | null>(null);
   const [rebaseError, setRebaseError] = useState<string | null>(null);
   const [rebasing, setRebasing] = useState(false);
@@ -137,16 +157,29 @@ function App() {
   const [apiBase, setApiBase] = useState(DEFAULT_API_BASE);
   const [runIdInput, setRunIdInput] = useState('TASK-RUN-DEMO');
   const [submittedRunId, setSubmittedRunId] = useState('');
+  const [deliveryRuns, setDeliveryRuns] = useState<TaskRunSummary[]>([]);
+  const [programBusy, setProgramBusy] = useState(false);
+  const [programError, setProgramError] = useState<{ runId: string; message: string } | null>(null);
+  const [drivePending, setDrivePending] = useState<'step' | 'run' | null>(null);
 
   // 第二阶段入口：设计规格 → PM Agent → 编排器
   const [specPath, setSpecPath] = useState('b01-spec-planner/docs/fixtures/campus-lost-found.spec.json');
   const [decompositionMode, setDecompositionMode] = useState<'base' | 'enhanced' | 'hybrid'>('base');
   const [decompositionNotice, setDecompositionNotice] = useState<DecompositionMeta | null>(null);
+  const [deliveryType, setDeliveryType] = useState<'single-page' | 'full-web-project'>('single-page');
+  const [bridgeDeliveryType, setBridgeDeliveryType] = useState<'single-page' | 'full-web-project'>('single-page');
   const [launching, setLaunching] = useState(false);
+
+  // DEL-02/03：前端构建版本与交付动作状态
+  const [deliveryBusy, setDeliveryBusy] = useState('');
+  const [deliveryError, setDeliveryError] = useState('');
+  const [packageInfo, setPackageInfo] = useState<{ runId: string; result: DeliveryPackageResult } | null>(null);
+  const [copiedPath, setCopiedPath] = useState('');
 
   // 第一阶段：用户想法 → 讨论 → R1
   const [discussionIdea, setDiscussionIdea] = useState('');
   const [discussionConstraints, setDiscussionConstraints] = useState('');
+  const [discussionMaxRounds, setDiscussionMaxRounds] = useState(2);
   const [discussion, setDiscussion] = useState<DiscussionRun | null>(null);
   const [discussionBusy, setDiscussionBusy] = useState(false);
   const [discussionRunId, setDiscussionRunId] = useState('');
@@ -158,6 +191,7 @@ function App() {
   const [sourceRunId, setSourceRunId] = useState('');
   const [designSpec, setDesignSpec] = useState<Record<string, unknown> | null>(null);
   const [loadedSpecification, setLoadedSpecification] = useState<SpecificationReview | null>(null);
+  const [specDesign, setSpecDesign] = useState<Record<string, unknown> | null>(null);
   const [specLoading, setSpecLoading] = useState(false);
   const specification = loadedSpecification?.run_id === sourceRunId.trim() ? loadedSpecification : null;
   const designSource = designSpec?.phase1_source as { run_id?: string } | undefined;
@@ -169,7 +203,11 @@ function App() {
   const [llmApiKey, setLlmApiKey] = useState('');
   const [llmBaseUrl, setLlmBaseUrl] = useState('https://api.deepseek.com');
   const [llmModel, setLlmModel] = useState('deepseek-chat');
+  const [llmTimeout, setLlmTimeout] = useState('45');
+  const [llmMaxOutput, setLlmMaxOutput] = useState('8192');
+  const [llmExtraBody, setLlmExtraBody] = useState('{}');
   const [llmSaving, setLlmSaving] = useState(false);
+  const [llmConfigError, setLlmConfigError] = useState('');
 
   const isReal = source === 'real';
   const real = useTaskRun({
@@ -178,12 +216,12 @@ function App() {
     enabled: isReal,
     pollIntervalMs: isReal ? 3000 : 0,
   });
+  const { reload: reloadTaskRun } = real;
   const hasCurrentRun = Boolean(submittedRunId && real.meta?.run_id === submittedRunId);
   const taskRunStatus = hasCurrentRun ? real.meta?.status : undefined;
   const executionMode = hasCurrentRun ? real.meta?.execution_mode : undefined;
   const taskRunActive = taskRunStatus === 'RUNNING' || taskRunStatus === 'READY';
   const taskRunPaused = taskRunStatus === 'PAUSED';
-  const canDriveTaskRun = isReal && taskRunActive && !real.loading && !real.controlPending;
   const canStopTaskRun = isReal && (taskRunActive || taskRunPaused) && !real.controlPending;
   const sourceDiscussionId = hasCurrentRun ? real.meta?.source_discussion_run_id : null;
   const observation = useObservation({
@@ -195,6 +233,15 @@ function App() {
   });
   const observationSampledAt = observation.lastUpdated;
 
+  useEffect(() => {
+    if (stage !== 'delivery' || !isReal) return undefined;
+    const controller = new AbortController();
+    void listTaskRuns(apiBase, controller.signal)
+      .then((data) => { if (!controller.signal.aborted) setDeliveryRuns(data.runs ?? []); })
+      .catch(() => { /* 空状态仍可前往编排与执行加载运行。 */ });
+    return () => controller.abort();
+  }, [apiBase, isReal, stage, submittedRunId]);
+
   const tasks = useMemo<Task[]>(
     () => (isReal ? (hasCurrentRun ? real.tasks : []) : simulation?.tasks ?? []),
     [hasCurrentRun, isReal, real.tasks, simulation],
@@ -203,14 +250,37 @@ function App() {
     () => (isReal ? (hasCurrentRun ? real.meta : null) : simulation?.meta ?? null),
     [hasCurrentRun, isReal, real.meta, simulation],
   );
-  const selectedTask = tasks.find((task) => task.task_id === selectedId) ?? null;
+  const deliveryPackage = isReal && hasCurrentRun ? real.meta?.delivery_package : undefined;
+  const activeProgramTask = executionMode === 'runner'
+    ? tasks.find((task) => task.status === 'RUNNING' || task.status === 'REVIEWING') : undefined;
+  const programInProgress = programBusy || Boolean(activeProgramTask);
+  const programTaskSeconds = activeProgramTask?.started_at && real.lastUpdated
+    ? Math.max(0, Math.floor((Date.parse(real.lastUpdated) - Date.parse(activeProgramTask.started_at)) / 1000)) : null;
+  const hasProgramTask = tasks.some((task) => !task.removed && (task.node_type ?? 'task') === 'task'
+    && (task.write_scope.includes('index.html') || task.write_scope.includes('application.exe')
+      || (task.write_scope.some((item) => item.startsWith('frontend/'))
+        && task.write_scope.some((item) => item.startsWith('backend/')))));
+  const planTasks = draftTasks ?? tasks;
+  const selectedTask = planTasks.find((task) => task.task_id === selectedId) ?? null;
+  const savedToOpen = pendingPlan && pendingPlan.fromPlanId === meta?.plan_id ? pendingPlan : null;
   const dirtyCount = useMemo(() => {
     if (!draftTasks) return 0;
-    const shape = (task: Task) => JSON.stringify([task.goal, task.depends_on]);
-    const base = new Map(tasks.map((task) => [task.task_id, shape(task)]));
-    const changed = draftTasks.filter((task) => base.get(task.task_id) !== shape(task)).length;
+    const base = new Map(tasks.map((task) => [task.task_id, taskDraftShape(task)]));
+    const changed = draftTasks.filter((task) => base.get(task.task_id) !== taskDraftShape(task)).length;
     return changed + tasks.filter((task) => !draftTasks.some((draft) => draft.task_id === task.task_id)).length;
   }, [draftTasks, tasks]);
+  const canDriveTaskRun = isReal && taskRunActive && !real.loading && !real.controlPending
+    && !programBusy && !savingPlan && dirtyCount === 0 && !drivePending;
+  const handleDriveStep = async () => {
+    if (!canDriveTaskRun) return;
+    setDrivePending('step');
+    try { await real.step(); } finally { setDrivePending(null); }
+  };
+  const handleDriveRun = async () => {
+    if (!canDriveTaskRun) return;
+    setDrivePending('run');
+    try { await real.runToCompletion(); } finally { setDrivePending(null); }
+  };
 
 
   const reportLogs = eventLogs(isReal ? real.events : simulation?.events ?? []);
@@ -233,6 +303,9 @@ function App() {
         setLlmConfig(config);
         setLlmBaseUrl(config.base_url);
         setLlmModel(config.model);
+        setLlmTimeout(String(config.timeout_seconds ?? 45));
+        setLlmMaxOutput(String(config.max_output_tokens ?? 8192));
+        setLlmExtraBody(JSON.stringify(config.extra_body ?? {}));
       })
       .catch(() => setLlmConfig(null));
   }, [apiBase]);
@@ -291,8 +364,15 @@ function App() {
   useEffect(() => {
     if (stage !== 'spec' || !hasR1 || discussion?.run_id !== sourceRunId.trim()) return undefined;
     const controller = new AbortController();
-    void getSpecificationReview(apiBase, discussion.run_id, controller.signal)
-      .then((review) => { if (!controller.signal.aborted) setLoadedSpecification(review); })
+    void Promise.all([
+      getSpecificationReview(apiBase, discussion.run_id, controller.signal),
+      getDesignSpec(apiBase, discussion.run_id, controller.signal).catch(() => null),
+    ])
+      .then(([review, design]) => {
+        if (controller.signal.aborted) return;
+        setLoadedSpecification(review);
+        setSpecDesign(design?.design_spec ?? null);
+      })
       .catch(() => { /* “查看规格”可在需要时重试并显示错误。 */ });
     return () => controller.abort();
   }, [apiBase, discussion?.run_id, hasR1, sourceRunId, stage]);
@@ -354,10 +434,10 @@ function App() {
     if (discussion?.blackboard?.r1) set.add('requirements');
     if (meta) set.add('spec');
     if (meta && meta.status === 'SUCCEEDED') set.add('orchestrate');
-    if (tasks.some((task) => task.outputs.length > 0)) set.add('delivery');
+    if (deliveryPackage || (!isReal && tasks.some((task) => task.outputs.length > 0))) set.add('delivery');
     if (activityEvents.length > 0) set.add('observation');
     return set;
-  }, [discussion, meta, tasks, activityEvents.length]);
+  }, [discussion, meta, tasks, activityEvents.length, deliveryPackage, isReal]);
 
   const selectRun = useCallback((key: string) => {
     setSimRunKey(key);
@@ -373,37 +453,53 @@ function App() {
 
   const handleLoadRun = useCallback(() => {
     setSubmittedRunId(runIdInput.trim());
+    setStage((current) => current === 'overview' ? 'orchestrate' : current);
     setSource('real');
     setSelectedId(null);
     setDraftTasks(null);
   }, [runIdInput]);
 
   const handleSavePlan = useCallback(async () => {
-    if (!draftTasks || !meta?.plan_id) {
-      window.alert('当前运行没有可编辑的计划（请先切换到真实接口并加载运行）。');
-      return;
-    }
+    if ((!draftTasks && !savedToOpen) || !meta?.plan_id || savingPlan) return;
+    let savedVersion = savedToOpen;
     setSavingPlan(true);
     setPlanNotice(null);
     setPlanConflict(null);
     setRebaseError(null);
     try {
-      const saved = await patchPlan(apiBase, meta.plan_id, {
-        tasks: draftTasks,
-        reason: '用户在任务图上调整依赖与任务',
-      });
-      setPlanNotice(`已保存为 v${saved.revision}：${saved.plan.plan_version}（旧版本 ${saved.previous_plan_id} 保持不变）`);
-      setDraftTasks((current) => current === draftTasks ? null : current);
+      if (!savedVersion && draftTasks) {
+        const saved = await patchPlan(apiBase, meta.plan_id, {
+          tasks: draftTasks,
+          reason: '用户在工作台调整任务或依赖',
+        });
+        savedVersion = { fromPlanId: meta.plan_id, planId: saved.plan.plan_id, revision: saved.revision };
+        setPendingPlan(savedVersion);
+      }
+      if (!savedVersion) return;
+      const created = await createTaskRunFromPlan(apiBase, savedVersion.planId);
+      setRunIdInput(created.run.run_id);
+      setSubmittedRunId(created.run.run_id);
+      setPendingPlan(null);
+      setDraftTasks(null);
+      setPlanNotice(`已保存为 v${savedVersion.revision}，已打开新版本 ${created.run.plan_version}。`);
     } catch (caught) {
-      if (caught instanceof PlanRevisionConflict) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      if (savedVersion) {
+        setPlanNotice(`已保存为 v${savedVersion.revision}，打开新版本失败。${message}`);
+      } else if (caught instanceof PlanRevisionConflict) {
         setPlanConflict({ error: caught, planId: meta.plan_id, base: tasks });
       } else {
-        setPlanNotice(`保存失败：${caught instanceof Error ? caught.message : String(caught)}`);
+        setPlanNotice(`保存计划失败。${message}`);
       }
     } finally {
       setSavingPlan(false);
     }
-  }, [apiBase, draftTasks, meta, tasks]);
+  }, [apiBase, draftTasks, meta, savedToOpen, savingPlan, tasks]);
+
+  const editTask = useCallback((taskId: string, changes: TaskContent) => {
+    setDraftTasks((draft) => (draft ?? tasks).map((task) => task.task_id === taskId ? { ...task, ...changes } : task));
+    setPlanNotice(null);
+  }, [tasks]);
 
   const handleRebasePlan = useCallback(async () => {
     if (!planConflict || !draftTasks) return;
@@ -421,7 +517,7 @@ function App() {
       setSelectedId(null);
       setDraftTasks(reapplied);
       setPlanConflict(null);
-      setPlanNotice(`已切换到 v${latest.revision}，请检查草稿后保存。`);
+      setPlanNotice(`计划已更新到 v${latest.revision}，请检查修改后保存。`);
     } catch (caught) {
       setRebaseError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -432,7 +528,9 @@ function App() {
   const handleCreateFromSpec = useCallback(async () => {
     setLaunching(true);
     try {
-      const created = await createTaskRunFromSpec({ baseUrl: apiBase, specPath, decompositionMode });
+      const created = await createTaskRunFromSpec({
+        baseUrl: apiBase, specPath, decompositionMode, deliveryType,
+      });
       setDecompositionNotice(created.decomposition_meta || null);
       setRunIdInput(created.run.run_id);
       setSubmittedRunId(created.run.run_id);
@@ -440,12 +538,62 @@ function App() {
       setSelectedId(null);
       setDraftTasks(null);
       setStage('orchestrate');
+      setPlanView('decomposition');
     } catch (caught) {
       window.alert(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setLaunching(false);
     }
-  }, [apiBase, specPath, decompositionMode]);
+  }, [apiBase, specPath, decompositionMode, deliveryType]);
+
+  const activeRunId = submittedRunId || meta?.run_id || '';
+  const previewUrl = meta && 'deliverable_url' in meta ? meta.deliverable_url : null;
+  const packageUrl = meta && 'package_url' in meta ? meta.package_url ?? null : null;
+  const packagePath = meta && 'package_path' in meta ? meta.package_path ?? null : null;
+  const currentPackage = packageInfo?.runId === activeRunId ? packageInfo.result : null;
+  const packageReady = Boolean(currentPackage?.package_url || packageUrl);
+  const packagePathValue = currentPackage?.package_path || packagePath;
+  const packageDetail = [
+    currentPackage?.file_count ? `${currentPackage.file_count} 个文件` : '',
+    typeof currentPackage?.bytes === 'number' ? `${(currentPackage.bytes / 1024).toFixed(1)} KB` : '',
+  ].filter(Boolean).join('，');
+
+  const handlePackageDelivery = useCallback(async () => {
+    if (!activeRunId) {
+      setDeliveryError('请先加载或创建一个任务运行。');
+      return;
+    }
+    setDeliveryBusy('package');
+    setDeliveryError('');
+    try {
+      const result = await packageDelivery(apiBase, activeRunId);
+      setPackageInfo({ runId: activeRunId, result });
+      reloadTaskRun();
+    } catch (caught) {
+      setDeliveryError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setDeliveryBusy('');
+    }
+  }, [apiBase, activeRunId, reloadTaskRun]);
+
+  const copyDeliveryPath = useCallback((path: string) => {
+    const mark = () => {
+      setCopiedPath(path);
+      window.setTimeout(() => setCopiedPath((current) => current === path ? '' : current), 1500);
+    };
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(path).then(mark).catch(() => {});
+    }
+  }, []);
+
+  const handleOpenDeliveryRun = useCallback((runId: string) => {
+    setRunIdInput(runId);
+    setSubmittedRunId(runId);
+    setSource('real');
+    setSelectedId(null);
+    setDraftTasks(null);
+    setStage('delivery');
+  }, []);
 
   /** 从项目总览 / 历史项目进入某个任务运行。 */
   const handleOpenRun = useCallback((runId: string) => {
@@ -457,6 +605,30 @@ function App() {
     setStage('orchestrate');
   }, []);
 
+  const startProgram = async () => {
+    if (!isReal || !hasCurrentRun || !hasProgramTask || !meta?.run_id || programBusy || dirtyCount || savingPlan) return;
+    let target = meta.run_id;
+    setProgramBusy(true);
+    setProgramError(null);
+    try {
+      const { run } = await createProgramRun({ baseUrl: apiBase, runId: target });
+      target = run.run_id;
+      setRunIdInput(target);
+      setSubmittedRunId(target);
+      setSelectedId(null);
+      setDraftTasks(null);
+      if (run.status === 'READY' || run.status === 'RUNNING') {
+        await controlTaskRun({ baseUrl: apiBase, runId: target }, 'run');
+      }
+      reloadTaskRun();
+    } catch (caught) {
+      setProgramError({ runId: target, message: caught instanceof Error ? caught.message : String(caught) });
+      reloadTaskRun();
+    } finally {
+      setProgramBusy(false);
+    }
+  };
+
   /** 从项目总览 / 历史项目进入某次需求讨论。 */
   const handleOpenDiscussion = useCallback((runId: string) => {
     setChatDraft(null);
@@ -466,9 +638,31 @@ function App() {
     setStage('roundtable');
   }, []);
 
+  const handleHistoryDeleted = (entries: HistoryRecordRef[]) => {
+    const deletedDiscussions = new Set(entries.filter((record) => record.kind === 'discussion').map((record) => record.run_id));
+    const deletedTasks = new Set(entries.filter((record) => record.kind === 'task').map((record) => record.run_id));
+    if (deletedDiscussions.has(discussionRunId.trim())) {
+      setDiscussionRunId('');
+      setDiscussion(null);
+      setChatDraft(null);
+      setMessages([]);
+      setWorkbenchError('');
+    }
+    setSourceRunId((current) => deletedDiscussions.has(current.trim()) ? '' : current);
+    setLoadedSpecification((current) => current && deletedDiscussions.has(current.run_id) ? null : current);
+    if (designSource?.run_id && deletedDiscussions.has(designSource.run_id)) setDesignSpec(null);
+    setRunIdInput((current) => deletedTasks.has(current.trim()) ? '' : current);
+    if (deletedTasks.has(submittedRunId)) {
+      setSubmittedRunId('');
+      setSelectedId(null);
+      setDraftTasks(null);
+    }
+  };
+
   const handleSelectSpecificationRun = useCallback((runId: string) => {
     setDiscussionRunId(runId);
     setSourceRunId(runId);
+    setSpecDesign(null);
   }, []);
 
   /** 项目主理人提交想法：真实写入 B02 讨论服务。 */
@@ -507,6 +701,49 @@ function App() {
     }
   }, [apiBase, discussion, refreshMessages]);
 
+  const handleContinueWithIssues = useCallback(async (runId: string, payload: ContinueWithIssuesPayload) => {
+    setDiscussionBusy(true);
+    setWorkbenchError('');
+    try {
+      const continued = await continueDiscussionWithIssues(apiBase, runId, payload);
+      setDiscussion((current) => current?.run_id === runId ? continued.run : current);
+      await refreshMessages();
+    } catch (caught) {
+      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+      throw caught;
+    } finally {
+      setDiscussionBusy(false);
+    }
+  }, [apiBase, refreshMessages]);
+
+  const handleAppendDiscussion = useCallback(async (runId: string, payload: AppendDiscussionPayload) => {
+    setDiscussionBusy(true);
+    setWorkbenchError('');
+    try {
+      const appended = await appendDiscussion(apiBase, runId, payload);
+      setDiscussion((current) => current?.run_id === runId ? appended.run : current);
+      await refreshMessages();
+    } catch (caught) {
+      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+      throw caught;
+    } finally {
+      setDiscussionBusy(false);
+    }
+  }, [apiBase, refreshMessages]);
+
+  const handleUpdateMaxRounds = useCallback(async (runId: string, maxRounds: number) => {
+    setDiscussionBusy(true);
+    setWorkbenchError('');
+    try {
+      const updated = await updateDiscussionMaxRounds(apiBase, runId, maxRounds);
+      setDiscussion((current) => current?.run_id === runId ? updated.run : current);
+    } catch (caught) {
+      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setDiscussionBusy(false);
+    }
+  }, [apiBase]);
+
   async function handleRoundtableSend(runId: string, request: DiscussionMessageRequest) {
     const result = request.action
       ? await sendRoundtableAction(apiBase, runId, request)
@@ -540,7 +777,7 @@ function App() {
     setDiscussionBusy(true);
     setWorkbenchError('');
     try {
-      const created = await createTaskRunFromDiscussion(apiBase, target);
+      const created = await createTaskRunFromDiscussion(apiBase, target, bridgeDeliveryType);
       setDesignSpec(created.source);
       setSourceRunId(target);
       setRunIdInput(created.run.run_id);
@@ -549,12 +786,13 @@ function App() {
       setSelectedId(null);
       setDraftTasks(null);
       setStage('orchestrate');
+      setPlanView('decomposition');
     } catch (caught) {
       setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setDiscussionBusy(false);
     }
-  }, [apiBase, discussion?.run_id, discussionRunId]);
+  }, [apiBase, bridgeDeliveryType, discussion?.run_id, discussionRunId]);
 
   const handleLoadDesignSpec = useCallback(async () => {
     const runId = sourceRunId.trim();
@@ -562,8 +800,12 @@ function App() {
     setSpecLoading(true);
     setWorkbenchError('');
     try {
-      const review = await getSpecificationReview(apiBase, runId);
+      const [review, design] = await Promise.all([
+        getSpecificationReview(apiBase, runId),
+        getDesignSpec(apiBase, runId).catch(() => null),
+      ]);
       setLoadedSpecification(review);
+      setSpecDesign(design?.design_spec ?? null);
     } catch (caught) {
       setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -573,22 +815,41 @@ function App() {
 
   const handleSaveLlmConfig = useCallback(async () => {
     setLlmSaving(true);
-    setWorkbenchError('');
+    setLlmConfigError('');
     try {
+      let extraBody: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(llmExtraBody || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) extraBody = parsed;
+        else throw new Error('不是对象');
+      } catch {
+        throw new Error('高级参数格式不正确，请填写合法的 JSON 对象。');
+      }
+      const timeout = Number(llmTimeout);
+      if (!Number.isFinite(timeout) || timeout < 5 || timeout > 300) {
+        throw new Error('超时必须在 5—300 秒之间');
+      }
+      const maxOutput = Number(llmMaxOutput);
+      if (!Number.isInteger(maxOutput) || maxOutput < 256 || maxOutput > 131072) {
+        throw new Error('最大回复长度必须在 256—131072 之间');
+      }
       const updated = await updateLlmConfig(apiBase, {
         base_url: llmBaseUrl,
         model: llmModel,
-        api_key: llmApiKey,
+        api_key: llmApiKey.trim() || undefined,
         enabled: true,
+        timeout_seconds: timeout,
+        max_output_tokens: maxOutput,
+        extra_body: extraBody,
       });
       setLlmConfig(updated);
       setLlmApiKey('');
     } catch (caught) {
-      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+      setLlmConfigError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setLlmSaving(false);
     }
-  }, [apiBase, llmApiKey, llmBaseUrl, llmModel]);
+  }, [apiBase, llmApiKey, llmBaseUrl, llmExtraBody, llmMaxOutput, llmModel, llmTimeout]);
 
   // 导出上下文在"点击导出时"构造：时间戳必须反映真实导出时刻，
   // 不能在渲染期求值（否则每次重渲染都会变，且违反 React 纯函数约束）。
@@ -619,31 +880,32 @@ function App() {
     ? real.error
       ? '真实接口 · 连接失败'
       : real.connection === 'offline'
-        ? '真实接口 · 已离线（最近快照）'
+        ? '真实接口 · 已离线（显示最近数据）'
         : real.connection === 'degraded'
           ? '真实接口 · 重连中'
           : real.connection === 'syncing'
             ? '真实接口 · 同步中…'
             : '真实接口 · 已同步'
-    : simRunKey === 'large' ? '模拟数据 · 大图基准' : '模拟数据 · 真实编排器产物';
+    : simRunKey === 'large' ? '模拟数据 · 大型任务图' : '模拟数据 · 本地计划样本';
 
   const exportButtons = (withWorkflow: boolean) => (
     <div className="exports">
-      <span className="exports-label">成果导出</span>
-      <button onClick={() => exportSnapshot(tasks, buildExportContext())}>快照 JSON</button>
+      <span className="exports-label">导出</span>
+      <button onClick={() => exportSnapshot(tasks, buildExportContext())}>导出数据</button>
       {withWorkflow && (
         <>
-          <button onClick={() => exportWorkflow(tasks, buildExportContext())}>workflow.json</button>
-          <button onClick={() => exportTaskMarkdown(tasks, buildExportContext())}>task.md</button>
+          <button onClick={() => exportWorkflow(tasks, buildExportContext())}>流程文件 workflow.json</button>
+          <button onClick={() => exportTaskMarkdown(tasks, buildExportContext())}>任务清单 task.md</button>
         </>
       )}
-      <button onClick={() => exportTraceability(tasks, buildExportContext())}>追溯表 CSV</button>
-      <button onClick={() => exportDefects(tasks, buildExportContext())}>缺陷清单</button>
-      <button onClick={() => exportRunReport(tasks, reportLogs, reportAcks, buildExportContext())}>运行报告</button>
+      <button onClick={() => exportTraceability(tasks, buildExportContext())}>导出追溯表</button>
+      <button onClick={() => exportDefects(tasks, buildExportContext())}>导出缺陷清单</button>
+      <button onClick={() => exportRunReport(tasks, reportLogs, reportAcks, buildExportContext())}>导出运行报告</button>
     </div>
   );
 
   const planViewLabel: Record<PlanView, string> = {
+    decomposition: '任务分解',
     dag: '依赖 DAG',
     gantt: '甘特排期',
     timeline: '时间线',
@@ -652,6 +914,105 @@ function App() {
 
   const discussionReady = discussion?.status === 'COMPLETED';
   const atConfirmPoint = discussion?.stage === 'HUMAN_CONFIRMATION';
+  const canRecoverDiscussion = (discussion?.scenario === 'normal' && discussion.status === 'BLOCKED')
+    || canReconsiderDiscussion(discussion, messages);
+
+  const modelSettings = (
+    <details className="card card-pad model-settings" open>
+      <summary className="config-summary">自定义模型设置</summary>
+      <p className="muted">接入你自己的模型服务；不启用时使用本地规则演示。</p>
+      <div className="btn-row model-settings-toolbar">
+        <button type="button" className="btn" onClick={() => {
+          setLlmBaseUrl('https://api.deepseek.com');
+          setLlmModel('deepseek-chat');
+          setLlmTimeout('45');
+          setLlmMaxOutput('8192');
+          setLlmExtraBody('{}');
+        }}>
+          DeepSeek 预设
+        </button>
+        <span role="status" className={'badge ' + (llmConfig?.enabled ? 'ready' : 'local')}>
+          <i />{llmConfig?.enabled ? '已启用 · ' + llmConfig.model : '使用本地规则'}
+        </span>
+      </div>
+      <form className="config-grid" onSubmit={(event) => { event.preventDefault(); void handleSaveLlmConfig(); }}>
+        <label>
+          模型服务地址
+          <input
+            aria-label="模型 API 地址"
+            value={llmBaseUrl}
+            onChange={(event) => setLlmBaseUrl(event.target.value)}
+            placeholder="https://api.deepseek.com"
+            required
+          />
+        </label>
+        <label>
+          模型名称
+          <input
+            aria-label="模型名称"
+            value={llmModel}
+            onChange={(event) => setLlmModel(event.target.value)}
+            placeholder="deepseek-chat"
+            required
+          />
+        </label>
+        <label>
+          访问密钥（API Key）
+          <input
+            aria-label="模型 API Key"
+            type="password"
+            value={llmApiKey}
+            onChange={(event) => setLlmApiKey(event.target.value)}
+            placeholder={llmConfig?.key_configured ? '已配置，输入新的密钥可替换' : '输入 API Key'}
+          />
+        </label>
+        <label>
+          超时时间（秒）
+          <input
+            aria-label="超时（秒）"
+            type="number"
+            min={5}
+            max={300}
+            step="any"
+            value={llmTimeout}
+            onChange={(event) => setLlmTimeout(event.target.value)}
+            required
+          />
+        </label>
+        <label>
+          最大回复长度（token）
+          <input
+            aria-label="最大输出 token"
+            type="number"
+            min={256}
+            max={131072}
+            value={llmMaxOutput}
+            onChange={(event) => setLlmMaxOutput(event.target.value)}
+            title="每次回复最多生成的 token 数"
+            required
+          />
+        </label>
+        <details className="config-advanced">
+          <summary>高级设置（通常不用填）</summary>
+          <label>
+            扩展请求参数（JSON）
+            <input
+              aria-label="扩展请求参数（JSON）"
+              value={llmExtraBody}
+              onChange={(event) => setLlmExtraBody(event.target.value)}
+              placeholder="{}"
+            />
+          </label>
+        </details>
+        {llmConfigError && <div className="alert error config-actions" role="alert">{llmConfigError}</div>}
+        <div className="config-actions">
+          <button type="submit" disabled={llmSaving || (!llmApiKey.trim() && !llmConfig?.key_configured)}>
+            {llmSaving ? '保存中…' : '保存并启用'}
+          </button>
+        </div>
+      </form>
+    </details>
+  );
 
   return (
     <div className="app-shell">
@@ -666,7 +1027,6 @@ function App() {
         <div className="header-crumb" aria-current="page">
           <i>／</i>
           <b>{STAGE_TITLES[stage]}</b>
-          {meta ? <><i>·</i><span className="mono" style={{ fontSize: 11 }}>{meta.plan_version}</span></> : null}
         </div>
 
         <div className="header-right">
@@ -742,7 +1102,8 @@ function App() {
                 selectedRunId={submittedRunId}
                 onOpenRun={handleOpenRun}
                 onOpenDiscussion={handleOpenDiscussion}
-                onCreate={handleCreateDiscussion}
+                onDeleted={handleHistoryDeleted}
+                modelSettings={modelSettings}
               />
             </div>
           )}
@@ -751,17 +1112,14 @@ function App() {
             <div className="stage-panel">
               <div className="stage-panel-head">
                 <h2>项目主理人</h2>
-                <p>
-                  一句话想法交给四个评审角色讨论。推进会由系统自动完成，分歧由评审们辩论；
-                  需求确认由他们互相确认完成——你不需要逐项审批，随时可补充意见。
-                </p>
+                <p>一句话说出想法，四位评审自动讨论、辩论并确认需求。你不需要逐项审批，随时可以补充意见。</p>
               </div>
 
               <section className="card discussion-stage-card">
                 <div className="card-head">
                   <div>
                     <h3>提交想法</h3>
-                    <p>一句话描述你想做的产品。讨论开始后，你随时可以在「需求讨论」页补充想法，流程不会因为等你而暂停。</p>
+                    <p>描述你想做的产品。讨论开始后，可随时在「需求讨论」页补充，流程不会停下来等你。</p>
                   </div>
                   <span className={`badge ${llmConfig?.enabled ? 'ready' : 'local'}`}>
                     <i />{llmConfig?.enabled ? `模型已连接 · ${llmConfig.model}` : '离线演示'}
@@ -788,8 +1146,21 @@ function App() {
                         aria-label="第一阶段约束"
                         value={discussionConstraints}
                         onChange={(event) => setDiscussionConstraints(event.target.value)}
-                        placeholder="例如：首期只做 MVP，不接入支付"
+                        placeholder="例如：首期只做核心功能，不接入支付"
                       />
+                    </div>
+                    <div className="field" style={{ marginTop: 10 }}>
+                      <label htmlFor="discussion-max-rounds">最多讨论几轮（到上限自动停止并列出待处理问题）</label>
+                      <select
+                        id="discussion-max-rounds"
+                        aria-label="讨论轮数上限"
+                        value={discussionMaxRounds}
+                        onChange={(event) => setDiscussionMaxRounds(Number(event.target.value))}
+                      >
+                        {[1, 2, 3, 4, 5].map((value) => (
+                          <option key={value} value={value}>{value} 轮</option>
+                        ))}
+                      </select>
                     </div>
                     <div className="composer-actions">
                       <div className="btn-row">
@@ -800,24 +1171,41 @@ function App() {
                             idea: discussionIdea,
                             constraints: discussionConstraints,
                             scenario: 'normal',
-                            max_rounds: 2,
+                            max_rounds: discussionMaxRounds,
                           })}
                           disabled={discussionBusy || !discussionIdea.trim()}
                         >
                           开始讨论
                         </button>
-                        <button type="button" className="btn" onClick={() => void handleAdvanceDiscussion()} disabled={discussionBusy || !discussion || discussionReady}>
-                          {atConfirmPoint ? '推进讨论' : '运行到下一步'}
+                        <button type="button" className="btn"
+                          onClick={() => void handleAdvanceDiscussion(canRecoverDiscussion ? 'recover' : 'advance')}
+                          disabled={discussionBusy || (!canRecoverDiscussion && discussion?.status !== 'READY')}
+                        >
+                          {canRecoverDiscussion ? '恢复讨论并继续' : atConfirmPoint ? '推进讨论' : '运行到下一步'}
                         </button>
                         <button type="button" className="btn" onClick={() => void handleConfirmDiscussion()} disabled={discussionBusy || !atConfirmPoint}>
                           评审达成一致 → 生成需求定稿
                         </button>
+                        <label className="inline-select">
+                          交付形式
+                          <select
+                            aria-label="交付形式"
+                            value={bridgeDeliveryType}
+                            disabled={discussionBusy}
+                            onChange={(event) => setBridgeDeliveryType(event.target.value as 'single-page' | 'full-web-project')}
+                          >
+                            <option value="single-page">单页网页（预览 + 源码包）</option>
+                            <option value="full-web-project">完整前后端项目</option>
+                          </select>
+                        </label>
                         <button type="button" className="btn primary" onClick={() => void handleBridgeDiscussion()} disabled={discussionBusy || !discussionReady}>
                           进入开发阶段
                         </button>
                       </div>
-                      <span className="composer-hint">
-                        {discussion ? `${discussion.run_id} · ${discussion.stage} · ${discussion.status}` : '尚未创建讨论运行'}
+                      <span className="composer-hint" title={discussion?.run_id}>
+                        {discussion
+                          ? `${narrativeForDiscussionStage(discussion.stage)} · ${narrativeForDiscussionStatus(discussion.status)}`
+                          : '尚未创建讨论'}
                       </span>
                     </div>
                   </div>
@@ -830,8 +1218,8 @@ function App() {
                       </div>
                       <dl className="kv">
                         <dt>需求定稿</dt><dd>{discussion?.blackboard?.r1 ? '已生成' : '未生成'}</dd>
-                        <dt>阶段</dt><dd>{discussion ? discussion.stage : '—'}</dd>
-                        <dt>轮次</dt><dd>{discussion ? `${discussion.round ?? 0} / ${discussion.max_rounds ?? '—'}` : '—'}</dd>
+                        <dt>当前阶段</dt><dd>{discussion ? narrativeForDiscussionStage(discussion.stage) : '—'}</dd>
+                        <dt>讨论轮次</dt><dd>{discussion ? `${discussion.round ?? 0} / ${discussion.max_rounds ?? '—'}` : '—'}</dd>
                         <dt>观点 / 异议</dt><dd>{discussion ? `${discussion.blackboard?.claims?.length ?? 0} / ${discussion.blackboard?.objections?.length ?? 0}` : '—'}</dd>
                       </dl>
                     </section>
@@ -840,7 +1228,7 @@ function App() {
                         <h3>你的补充</h3>
                         <span className="badge neutral">{messages.length} 条</span>
                       </div>
-                      <p className="muted">已收到，会在下一阶段边界应用到讨论中。</p>
+                      <p className="muted">已收到，会带入后续讨论。</p>
                       {messages.length === 0 ? (
                         <p className="empty-state">暂无补充记录</p>
                       ) : (
@@ -848,10 +1236,10 @@ function App() {
                           {messages.slice(-5).reverse().map((message) => (
                             <li key={message.message_id} style={{ marginBottom: 10 }}>
                               <div>{message.content}</div>
-                              <small className="muted">{message.created_at}</small>
+                              <small className="muted">{formatDateTime(message.created_at)}</small>
                               <div>
                                 <span className={`badge ${message.consumed_at ? 'ready' : 'neutral'}`}>
-                                  {message.consumed_at ? `已应用于 ${message.applied_to || '当前阶段'}` : '待下一阶段边界应用'}
+                                  {message.consumed_at ? '已带入后续讨论' : '待处理'}
                                 </span>
                               </div>
                             </li>
@@ -865,13 +1253,13 @@ function App() {
                       </div>
                       <div className="spec-source-row">
                         <input
-                          aria-label="讨论运行编号"
+                          aria-label="讨论编号"
                           value={discussionRunId}
                           onChange={(event) => setDiscussionRunId(event.target.value)}
-                          placeholder="RUN-XXXXXXXXXX"
+                          placeholder="输入讨论编号，如 RUN-XXXX"
                         />
                         <button type="button" onClick={() => void handleBridgeDiscussion(discussionRunId)} disabled={discussionBusy || !discussionRunId.trim()}>
-                          桥接
+                          载入项目
                         </button>
                       </div>
                       <div className="btn-row" style={{ marginTop: 8 }}>
@@ -899,6 +1287,10 @@ function App() {
                 onStep={() => void handleAdvanceDiscussion('step')}
                 onContinue={() => void handleAdvanceDiscussion()}
                 onRecover={() => void handleAdvanceDiscussion('recover')}
+                onContinueWithIssues={handleContinueWithIssues}
+                onUpdateMaxRounds={(maxRounds) => discussion && void handleUpdateMaxRounds(discussion.run_id, maxRounds)}
+                apiBase={apiBase}
+                onAppendDiscussion={handleAppendDiscussion}
                 stepping={discussionBusy}
                 stepError={workbenchError}
                 onOpenRequirements={() => setStage('requirements')}
@@ -925,7 +1317,7 @@ function App() {
               <div className="page-head">
                 <div className="page-head-text">
                   <h2>规格与计划</h2>
-                  <p>审查设计规格，或从已确认的需求基线生成任务计划。</p>
+                  <p>查看设计规格与版本记录，或从已确认的需求生成任务计划。</p>
                 </div>
                 <div className="page-head-actions">
                   <span className={`badge ${llmConfig?.enabled ? 'ready' : 'local'}`}>
@@ -940,16 +1332,16 @@ function App() {
                 <div className="card-head">
                   <div>
                     <h3>设计规格查看</h3>
-                    <p>输入讨论运行编号，即可阅读和下载该版本的设计规格。</p>
+                    <p>输入讨论编号，查看或下载该版本的设计规格。</p>
                   </div>
                 </div>
                 <div className="spec-source-row">
                   <input
-                    aria-label="第一阶段运行编号"
+                    aria-label="讨论编号"
                     value={sourceRunId}
                     disabled={specLoading}
                     onChange={(event) => setSourceRunId(event.target.value)}
-                    placeholder="RUN-XXXXXXXXXX"
+                    placeholder="输入讨论编号，如 RUN-XXXX"
                   />
                   <button type="button" onClick={() => void handleLoadDesignSpec()} disabled={specLoading || !sourceRunId.trim()}>
                     {specLoading ? '读取中…' : '查看规格'}
@@ -957,6 +1349,18 @@ function App() {
                 </div>
                 {specification?.design && (
                   <div className="btn-row specification-actions">
+                    <label className="inline-select">
+                      交付形式
+                      <select
+                        aria-label="交付形式"
+                        value={bridgeDeliveryType}
+                        disabled={discussionBusy}
+                        onChange={(event) => setBridgeDeliveryType(event.target.value as 'single-page' | 'full-web-project')}
+                      >
+                        <option value="single-page">单页网页（预览 + 源码包）</option>
+                        <option value="full-web-project">完整前后端项目</option>
+                      </select>
+                    </label>
                     <button type="button" className="btn primary" disabled={discussionBusy} onClick={() => void handleBridgeDiscussion(specification.run_id)}>
                       为此讨论生成任务计划
                     </button>
@@ -965,62 +1369,54 @@ function App() {
                     </button>
                   </div>
                 )}
-                {specification && !specification.design && <p className="empty-state">该讨论尚未确认 R1。</p>}
+                {specification && !specification.design && <p className="empty-state">该讨论还没有生成需求定稿。</p>}
               </section>
+              {specification?.design && specDesign && (
+                <DisambiguationPanel
+                  apiBase={apiBase}
+                  runId={specification.run_id}
+                  designSpec={specDesign}
+                  onDesignSpecChange={(next) => {
+                    setSpecDesign(next);
+                    if (designSpec?.phase1_source && (designSpec.phase1_source as { run_id?: string }).run_id === specification.run_id) {
+                      setDesignSpec(next);
+                    }
+                  }}
+                />
+              )}
               {specification?.design && <SpecificationDocumentView key={specification.design.filename} doc={specification.design} kind="设计规格" />}
 
               <VersionChain meta={meta} sourceLabel={isReal ? '真实运行' : '模拟运行'} />
-
-              <details className="card card-pad">
-                <summary className="config-summary">模型设置（可选）</summary>
-                <p className="muted" style={{ margin: '6px 0 10px' }}>可接入 DeepSeek 等大模型服务；不配置时，讨论使用本地规则。</p>
-                <div className="config-grid">
-                  <input
-                    aria-label="模型 API 地址"
-                    value={llmBaseUrl}
-                    onChange={(event) => setLlmBaseUrl(event.target.value)}
-                    placeholder="https://api.deepseek.com"
-                  />
-                  <input
-                    aria-label="模型名称"
-                    value={llmModel}
-                    onChange={(event) => setLlmModel(event.target.value)}
-                    placeholder="deepseek-chat"
-                  />
-                  <input
-                    aria-label="模型 API Key"
-                    type="password"
-                    value={llmApiKey}
-                    onChange={(event) => setLlmApiKey(event.target.value)}
-                    placeholder={llmConfig?.key_configured ? '已配置，输入新 Key 可替换' : '输入 API Key'}
-                  />
-                  <button type="button" onClick={() => void handleSaveLlmConfig()} disabled={llmSaving || !llmApiKey.trim()}>
-                    {llmSaving ? '保存中…' : '保存并启用'}
-                  </button>
-                </div>
-              </details>
 
               <details className="card spec-import">
                 <summary>导入已有规格生成计划</summary>
                 <div className="spec-launch-bar">
                   <div>
-                    <strong>第二阶段入口：设计规格 → PM Agent → 编排器</strong>
-                    <span>输入规格路径后创建真实任务运行，可逐步执行或运行至完成。</span>
+                    <strong>从设计规格直接生成任务计划</strong>
+                    <span>填写规格文件路径，生成后可逐步执行或一次跑完。</span>
                   </div>
                   <input
                     aria-label="设计规格路径"
                     value={specPath}
                     onChange={(event) => setSpecPath(event.target.value)}
-                    placeholder="b01-spec-planner/docs/fixtures/your.spec.json"
+                    placeholder="例如：docs/spec.json"
                   />
                   <select
                     aria-label="任务分解模式"
                     value={decompositionMode}
                     onChange={(event) => setDecompositionMode(event.target.value as 'base' | 'enhanced' | 'hybrid')}
                   >
-                    <option value="base">base（确定性基线）</option>
-                    <option value="enhanced">enhanced（规则增强）</option>
-                    <option value="hybrid">hybrid（模型补充）</option>
+                    <option value="base">标准模式（稳定）</option>
+                    <option value="enhanced">增强模式（规则补充）</option>
+                    <option value="hybrid">混合模式（模型补充）</option>
+                  </select>
+                  <select
+                    aria-label="交付类型"
+                    value={deliveryType}
+                    onChange={(event) => setDeliveryType(event.target.value as 'single-page' | 'full-web-project')}
+                  >
+                    <option value="single-page">单页网页（预览 + 源码包）</option>
+                    <option value="full-web-project">完整前后端项目</option>
                   </select>
                   <button type="button" onClick={() => void handleCreateFromSpec()} disabled={launching || !specPath.trim()}>
                     {launching ? '正在生成计划…' : '从设计规格启动'}
@@ -1029,8 +1425,7 @@ function App() {
               </details>
               {decompositionNotice && (
                 <div className="muted" style={{ fontSize: 12 }}>
-                  分解模式 {decompositionNotice.mode} · 应用规则：{decompositionNotice.applied_rules.join('、') || '无'}
-                  {decompositionNotice.model ? ` · 模型 ${decompositionNotice.model}` : ''}
+                  已生成任务计划（{decompositionNotice.mode}{decompositionNotice.model ? ` · ${decompositionNotice.model}` : ''}）
                 </div>
               )}
               {workbenchError && <div className="alert error" role="alert">{workbenchError}</div>}
@@ -1049,9 +1444,7 @@ function App() {
                 </div>
                 {meta && (
                   <div className="meta-line">
-                    <span>{meta.run_id}</span>
-                    <span>{meta.spec_version} / {meta.contract_version}</span>
-                    <span className="mono" title="输入快照">snap {meta.input_snapshot.slice(0, 12)}</span>
+                    <span title="运行编号">{meta.run_id}</span>
                     <span>完成 {meta.completed}/{meta.total}</span>
                   </div>
                 )}
@@ -1060,8 +1453,8 @@ function App() {
 
               <div className="run-controls">
                 <strong>运行控制</strong>
-                <button onClick={() => void real.step()} disabled={!canDriveTaskRun}>推进一步</button>
-                <button onClick={() => void real.runToCompletion()} disabled={!canDriveTaskRun}>运行至完成</button>
+                <button onClick={() => void handleDriveStep()} disabled={!canDriveTaskRun}>{drivePending === 'step' ? '推进中…' : '推进一步'}</button>
+                <button onClick={() => void handleDriveRun()} disabled={!canDriveTaskRun}>{drivePending === 'run' ? '运行中…' : '运行至完成'}</button>
                 <button onClick={() => void real.changeControl('pause')} disabled={!canStopTaskRun || !taskRunActive}>暂停</button>
                 <button onClick={() => void real.changeControl('resume')} disabled={!canStopTaskRun || !taskRunPaused}>继续</button>
                 <button onClick={() => void real.changeControl('abort')} disabled={!canStopTaskRun}>中止</button>
@@ -1070,18 +1463,31 @@ function App() {
                 <button onClick={() => void real.replay()} disabled={!isReal || !submittedRunId || real.loading}>回放校验</button>
                 <button onClick={() => void real.restore()} disabled={!isReal || !submittedRunId || real.loading}>断点恢复</button>
                 <span className="hint">
-                  事件游标 #{real.eventCursor} · {isReal && real.lastUpdated
-                    ? `最近同步 ${new Date(real.lastUpdated).toLocaleTimeString()}`
-                    : '模拟数据不发送控制指令'}
+                  {drivePending && (
+                    <span className="run-active-hint">
+                      {drivePending === 'run' ? '正在运行，页面会自动刷新' : '正在推进当前任务'}
+                      {' · '}
+                    </span>
+                  )}
+                  {activeProgramTask && (
+                    <span className="run-active-hint">
+                      正在执行 {activeProgramTask.task_id}（第 {activeProgramTask.attempt_id} 次）
+                      {programTaskSeconds !== null && ` · 已用时 ${programTaskSeconds} 秒`}
+                      {' · '}
+                    </span>
+                  )}
+                  {real.eventCursor} 条事件 · {isReal && real.lastUpdated
+                    ? `最近更新 ${new Date(real.lastUpdated).toLocaleTimeString()}`
+                    : '演示数据不支持控制操作'}
                 </span>
               </div>
 
               {real.replayResult && isReal && (
                 <div className={`alert ${real.replayResult.consistent ? 'success-alert' : 'error'}`}>
                   回放校验：{real.replayResult.consistent
-                    ? '与快照一致'
+                    ? '与记录一致'
                     : `发现 ${real.replayResult.mismatches.length} 处不一致`}
-                  （{real.replayResult.eventCount} 条事件，末序号 #{real.replayResult.lastSequence}）
+                  （共 {real.replayResult.eventCount} 条事件）
                 </div>
               )}
 
@@ -1089,9 +1495,8 @@ function App() {
                 <div className="alert error" role="alert">
                   无法读取真实任务运行：{real.error}
                   <div className="muted detail-hint">
-                    请确认 B02 服务已启动（python -m backend.app），并已通过
-                    <code> POST /api/task-runs</code> 创建该运行编号。
-                    {tasks.length > 0 ? ' 当前显示的是最近一次成功同步的快照。' : ''}
+                    请确认后端服务已启动，并已创建对应的任务运行。
+                    {tasks.length > 0 ? ' 当前显示的是最近一次成功同步的数据。' : ''}
                   </div>
                 </div>
               )}
@@ -1099,21 +1504,23 @@ function App() {
               <div className="graph-area">
                 <div className="plan-view-switch" role="group" aria-label="任务计划视图">
                   <strong>任务计划视图</strong>
-                  {(['dag', 'gantt', 'timeline', 'activity'] as PlanView[]).map((option) => (
+                  {(['decomposition', 'dag', 'gantt', 'timeline', 'activity'] as const).map((option) => (
                     <button
                       key={option}
+                      type="button"
                       className={planView === option ? 'active' : ''}
+                      aria-pressed={planView === option}
                       onClick={() => setPlanView(option)}
                     >
                       {planViewLabel[option]}
                     </button>
                   ))}
-                  <span>{tasks.length} 个任务 · {new Set(tasks.flatMap((task) => task.depends_on)).size} 条依赖引用</span>
-                  {dirtyCount > 0 && <span className="draft-badge">有未保存的修改 ({dirtyCount})</span>}
-                  <button type="button" disabled={dirtyCount === 0 || !isReal || !meta?.plan_id || savingPlan} onClick={() => void handleSavePlan()}>
-                    {savingPlan ? '保存中…' : '保存为新版本'}
+                  <span>{planTasks.length} 个任务 · {planTasks.reduce((total, task) => total + task.depends_on.length, 0)} 条依赖</span>
+                  {dirtyCount > 0 && !savedToOpen && <span className="draft-badge">有未保存的修改 ({dirtyCount})</span>}
+                  <button type="button" disabled={(!savedToOpen && dirtyCount === 0) || !isReal || !meta?.plan_id || savingPlan} onClick={() => void handleSavePlan()}>
+                    {savingPlan ? '保存中…' : savedToOpen ? '打开已保存计划' : '保存为新版本'}
                   </button>
-                  {planNotice && <span className="plan-notice">{planNotice}</span>}
+                  {planNotice && <span className="plan-notice" role="status">{planNotice}</span>}
                 </div>
                 {planView === 'dag' && (
                   <div className="legend">
@@ -1134,13 +1541,24 @@ function App() {
                         ? '尚未加载真实任务运行：请输入运行编号后点击「加载运行」。'
                         : simulationError ? `无法读取模拟数据：${simulationError}` : '正在等待任务数据…'}
                     </div>
+                  ) : planView === 'decomposition' ? (
+                    <TaskDecompositionView
+                      key={`${apiBase}:${meta?.plan_id ?? simRunKey}`}
+                      apiBase={apiBase}
+                      planId={isReal ? meta?.plan_id : undefined}
+                      planVersion={meta?.plan_version}
+                      tasks={planTasks}
+                      selectedId={selectedId}
+                      onSelectTask={selectTask}
+                    />
                   ) : planView === 'dag' ? (
                     <Suspense fallback={<div className="canvas-empty">正在加载任务图…</div>}>
                       <TaskGraph
                         key={isReal ? `real:${submittedRunId}` : `sim:${simRunKey}`}
-                        tasks={draftTasks ?? tasks}
+                        tasks={planTasks}
                         runId={meta?.run_id}
                         selectedId={selectedId}
+                        editingDisabled={savingPlan || Boolean(savedToOpen)}
                         onDraftChange={setDraftTasks}
                         onNodeClick={(task) => selectTask(task.task_id)}
                       />
@@ -1164,18 +1582,18 @@ function App() {
               </div>
 
               <div className="agent-bar">
-                <strong>Block 状态：</strong>
+                <strong>模块进度：</strong>
                 {['B01', 'B02', 'B03', 'B04', 'B05', 'B06'].map((block) => {
                   const owned = tasks.filter((task) => task.block_id === block);
                   const running = owned.filter((task) => task.status === 'RUNNING' || task.status === 'REVIEWING').length;
                   return (
-                    <span key={block} className={`agent-chip ${running > 0 ? 'busy' : ''}`}>
-                      {block}: {owned.length === 0 ? '无任务' : running > 0 ? `进行中 ${running}` : `${owned.length} 个任务`}
+                    <span key={block} className={`agent-chip ${running > 0 ? 'busy' : ''}`} title={block}>
+                      {blockName(block)}：{owned.length === 0 ? '无任务' : running > 0 ? `进行中 ${running}` : `${owned.length} 个任务`}
                     </span>
                   );
                 })}
                 <button type="button" className="text-link" onClick={() => setStage('agents')}>
-                  查看 Agent 执行中心 →
+                  查看智能体执行 →
                 </button>
               </div>
             </div>
@@ -1200,37 +1618,149 @@ function App() {
           )}
 
           {stage === 'delivery' && (
-            <div className="stage-panel">
+            <div className="stage-panel delivery-page">
               <div className="page-head">
                 <div className="page-head-text">
                   <h2>成果交付</h2>
-                  <p>展示项目代码、生成文件、测试报告和最终交付物。真实产物来自任务快照。</p>
+                  <p>查看网页预览、下载源码压缩包，并查看测试结果与运行记录。</p>
                 </div>
                 <div className="page-head-actions">
                   <span className={`badge ${isReal ? 'real' : 'sim'}`}><i />{isReal ? '真实数据' : '演示数据'}</span>
-                  {meta && 'deliverable_url' in meta && meta.deliverable_url && (
-                    <a className="btn" href={meta.deliverable_url} target="_blank" rel="noopener noreferrer">
-                      打开预览 ↗
-                    </a>
-                  )}
                 </div>
               </div>
 
               {tasks.length === 0 ? (
-                <div className="stage-card">
-                  <p>尚未加载任务运行，没有可展示的交付物。请到「编排与执行」输入运行编号。</p>
+                <div className="stage-card delivery-empty">
+                  {programBusy ? <p role="status">正在启动真实生成…</p> : (
+                    <>
+                      {programError?.runId === submittedRunId && <p className="alert error" role="alert">{programError.message}</p>}
+                      <div className="delivery-empty-head">
+                        <span className="delivery-empty-mark" aria-hidden="true">交付</span>
+                        <div>
+                          <h3>还没有加载项目运行</h3>
+                          <p>选择一个已跑通的项目查看交付成果，或前往「编排与执行」输入运行编号加载。</p>
+                        </div>
+                      </div>
+                      {isReal && deliveryRuns.length > 0 && (
+                        <div className="delivery-run-list" aria-label="已跑通的项目运行">
+                          {deliveryRuns.filter((run) => run.status === 'SUCCEEDED').slice(0, 6).map((run) => (
+                            <button
+                              type="button"
+                              key={run.run_id}
+                              className="delivery-run-card"
+                              onClick={() => handleOpenDeliveryRun(run.run_id)}
+                            >
+                              <strong>{run.plan_title?.trim() || run.project_id || run.run_id}</strong>
+                              <small>{run.run_id} · {narrativeForStatus(run.status ?? 'SUCCEEDED')}</small>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="btn-row delivery-empty-actions">
+                        <button type="button" className="btn" onClick={() => setStage('orchestrate')}>打开编排与执行</button>
+                      </div>
+                    </>
+                  )}
                 </div>
-
               ) : (
                 <div className="delivery-grid">
-                  <section className="requirement-section">
-                    <h3>生成文件与产物（{deliverables.length}）</h3>
+                  <section className="requirement-section delivery-card delivery-release">
+                    <div className="card-head">
+                      <h3>预览与下载</h3>
+                    </div>
+
+                    {!previewUrl && !packageReady && !programInProgress && (
+                      <p className="muted delivery-empty-hint">
+                        {executionMode === 'runner' ? '还没有可预览的内容。' : '还没有生成真实内容，点击下方按钮开始生成。'}
+                      </p>
+                    )}
+
+                    {(previewUrl || packageReady) && (
+                      <div className="delivery-primary-actions">
+                        {previewUrl && (
+                          <a className="btn primary" href={previewUrl} target="_blank" rel="noopener noreferrer">打开预览 ↗</a>
+                        )}
+                        {packageReady ? (
+                          <a
+                            className="btn primary"
+                            href={deliveryPackageUrl(apiBase, activeRunId)}
+                            download={`${activeRunId}-source.zip`}
+                            title="保存到浏览器默认下载文件夹"
+                          >
+                            下载源码压缩包
+                          </a>
+                        ) : (
+                          <button type="button" className="btn primary" onClick={() => void handlePackageDelivery()} disabled={Boolean(deliveryBusy)}>
+                            {deliveryBusy === 'package' ? '正在打包…' : '生成源码压缩包'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {packageReady && (packageDetail || packagePathValue) && (
+                      <div className="delivery-package-box">
+                        {packageDetail && <span>{packageDetail}</span>}
+                        {packagePathValue && (
+                          <div className="delivery-file-row">
+                            <span>本机位置</span>
+                            <code title={packagePathValue}>{packagePathValue}</code>
+                            <button type="button" className="btn sm" onClick={() => copyDeliveryPath(packagePathValue)}>
+                              {copiedPath === packagePathValue ? '已复制' : '复制路径'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {programInProgress && (
+                      <div className="program-progress" role="status">
+                        <p>{taskRunPaused ? '已暂停，当前任务收尾中'
+                          : taskRunStatus === 'ABORTED' ? '已停止，当前任务收尾中' : '正在生成'}
+                          {executionMode === 'runner' && meta ? ` · 已完成 ${meta.completed}/${meta.total}` : '…'}
+                          {activeProgramTask && ` · ${activeProgramTask.task_id} ${activeProgramTask.status === 'REVIEWING' ? '验收中' : '执行中'}`}
+                          {activeProgramTask && activeProgramTask.attempt_id > 1 && `（第 ${activeProgramTask.attempt_id} 次）`}
+                          {programTaskSeconds !== null && Number.isFinite(programTaskSeconds) && ` · ${programTaskSeconds} 秒`}
+                        </p>
+                        {executionMode === 'runner' && meta && <progress aria-label="生成进度" value={meta.completed} max={meta.total} />}
+                      </div>
+                    )}
+
+                    {!programInProgress && isReal && hasProgramTask && (
+                      (executionMode === 'mock' || (executionMode === 'runner' && taskRunActive))
+                        ? (
+                          <div className="btn-row delivery-actions">
+                            <button type="button" className="btn" disabled={programInProgress || savingPlan || dirtyCount > 0 || taskRunPaused} onClick={() => void startProgram()}>
+                              {executionMode === 'mock' ? '用真实模型生成项目内容' : '继续生成项目内容'}
+                            </button>
+                            {llmConfig?.enabled === false && <button type="button" className="btn" onClick={() => setStage('overview')}>打开模型设置</button>}
+                          </div>
+                        ) : executionMode === 'runner' && (taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED') ? (
+                          <div className="btn-row delivery-actions">
+                            <button type="button" className="btn" disabled={programInProgress || savingPlan || dirtyCount > 0 || taskRunPaused} onClick={() => void startProgram()}>
+                              重试失败任务
+                            </button>
+                          </div>
+                        ) : null
+                    )}
+                    {dirtyCount > 0 && <p className="muted delivery-empty-hint">请先在「编排与执行」保存节点修改。</p>}
+                    {programError && programError.runId === meta?.run_id && <p role="alert" className="danger-text">{programError.message}</p>}
+                    {deliveryError && <div className="alert error delivery-notice" role="alert">{deliveryError}</div>}
+                  </section>
+
+                  <section className="requirement-section delivery-card">
+                    <div className="card-head">
+                      <div>
+                        <h3>过程产物</h3>
+                        <p>本次运行生成的文件与版本。</p>
+                      </div>
+                      <span className="badge neutral">{deliverables.length} 项</span>
+                    </div>
                     {deliverables.length === 0 ? (
                       <p className="empty-state">当前运行还没有登记产物</p>
                     ) : (
                       <div className="table-wrap">
                         <table>
-                          <thead><tr><th>任务</th><th>路径</th><th>版本 / 哈希</th><th>说明</th></tr></thead>
+                          <thead><tr><th>任务</th><th>路径</th><th>版本</th><th>说明</th></tr></thead>
                           <tbody>
                             {deliverables.map((item, index) => (
                               <tr key={`${item.task_id}-${item.path}-${index}`}>
@@ -1250,8 +1780,14 @@ function App() {
                     )}
                   </section>
 
-                  <section className="requirement-section">
-                    <h3>测试报告（{deliveryEvidences.length} 项证据）</h3>
+                  <section className="requirement-section delivery-card">
+                    <div className="card-head">
+                      <div>
+                        <h3>测试报告</h3>
+                        <p>任务验收证据与检查结果。</p>
+                      </div>
+                      <span className="badge neutral">{deliveryEvidences.length} 项证据</span>
+                    </div>
                     {deliveryEvidences.length === 0 ? (
                       <p className="empty-state">当前运行还没有登记测试证据</p>
                     ) : (
@@ -1268,8 +1804,13 @@ function App() {
                     )}
                   </section>
 
-                  <section className="requirement-section">
-                    <h3>运行导出</h3>
+                  <section className="requirement-section delivery-card delivery-export-card">
+                    <div className="card-head">
+                      <div>
+                        <h3>导出运行数据</h3>
+                        <p>导出运行数据，便于留档或分享。</p>
+                      </div>
+                    </div>
                     {exportButtons(true)}
                   </section>
                 </div>
@@ -1307,6 +1848,7 @@ function App() {
                 source={source}
                 onOpenDiscussion={handleOpenDiscussion}
                 onOpenRun={handleOpenRun}
+                onDeleted={handleHistoryDeleted}
               />
             </div>
           )}
@@ -1314,14 +1856,16 @@ function App() {
 
         {panelOpen && stage === 'orchestrate' && (
           <TaskDetailPanel
+            key={`${source}:${meta?.run_id ?? ''}`}
             task={selectedTask}
             dataSource={source}
             onClose={() => setPanelOpen(false)}
             onSelectTask={selectTask}
-            onStep={() => void real.step()}
-            onRun={() => void real.runToCompletion()}
+            onStep={() => void handleDriveStep()}
+            onRun={() => void handleDriveRun()}
             canControl={canDriveTaskRun}
-            busy={real.loading}
+            busy={real.loading || Boolean(drivePending)}
+            onEditTask={isReal && meta?.plan_id && !savingPlan && !savedToOpen ? editTask : undefined}
           />
         )}
       </div>

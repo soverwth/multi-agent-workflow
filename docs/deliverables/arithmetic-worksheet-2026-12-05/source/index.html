@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>四则混合运算出题器 · 演示版</title>
+  <style>
+    :root { color-scheme: light; font: 15px/1.55 'Segoe UI', 'Microsoft YaHei UI', sans-serif; color: #183b38; background: #eef4f1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header, main, footer { width: min(1080px, 100% - 56px); margin-inline: auto; }
+    header { padding: 30px 0 19px; display: flex; align-items: end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(24px, 4vw, 36px); letter-spacing: -.04em; line-height: 1.2; }
+    h2 { font-size: 17px; }
+    .edition { color: #456255; display: inline-block; margin-bottom: 8px; font-size: 13px; }
+    button { font: inherit; font-weight: 600; color: #17483e; background: #fff; border: 1px solid #abc2b7; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+    button:hover { border-color: #216950; background: #eff7f2; }
+    button:focus-visible, summary:focus-visible { outline: 3px solid #b36b0b; outline-offset: 3px; }
+    button.primary { background: #17624d; color: #fff; border-color: #17624d; }
+    button.primary:hover { background: #124c3d; }
+    main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, .42fr); align-items: start; gap: 16px; }
+    .panel { border: 1px solid #ccdbd3; background: #fff; border-radius: 12px; }
+    .panel-head { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 20px; border-bottom: 1px solid #dde8e1; }
+    .panel-head button { padding-block: 5px; }
+    .sheet { margin: 0; padding: 4px 20px 8px; list-style: none; }
+    .sheet li { display: grid; grid-template-columns: 35px 1fr auto; align-items: baseline; min-height: 41px; padding: 6px 0; border-bottom: 1px solid #e5eee9; }
+    .sheet li:last-child { border: 0; }
+    .number { color: #587367; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .expression, .answer { font: 600 18px/1.5 Consolas, 'Cascadia Mono', monospace; }
+    .answer { color: #0b654c; padding-left: 7px; }
+    .blank { width: 56px; border-bottom: 1px solid #89a69a; }
+    aside { padding: 15px 16px; display: grid; gap: 8px; }
+    aside p, footer, .verification p { font-size: 13px; color: #4d6c61; }
+    aside details { padding-top: 8px; border-top: 1px solid #dde8e1; }
+    summary { cursor: pointer; }
+    #counts { margin: 7px 0 0; font-size: 13px; }
+    #rejections { max-height: 170px; overflow: auto; margin: 5px 0; padding-left: 18px; font-size: 12px; }
+    .verification { border-top: 1px solid #dde8e1; padding: 12px 20px; display: grid; gap: 8px; justify-items: start; }
+    [hidden] { display: none !important; }
+    #parent-check { touch-action: none; user-select: none; }
+    #parent-check.holding { background: #d3e7db; outline: 2px solid #17624d; }
+    #solutions { padding: 8px 20px 16px; }
+    #solutions ol { margin-block: 0 10px; padding-left: 24px; }
+    #solutions li { margin-block: 3px; }
+    #message { padding: 12px 20px; color: #9c3c22; }
+    dialog { border-radius: 12px; border: 1px solid #a7bfb3; color: inherit; padding: 20px; max-width: min(420px, 100% - 30px); }
+    dialog::backdrop { background: #16382d80; }
+    dialog p { margin: 7px 0 15px; }
+    dialog form { display: flex; justify-content: end; gap: 8px; }
+    footer { padding-block: 12px 20px; }
+    @media (max-width: 620px) { main { grid-template-columns: 1fr; } header, main, footer { width: calc(100% - 28px); } }
+  </style>
+</head>
+<body>
+  <header>
+    <div><span class="edition">演示版</span><h1>四则混合运算出题器</h1></div>
+    <button id="generate" class="primary" type="button">生成新题</button>
+  </header>
+  <main>
+    <section class="panel" aria-labelledby="sheet-title">
+      <div class="panel-head">
+        <h2 id="sheet-title">练习题</h2>
+        <button id="toggle-answers" type="button" aria-pressed="false">查看答案</button>
+      </div>
+      <p id="message" role="alert" hidden></p>
+      <ol id="worksheet" class="sheet" aria-label="练习题"></ol>
+      <div id="verification" class="verification" hidden>
+        <button id="parent-check" type="button" aria-describedby="verification-help" aria-controls="solutions" aria-expanded="false">家长核对</button>
+        <p id="verification-help">长按按钮或按住空格键，再确认查看过程。仅供家长参考。</p>
+      </div>
+      <section id="solutions" aria-labelledby="solutions-title" hidden>
+        <h2 id="solutions-title">分步过程</h2>
+        <p>仅供家长参考。</p>
+        <div id="solution-list"></div>
+      </section>
+    </section>
+    <aside class="panel" aria-label="出题说明">
+      <h2>出题说明</h2>
+      <p>每套 10 题，含 1 或 2 个运算符。先乘除后加减，同级从左到右。</p>
+      <p>整数答案的绝对值不超过 1000。最简分数的分子、分母绝对值均不超过 100。</p>
+      <details><summary>查看生成记录</summary><p id="counts"></p><ul id="rejections"></ul></details>
+    </aside>
+  </main>
+  <footer>默认档 · 暂不支持括号、三个及以上运算符或严格档</footer>
+  <dialog id="confirm-process" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">查看分步过程？</h2>
+    <p>分步过程仅供家长参考。</p>
+    <form method="dialog">
+      <button value="cancel" autofocus>取消</button><button class="primary" value="show">确认查看</button>
+    </form>
+  </dialog>
+  <script id="arithmetic-core">
+    const operatorSymbols = { '+': '+', '-': '−', '*': '×', '/': '÷' };
+    const operators = Object.keys(operatorSymbols);
+    const abs = (number) => number < 0n ? -number : number;
+
+    function fraction(numerator, denominator = 1n) {
+      if (denominator === 0n) throw new RangeError('除数为 0');
+      let a = abs(numerator);
+      let b = abs(denominator);
+      while (b) [a, b] = [b, a % b];
+      const sign = denominator < 0n ? -1n : 1n;
+      return { numerator: sign * numerator / a, denominator: sign * denominator / a };
+    }
+
+    function canonical(value) {
+      const { numerator, denominator } = fraction(value.numerator, value.denominator);
+      return denominator === 1n ? `${numerator}` : `${numerator}/${denominator}`;
+    }
+
+    function compute(left, operator, right) {
+      const common = left.denominator * right.denominator;
+      const first = left.numerator * right.denominator;
+      const second = right.numerator * left.denominator;
+      if (operator === '+') return fraction(first + second, common);
+      if (operator === '-') return fraction(first - second, common);
+      if (operator === '*') return fraction(left.numerator * right.numerator, common);
+      return fraction(first, left.denominator * right.numerator);
+    }
+
+    function render(values, operations) {
+      return values.map((value, i) => i ? `${operatorSymbols[operations[i - 1]]} ${canonical(value)}` : canonical(value)).join(' ');
+    }
+
+    function evaluate(operands, operations) {
+      const values = operands.map((operand) => fraction(BigInt(operand)));
+      const remaining = operations.slice();
+      const steps = [];
+      for (const priority of [['*', '/'], ['+', '-']]) {
+        let index = remaining.findIndex((operator) => priority.includes(operator));
+        while (index >= 0) {
+          const before = render(values, remaining);
+          const operator = remaining[index];
+          const left = values[index];
+          const right = values[index + 1];
+          const result = compute(left, operator, right);
+          steps.push({ before, operator, left, right, result });
+          values.splice(index, 2, result);
+          remaining.splice(index, 1);
+          index = remaining.findIndex((item) => priority.includes(item));
+        }
+      }
+      return { value: values[0], steps };
+    }
+
+    const defaultProfile = Object.freeze({ strict: false, parentheses: false, customOperatorCount: false });
+
+    function rejectionReason(value, steps = [], strict = defaultProfile.strict) {
+      const { numerator, denominator } = fraction(value.numerator, value.denominator);
+      if (denominator === 1n && abs(numerator) > 1000n) return '整数结果超出范围';
+      if (denominator !== 1n && (abs(numerator) > 100n || denominator > 100n)) return '分数的最简分子或分母超出范围';
+      if (strict && steps.slice(0, -1).some(({ result }) => abs(result.numerator) > 1000n * result.denominator || result.denominator > 100n)) {
+        return '严格档中间值超出范围';
+      }
+      if (strict && steps.some(({ left, right }) => left.denominator > 1n && right.denominator > 1n)) return '严格档禁用嵌套分数';
+      return '';
+    }
+
+    function generateSheet(count, sample = Math.random) {
+      const draw = (limit) => Math.floor(sample() * limit);
+      const questions = [];
+      const rejected = [];
+      const seen = new Set();
+      const start = performance.now();
+      let longest = 0;
+      for (let index = 0; index < count; index++) {
+        let accepted = false;
+        for (let tries = 1; tries <= 200; tries++) {
+          longest = Math.max(longest, tries);
+          const operations = Array.from({ length: 1 + draw(2) }, () => operators[draw(4)]);
+          const operands = Array.from({ length: operations.length + 1 }, () => draw(101));
+          operations.forEach((operator, i) => {
+            if (operator !== '/' || draw(3) === 0) return;
+            const dividend = operands[i];
+            const divisible = Array.from({ length: 100 }, (_, j) => j + 1).filter((number) => dividend % number === 0);
+            operands[i + 1] = divisible[draw(divisible.length)];
+          });
+          const text = render(operands.map((item) => fraction(BigInt(item))), operations);
+          let calculated;
+          let reason = '';
+          try {
+            calculated = evaluate(operands, operations);
+            reason = rejectionReason(calculated.value, calculated.steps);
+            if (!reason && seen.has(text)) reason = '题面重复';
+          } catch (error) {
+            if (!(error instanceof RangeError)) throw error;
+            reason = error.message;
+          }
+          if (reason) {
+            rejected.push({ index: index + 1, text, reason });
+            continue;
+          }
+          seen.add(text);
+          questions.push({ text, operands, operations, ...calculated });
+          accepted = true;
+          break;
+        }
+        if (!accepted) break;
+      }
+      return { questions, rejected, longest, milliseconds: performance.now() - start, complete: questions.length === count };
+    }
+  </script>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const holdButton = byId('parent-check');
+    const dialog = byId('confirm-process');
+    let showingAnswers = false;
+    let holding;
+    let sheet;
+
+    function clearHold() {
+      clearTimeout(holding);
+      holding = undefined;
+      holdButton.classList.remove('holding');
+    }
+
+    function closeSteps() {
+      clearHold();
+      if (dialog.open) dialog.close('cancel');
+      holdButton.setAttribute('aria-expanded', 'false');
+      byId('solutions').hidden = true;
+    }
+
+    function element(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text) node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    function renderSheet() {
+      const answers = byId('toggle-answers');
+      answers.disabled = !sheet.complete;
+      answers.textContent = showingAnswers ? '返回题目' : '查看答案';
+      answers.setAttribute('aria-pressed', String(showingAnswers));
+      byId('sheet-title').textContent = showingAnswers ? '答案' : '练习题';
+      byId('verification').hidden = !showingAnswers;
+      const rows = sheet.complete ? sheet.questions.map((question, index) => {
+        const row = element('li');
+        row.append(element('span', `${index + 1}.`, 'number'));
+        if (showingAnswers) {
+          row.append(element('span', canonical(question.value), 'answer'));
+        } else {
+          row.append(element('span', `${question.text} =`, 'expression'), element('span', '', 'blank'));
+        }
+        return row;
+      }) : [];
+      const page = byId('worksheet');
+      page.setAttribute('aria-label', showingAnswers ? '答案' : '练习题');
+      page.replaceChildren(...rows);
+    }
+
+    function newQuestions() {
+      closeSteps();
+      showingAnswers = false;
+      sheet = generateSheet(10);
+      byId('message').hidden = sheet.complete;
+      byId('message').textContent = sheet.complete ? '' : '本次重抽已达上限，请重新生成。';
+      const reasons = new Map();
+      for (const { reason } of sheet.rejected) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+      const summary = [...reasons].map(([reason, count]) => `${reason} ${count} 次`).join('，');
+      byId('counts').textContent = `通过 ${sheet.questions.length} 题，重抽 ${sheet.rejected.length} 次，单题最多抽取 ${sheet.longest} 次，耗时 ${sheet.milliseconds.toFixed(1)} 毫秒。${summary}`;
+      byId('rejections').replaceChildren(...sheet.rejected.map(({ index, text, reason }) => element('li', `第 ${index} 题 · ${text} · ${reason}`)));
+      byId('solution-list').replaceChildren();
+      renderSheet();
+    }
+
+    function startHold() {
+      if (holding || !showingAnswers || dialog.open) return;
+      holdButton.classList.add('holding');
+      holding = setTimeout(() => {
+        clearHold();
+        dialog.returnValue = '';
+        dialog.showModal();
+      }, 700);
+    }
+
+    holdButton.addEventListener('pointerdown', (event) => { if (event.isPrimary && event.button === 0) startHold(); });
+    for (const name of ['pointerup', 'pointerleave', 'pointercancel', 'blur']) holdButton.addEventListener(name, clearHold);
+    holdButton.addEventListener('keydown', (event) => {
+      if (![' ', 'Enter'].includes(event.key)) return;
+      event.preventDefault();
+      if (!event.repeat) startHold();
+    });
+    holdButton.addEventListener('keyup', clearHold);
+    dialog.addEventListener('keydown', (event) => { if (event.repeat) event.preventDefault(); });
+    dialog.addEventListener('close', () => {
+      if (!showingAnswers || dialog.returnValue !== 'show') return;
+      const lists = sheet.questions.map((question, index) => {
+        const section = element('section');
+        const list = element('ol');
+        for (const step of question.steps) {
+          const expression = `${canonical(step.left)} ${operatorSymbols[step.operator]} ${canonical(step.right)} = ${canonical(step.result)}`;
+          list.append(element('li', `${step.before} → ${expression}`));
+        }
+        section.append(element('strong', `${index + 1}. ${question.text}`), list);
+        return section;
+      });
+      byId('solution-list').replaceChildren(...lists);
+      byId('solutions').hidden = false;
+      holdButton.setAttribute('aria-expanded', 'true');
+    });
+    byId('generate').addEventListener('click', newQuestions);
+    byId('toggle-answers').addEventListener('click', () => {
+      showingAnswers = !showingAnswers;
+      closeSteps();
+      renderSheet();
+    });
+    newQuestions();
+  </script>
+</body>
+</html>

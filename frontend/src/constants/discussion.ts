@@ -1,6 +1,50 @@
 /**
  * 讨论阶段一（A—H）的展示常量：从 RoundTableView 拆出，便于复用且不破坏 Fast Refresh。
  */
+import type { ConversationMessage, DiscussionRun } from '../api/workbenchApi';
+
+export function isAwaitingObjectionReview(run: DiscussionRun | null): boolean {
+  return run?.scenario === 'normal' && run.status === 'STOPPED' && run.stage === 'EVALUATE'
+    && Boolean(run.blackboard?.objections?.some((item) => item.status === 'open'));
+}
+
+/** 最近一次整合失败是否属于暂时性故障（连接/模型报错），重试可能成功。 */
+export function scopeFailureIsTransient(run: DiscussionRun | null): boolean {
+  const last = run?.events?.[run.events.length - 1];
+  if (last?.type !== 'DISCUSSION_SCOPE_STOPPED') return false;
+  return last.payload?.transient === true;
+}
+
+/**
+ * 与后端 recover 的闸门保持一致：整合被确定性拒绝、已复议过、或暂时性故障超过重试上限时，
+ * 必须补充新的首版范围或证据才能继续；暂时性故障可直接重试。
+ */
+export function canReconsiderDiscussion(run: DiscussionRun | null, messages: ConversationMessage[]): boolean {
+  if (!run || !isAwaitingObjectionReview(run)) return false;
+  if (scopeFailureIsTransient(run) && transientScopeRetries(run) <= 2) return true;
+  const needsNewContext = run.events?.some((event) => event.type === 'DISCUSSION_RECONSIDERED'
+    && event.payload?.scope_review === true)
+    || run.events?.[run.events.length - 1]?.type === 'DISCUSSION_SCOPE_STOPPED';
+  if (!needsNewContext) return true;
+  const context = new Set(run.blackboard?.user_context ?? []);
+  return messages.some((message) => message.run_id === run.run_id && message.kind === 'user' && !message.consumed_at
+    && message.content.trim() !== '' && !context.has(message.content.trim()));
+}
+
+/** 从最近一次停下往回数，连续因暂时性故障停下的次数。 */
+function transientScopeRetries(run: DiscussionRun): number {
+  let count = 0;
+  const events = run.events ?? [];
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event.type === 'DISCUSSION_SCOPE_UNAVAILABLE') {
+      if (event.payload?.transient === true) { count += 1; continue; }
+      break;
+    }
+    if (['DISCUSSION_SCOPE_PROPOSED', 'DISCUSSION_CONVERGED', 'DISCUSSION_REVIEW_STOPPED'].includes(event.type ?? '')) break;
+  }
+  return count;
+}
 
 export const DISCUSSION_PHASES = [
   { code: 'A', name: '理解需求' },

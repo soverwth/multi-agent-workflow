@@ -24,6 +24,23 @@ python -m backend.app --host 127.0.0.1 --port 7100
 
 打开工作台，从「项目主理人」发起需求讨论，或从「规格与计划」用示例规格启动任务运行，再到「编排与执行」查看任务图。[本地工作台](http://127.0.0.1:7100/)
 
+后端启动可附加 `--pid-file <路径> --log-file <路径> --version <版本>` 记录进程归属与交付版本；
+这些信息由 `GET /api/health` 暴露（新增 `pid` / `cwd` / `started_at` / `version` / `log_path` / `processes` 字段，旧字段不变）。
+
+### 成果交付
+
+规格启动页可选择交付类型：默认 `single-page` 生成单页网页；选择 `full-web-project` 时，
+交付任务会要求真实前后端源码与联调验收。在「成果交付」页可以：
+
+1. 生成确定性前后端脚手架（后端 REST API + SQLite 持久化，前端通过真实 `fetch` 调用接口）；
+2. 打包源码 ZIP + `MANIFEST.json` + `DELIVERY.md`，清单只记录路径/字节数/SHA-256，疑似凭据会阻断打包；
+3. 通过 `启动后端 / 停止后端 / 受控重启` 管理生成项目进程。操作需 `owner_token`，服务端校验归属后杀整棵进程树并等待健康检查；
+4. 查看前端构建版本（`GET /api/frontend/version`）与历史交付说明。
+
+相关接口：`GET /api/delivery/types`、`POST /api/delivery/{run_id}/scaffold`、`POST /api/delivery/{run_id}/package`、
+`GET /api/delivery/{run_id}/package`、`GET /api/delivery/{run_id}/manifest`、`GET /api/delivery/{run_id}/notes`、
+`POST /api/runtime/start|stop|restart`。脚手架自检命令：`py -3 -m unittest discover -s backend/tests -v`。
+
 ## 验证
 
 在仓库根目录运行以下两条命令。
@@ -56,3 +73,4 @@ python -m workflow_runtime pipeline --scenario success
 - [课程作业与当前能力](docs/HOMEWORK_SCOPE.md)
 - [案例成熟度与验收记录](docs/CASES.md)
 - [观测数据与回溯契约](docs/OBSERVATION.md)
+- [成果交付阶段改动说明](docs/成果交付阶段改动说明.md)

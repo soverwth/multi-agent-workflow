@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import sys
@@ -22,7 +23,17 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from .delivery import (
+    FULL_WEB,
+    ProcessRegistry,
+    build_delivery_notes,
+    find_entry,
+    normalize_delivery_type,
+    package_project,
+    write_text_atomic,
+)
 from .errors import PlanValidationError, RevisionConflict, WorkflowError
+from .fullstack_scaffold import build_fullstack_scaffold, interface_summary, write_scaffold
 from .task_orchestrator import TaskOrchestrationError, TaskOrchestrator
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -60,24 +71,33 @@ def default_stack(
     # E-2：观测表与任务状态共用同一 SQLite 文件，但表互相独立。
     observation = ObservationStore(db_path)
     executor = None
+    runner_gateway = None
     reviewer = None
     try:
         from b04.gateway import TaskExecutionGateway  # type: ignore[import-not-found]
 
-        runner_callable = None
-        if execution_mode == "runner":
-            if llm_client is None:
-                raise WorkflowError("runner 模式必须注入 llm_client；模型可通过 /api/llm/config 启用。", 500)
-            from b04.gateway_runner import ModelFileRunner  # type: ignore[import-not-found]
+        mock_gateway = TaskExecutionGateway(mode="mock", scenario=scenario)
+        if execution_mode == "runner" and llm_client is None:
+            raise WorkflowError("runner 模式必须注入 llm_client；模型可通过 /api/llm/config 启用。", 500)
+        if llm_client is not None:
+            try:
+                from b04.gateway_runner import ModelFileRunner  # type: ignore[import-not-found]
+            except ModuleNotFoundError:
+                if execution_mode == "runner":
+                    raise
+            else:
+                runner_gateway = TaskExecutionGateway(
+                    mode="runner", runner_callable=ModelFileRunner(llm_client, deliverables_root=delivery_path),
+                )
 
-            runner_callable = ModelFileRunner(
-                llm_client,
-                deliverables_root=delivery_path,
-            )
-        gateway = TaskExecutionGateway(
-            mode=execution_mode, scenario=scenario, runner_callable=runner_callable
-        )
-        executor = gateway
+        def executor(request):
+            current_run = store.get_run(request["run_id"]) or {}
+            mode = current_run.get("execution_mode") or execution_mode
+            if mode == "runner":
+                if runner_gateway is None:
+                    raise WorkflowError("真实执行器不可用。", 503)
+                return runner_gateway(request)
+            return mock_gateway(request)
     except ModuleNotFoundError as error:
         if execution_mode == "runner":
             raise WorkflowError(
@@ -87,7 +107,7 @@ def default_stack(
     try:
         from multiagent_quality.task_gate import review_task  # type: ignore[import-not-found]
 
-        if execution_mode == "runner":
+        if runner_gateway is not None:
             from b04.evidence_bridge import make_evidence_verifier
 
             verifier = make_evidence_verifier(delivery_path)
@@ -121,6 +141,7 @@ class TaskApi:
         self.deliverables_root = Path(
             deliverables_root or (REPO_ROOT / "work" / "deliverables")
         ).resolve()
+        self._llm_client = llm_client if orchestrator is None else None
         if orchestrator is not None:
             self.orchestrator = orchestrator
             self.store = orchestrator.store
@@ -139,6 +160,181 @@ class TaskApi:
             self.execution_mode = execution_mode
         self.db_path = Path(db_path)
         self._plan_revision_lock = Lock()
+        self._program_run_lock = Lock()
+
+    # ---------- DEL-01/DEL-03 成果交付 ----------
+
+    def _runtime_root(self) -> Path:
+        return self.deliverables_root / ".runtime"
+
+    @property
+    def process_registry(self) -> ProcessRegistry:
+        """受控进程注册表；延迟创建，旧交付目录无需任何迁移。"""
+        if not hasattr(self, "_process_registry"):
+            self._process_registry = ProcessRegistry(self._runtime_root() / "processes.json")
+        return self._process_registry
+
+    def _meta_path(self, run_id: str) -> Path:
+        return self._runtime_root() / f"{run_id}.json"
+
+    def _delivery_meta(self, run_id: str) -> dict[str, Any]:
+        try:
+            data = json.loads(self._meta_path(run_id).read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    def _save_delivery_meta(self, run_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        meta = {**self._delivery_meta(run_id), **changes}
+        write_text_atomic(self._meta_path(run_id), json.dumps(meta, ensure_ascii=False, indent=2))
+        return meta
+
+    def _inherit_delivery_meta(self, source_run_id: str, target_run_id: str) -> None:
+        """真实执行运行由同一计划派生，继承来源运行的交付类型与项目信息。"""
+        if source_run_id == target_run_id:
+            return
+        source = self._delivery_meta(source_run_id)
+        if not source:
+            return
+        current = self._delivery_meta(target_run_id)
+        changes = {key: value for key, value in source.items() if key not in current}
+        if changes:
+            self._save_delivery_meta(target_run_id, changes)
+
+    def _plan_delivery_type(self, plan_id: str | None) -> str:
+        if not plan_id:
+            return "single-page"
+        document = self.store.get_plan_document(plan_id) or {}
+        return normalize_delivery_type(document.get("delivery_type"))
+
+    def delivery_descriptor(self, run_id: str) -> dict[str, Any]:
+        """统一交付视图；run 不存在时沿用编排器的 404 语义。"""
+        run = self.orchestrator.snapshot(run_id)
+        meta = self._delivery_meta(run_id)
+        delivery_type = normalize_delivery_type(
+            meta.get("delivery_type") or self._plan_delivery_type(run.get("plan_id"))
+        )
+        run_root = (self.deliverables_root / run_id).resolve()
+        entry = find_entry(run_root, delivery_type)
+        package = run_root / "_package" / "source.zip"
+        manifest = run_root / "_package" / "MANIFEST.json"
+        notes = run_root / "DELIVERY.md"
+        return {
+            "run": run,
+            "run_root": run_root,
+            "meta": meta,
+            "delivery_type": delivery_type,
+            "entry": entry,
+            "deliverable_url": (
+                f"/preview/{run_id}/" if entry == "index.html"
+                else f"/preview/{run_id}/{entry}" if entry else None
+            ),
+            "manifest_url": f"/api/delivery/{run_id}/manifest" if manifest.is_file() else None,
+            "package_url": f"/api/delivery/{run_id}/package" if package.is_file() else None,
+            "notes_url": f"/preview/{run_id}/DELIVERY.md" if notes.is_file() else None,
+            "delivery_root": str(run_root),
+            "package_path": str(package) if package.is_file() else None,
+            "manifest_path": str(manifest) if manifest.is_file() else None,
+            "notes_path": str(notes) if notes.is_file() else None,
+            "runtime": self.process_registry.get(run_id),
+        }
+
+    def generate_scaffold(
+        self,
+        run_id: str,
+        *,
+        overwrite: bool = False,
+        port: int = 5000,
+    ) -> dict[str, Any]:
+        """为完整 Web 项目交付写入确定性前后端脚手架。"""
+        descriptor = self.delivery_descriptor(run_id)
+        if descriptor["delivery_type"] != FULL_WEB:
+            raise WorkflowError("只有 full-web-project 交付类型可以生成完整项目脚手架。", 400)
+        if not 1 <= int(port) <= 65535:
+            raise WorkflowError("port 必须在 1—65535 之间。", 400)
+        meta = descriptor["meta"]
+        files = build_fullstack_scaffold(
+            str(meta.get("project_title") or run_id),
+            port=int(port),
+            operations=meta.get("interfaces") or [],
+        )
+        written = write_scaffold(descriptor["run_root"], files, overwrite=bool(overwrite))
+        notes = self._render_notes(descriptor, port=int(port))
+        write_text_atomic(descriptor["run_root"] / "DELIVERY.md", notes)
+        self._save_delivery_meta(run_id, {
+            "scaffold_generated": True,
+            "scaffold_files": sorted(files),
+            "app_port": int(port),
+        })
+        return {
+            "written": written,
+            "files": sorted(files),
+            "delivery_type": FULL_WEB,
+            "delivery_root": str(descriptor["run_root"]),
+            "notes_path": str(descriptor["run_root"] / "DELIVERY.md"),
+        }
+
+    def _render_notes(self, descriptor: dict[str, Any], *, port: int = 5000) -> str:
+        meta = descriptor["meta"]
+        run_id = str(descriptor["run"].get("run_id") or "")
+        return build_delivery_notes(
+            run_id=run_id,
+            title=str(meta.get("project_title") or run_id),
+            delivery_type=descriptor["delivery_type"],
+            version=str(meta.get("version") or ""),
+            project_dir=str(descriptor["run_root"]),
+            host="127.0.0.1",
+            port=int(port),
+            data_dir=str(descriptor["run_root"] / "data" / "tasks.sqlite3"),
+            log_path=str(descriptor["run_root"] / "data" / "runtime.log"),
+            test_command="py -3 -m unittest discover -s backend/tests -v",
+            interfaces=list(meta.get("interfaces") or []),
+        )
+
+    def package_delivery(self, run_id: str) -> dict[str, Any]:
+        """生成源码 ZIP + 清单；疑似凭据时拒绝打包。"""
+        descriptor = self.delivery_descriptor(run_id)
+        root: Path = descriptor["run_root"]
+        notes_path = root / "DELIVERY.md"
+        if not notes_path.is_file():
+            write_text_atomic(notes_path, self._render_notes(descriptor))
+        package_dir = root / "_package"
+        try:
+            manifest = package_project(
+                root, package_dir / "source.zip",
+                run_id=run_id,
+                version=str(descriptor["meta"].get("version") or ""),
+                delivery_type=descriptor["delivery_type"],
+                notes=notes_path.read_text(encoding="utf-8"),
+            )
+        except ValueError as error:
+            raise WorkflowError(str(error), 409) from error
+        write_text_atomic(
+            package_dir / "MANIFEST.json",
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+        )
+        self._save_delivery_meta(run_id, {"version": str(manifest.get("version") or "")})
+        package_path = package_dir / "source.zip"
+        manifest_path = package_dir / "MANIFEST.json"
+        return {
+            "manifest": manifest,
+            "package_url": f"/api/delivery/{run_id}/package",
+            "manifest_url": f"/api/delivery/{run_id}/manifest",
+            "notes_url": f"/preview/{run_id}/DELIVERY.md",
+            "package_path": str(package_path),
+            "manifest_path": str(manifest_path),
+            "notes_path": str(notes_path),
+            "delivery_root": str(root),
+            "file_count": int(manifest.get("file_count") or 0),
+            "bytes": package_path.stat().st_size if package_path.is_file() else 0,
+        }
+
+    def notes_document(self, run_id: str) -> str:
+        descriptor = self.delivery_descriptor(run_id)
+        notes = descriptor["run_root"] / "DELIVERY.md"
+        if notes.is_file():
+            return notes.read_text(encoding="utf-8")
+        return self._render_notes(descriptor)
 
     # ---------- 计划 ----------
 
@@ -186,22 +382,30 @@ class TaskApi:
         if document is None:
             raise WorkflowError(f"未知计划: {plan_id}", 404)
         base = document.get("base_plan_id") or plan_id
-        latest = document
+        latest = {**document, "plan_id": plan_id}
         for item in self.store.list_plans():
             other = self.store.get_plan_document(item["plan_id"])
             if other is None or (other.get("base_plan_id") or item["plan_id"]) != base:
                 continue
             if other.get("revision", 1) > latest.get("revision", 1):
-                latest = other
+                latest = {**other, "plan_id": item["plan_id"]}
         return latest
 
     def _save_plan_revision(
         self, plan_id: str, expected_revision: int, candidate: dict[str, Any]
     ) -> dict[str, Any]:
+        from b01.dynamic_planner import next_plan_version
+
         with self._plan_revision_lock:
             current = self._latest_in_lineage(plan_id).get("revision", 1)
             if current != expected_revision:
                 raise RevisionConflict(f"计划已更新到 v{current}", current)
+            version = candidate["plan_version"]
+            while self.store.find_plan_by_version(version) is not None:
+                version = next_plan_version(version, candidate["project_id"])
+            candidate["plan_version"] = version
+            if isinstance(candidate.get("traceability"), dict):
+                candidate["traceability"] = {**candidate["traceability"], "plan_version": version}
             return self.orchestrator.load_plan(candidate)
 
     def edit_plan(self, plan_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -444,6 +648,87 @@ class TaskApi:
             raise WorkflowError("run_id 必须是字符串。", 400)
         return {"run": self.orchestrator.create_run(plan_id, run_id=run_id)}
 
+    def create_program_run(self, run_id: str) -> dict[str, Any]:
+        """从同一版计划建立独立的真实运行，由工作台使用正常执行接口推进。"""
+        source = self.store.get_run(run_id)
+        if source is None:
+            raise WorkflowError("找不到该项目运行。", 404)
+        plan_id = source["plan_id"]
+        plan = self.store.get_plan_document(plan_id)
+        plan_kind = self._program_plan_kind(plan)
+        if plan_kind is None:
+            raise WorkflowError("此计划没有可生成的交付任务，请从设计规格生成新版计划。", 409)
+
+        with self._program_run_lock:
+            current = self.store.get_run(run_id)
+            if current and current["execution_mode"] == "runner" and current["status"] in {"FAILED", "BLOCKED"}:
+                self._check_program_build_available(plan_kind)
+                return {"run": self.orchestrator.recover_program_failures(run_id)}
+            failed_run_id = None
+            for listed in self.store.list_runs():
+                if listed["plan_id"] != plan_id or listed["status"] == "ABORTED":
+                    continue
+                selected = self.store.get_run(listed["run_id"])
+                if not selected or selected.get("execution_mode") != "runner":
+                    continue
+                if selected["status"] in {"FAILED", "BLOCKED"}:
+                    failed_run_id = failed_run_id or selected["run_id"]
+                    continue
+                if (
+                    selected["status"] == "SUCCEEDED"
+                    and plan_kind == "exe"
+                    and not self._accepted_package(self.orchestrator.snapshot(selected["run_id"]))
+                ):
+                    continue
+                if selected["status"] in {"PAUSED", "SUCCEEDED"}:
+                    self._inherit_delivery_meta(run_id, selected["run_id"])
+                    return {"run": selected}
+                self._check_program_build_available(plan_kind)
+                self._inherit_delivery_meta(run_id, selected["run_id"])
+                return {"run": selected}
+
+            self._check_program_build_available(plan_kind)
+            if failed_run_id:
+                self._inherit_delivery_meta(run_id, failed_run_id)
+                return {"run": self.orchestrator.recover_program_failures(failed_run_id)}
+            created = self.orchestrator.create_run(plan_id, execution_mode="runner")
+            self._inherit_delivery_meta(run_id, created["run_id"])
+            return {"run": created}
+
+    @staticmethod
+    def _program_plan_kind(plan: dict[str, Any] | None) -> str | None:
+        """识别计划可生成的交付形态：exe / full-web / web。"""
+        if not plan:
+            return None
+        for task in plan.get("tasks") or []:
+            if task.get("removed") or task.get("node_type", "task") != "task":
+                continue
+            scope = [str(item) for item in (task.get("write_scope") or [])]
+            if "application.exe" in scope:
+                return "exe"
+            if "index.html" in scope:
+                return "web"
+            if any(item.startswith("frontend/") for item in scope) and any(item.startswith("backend/") for item in scope):
+                return "full-web"
+        return None
+
+    def _check_program_build_available(self, plan_kind: str = "exe") -> None:
+        if self._llm_client is None or not self._llm_client.enabled():
+            raise WorkflowError("请先在项目总览的「自定义模型设置」保存并启用模型。", 409)
+        try:
+            from b04.gateway import TaskExecutionGateway  # noqa: F401
+            from b04.gateway_runner import ModelFileRunner  # noqa: F401
+            from b04.windows_package import windows_compiler
+            from multiagent_quality.task_gate import review_task  # noqa: F401
+        except ModuleNotFoundError as error:
+            raise WorkflowError("工作台缺少真实执行器或质量门。", 503) from error
+        if plan_kind != "exe":
+            return
+        try:
+            windows_compiler()
+        except RuntimeError as error:
+            raise WorkflowError(str(error), 409) from error
+
     def create_run_from_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
         """设计规格 → B01 计划 → B02 运行，作为阶段二统一入口。"""
         _ensure_blocks_on_path()
@@ -478,7 +763,13 @@ class TaskApi:
         mode = payload.get("decomposition_mode", "base")
         if mode not in ("base", "enhanced", "hybrid"):
             raise WorkflowError("decomposition_mode 必须是 base / enhanced / hybrid。", 400)
-        plan = build_plan_from_spec(spec, decomposition_mode=mode)
+        try:
+            delivery_type = normalize_delivery_type(payload.get("delivery_type"))
+        except ValueError as error:
+            raise WorkflowError(str(error), 400) from error
+        plan = build_plan_from_spec(
+            spec, decomposition_mode=mode, delivery_type=delivery_type
+        )
         # 保存归一化规格，供 C-5 增量重算按 req_id 做差异比对。
         plan["source_spec"] = spec.as_dict()
         if isinstance(payload.get("source_metadata"), dict):
@@ -495,6 +786,7 @@ class TaskApi:
             if (
                 existing_snapshot.get("spec_sha256") == plan["input_snapshot"].get("spec_sha256")
                 and (existing_document or {}).get("input_hash") == plan_input_hash(plan)
+                and (existing_document or {}).get("delivery_type", "single-page") == delivery_type
             ):
                 plan = existing_document or plan
                 stored = existing
@@ -509,6 +801,11 @@ class TaskApi:
         else:
             stored = self.orchestrator.load_plan(plan)
         run = self.orchestrator.create_run(stored["plan_id"], run_id=payload.get("run_id"))
+        self._save_delivery_meta(run["run_id"], {
+            "delivery_type": delivery_type,
+            "project_title": spec.title,
+            "interfaces": interface_summary(spec.as_dict()),
+        })
         if payload.get("auto_run"):
             raw_steps = payload.get("max_steps", len(plan["tasks"]) * 3 + 20)
             try:
@@ -529,13 +826,93 @@ class TaskApi:
         return response
 
     def list_runs(self) -> dict[str, Any]:
-        return {"runs": self.store.list_runs()}
+        runs = self.store.list_runs()
+        plans = {
+            plan_id: self.store.get_plan_document(plan_id) or {}
+            for plan_id in {run["plan_id"] for run in runs}
+        }
+        for run in runs:
+            plan = plans[run["plan_id"]]
+            phase1 = plan.get("phase1_source")
+            source = phase1.get("run_id") if isinstance(phase1, dict) else None
+            title = plan.get("title")
+            run["source_discussion_run_id"] = source if isinstance(source, str) else None
+            run["plan_title"] = title if isinstance(title, str) else None
+            full = self.store.get_run(run["run_id"]) or {}
+            run["execution_mode"] = full.get("execution_mode")
+            states = self.store.list_task_states(run["run_id"])
+            run["active_tasks"] = sum(
+                1 for item in states if item.get("state") in ("RUNNING", "REVIEWING")
+            )
+        return {"runs": runs}
+
+    def delete_run(self, run_id: str) -> dict[str, Any]:
+        return self.orchestrator.delete_run(run_id, self.deliverables_root, self.observation)
 
     def get_run(self, run_id: str) -> dict[str, Any]:
-        run = self.orchestrator.snapshot(run_id)
-        if re.fullmatch(r"[A-Z0-9-]+", run_id) and (self.deliverables_root / run_id / "index.html").is_file():
-            run["deliverable_url"] = f"/preview/{run_id}/"
+        descriptor = self.delivery_descriptor(run_id)
+        run = dict(descriptor["run"])
+        # 历史单页行为逐字保留；新类型使用自己的入口路径。
+        if descriptor["entry"]:
+            run["deliverable_url"] = descriptor["deliverable_url"]
+            run["delivery_entry"] = descriptor["entry"]
+        run["delivery_type"] = descriptor["delivery_type"]
+        for key in (
+            "manifest_url", "package_url", "notes_url", "runtime",
+            "delivery_root", "package_path", "manifest_path", "notes_path",
+        ):
+            if descriptor.get(key):
+                run[key] = descriptor[key]
+        package = self._accepted_package(run)
+        if package:
+            artifact, _, signed = package
+            run["delivery_package"] = {
+                "filename": f"{run_id}.exe",
+                "url": f"/api/task-runs/{run_id}/download",
+                "sha256": artifact["sha256"],
+                "bytes": artifact["bytes"],
+                "verification": "signed" if signed else "local",
+            }
         return {"run": run}
+
+    def _accepted_package(self, run: dict[str, Any]) -> tuple[dict[str, Any], Path, bool] | None:
+        if run["status"] != "SUCCEEDED" or run["execution_mode"] != "runner":
+            return None
+        run_id = run["run_id"]
+        if not re.fullmatch(r"[A-Z0-9-]+", run_id):
+            return None
+        from b04.windows_package import WINDOWS_EXECUTABLE, WINDOWS_EXECUTABLE_KIND
+
+        expected = self.deliverables_root / run_id / WINDOWS_EXECUTABLE
+        for task in run["tasks"]:
+            if task["state"] != "SUCCEEDED" or WINDOWS_EXECUTABLE not in task["write_scope"]:
+                continue
+            for artifact in task["artifacts"]:
+                if artifact.get("path") != WINDOWS_EXECUTABLE or artifact.get("kind") != WINDOWS_EXECUTABLE_KIND:
+                    continue
+                if not re.fullmatch(r"[0-9a-f]{64}", str(artifact.get("sha256", ""))):
+                    continue
+                try:
+                    if expected.resolve() == expected and expected.is_file() and expected.stat().st_size == artifact.get("bytes"):
+                        findings = (task.get("review") or {}).get("findings") or []
+                        signed = any(finding.get("code") == "EVIDENCE_VERIFIED" for finding in findings)
+                        return artifact, expected, signed
+                except OSError:
+                    return None
+        return None
+
+    def download_run_package(self, run_id: str) -> tuple[str, bytes]:
+        package = self._accepted_package(self.orchestrator.snapshot(run_id))
+        if not package:
+            raise WorkflowError("该运行没有可下载的已验收 Windows EXE。", 404)
+        artifact, path, _ = package
+        try:
+            body = path.read_bytes()
+        except OSError as error:
+            raise WorkflowError("交付包文件暂不可用。", 404) from error
+        if not body.startswith(b"MZ") or hashlib.sha256(body).hexdigest() != artifact["sha256"]:
+            raise WorkflowError("交付包文件与已验收版本不一致。", 409)
+        return f"{run_id}.exe", body
 
     def step(self, run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self.orchestrator.step(run_id)

@@ -28,6 +28,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from workflow_runtime.canonical import canonical_hash
+from workflow_runtime.design_sections import DESIGN_SECTION_TITLES
 
 from .spec_input import SpecDocument
 
@@ -154,9 +155,10 @@ def _task(
     timeout: int = DEFAULT_TIMEOUT,
     retry_budget: int = DEFAULT_RETRY_BUDGET,
     escalation_target: str = "B02 WorkflowAgent",
+    delivery_type: str | None = None,
 ) -> dict[str, Any]:
     block_id = BLOCK_BY_CAPABILITY[capability]
-    return {
+    result = {
         "role_id": ROLE_BY_CAPABILITY[capability],
         "block_id": block_id,
         "task_id": task_id,
@@ -178,6 +180,22 @@ def _task(
         "retry_budget": max(0, int(retry_budget)),
         "escalation_target": escalation_target,
     }
+    # 只对交付任务写入 delivery_type；其余任务逐字节保持历史契约。
+    if delivery_type:
+        result["delivery_type"] = delivery_type
+    return result
+
+
+def goal_with_design(goal: str, spec: SpecDocument, design_id: str | None = None) -> str:
+    sections = ("architecture", "technology", "modules", "flows", "ui", "security") if design_id else ("deployment",)
+    lines = [goal]
+    for key in sections:
+        for row in spec.design_sections.get(key, []):
+            if design_id and row["design_refs"] and design_id not in row["design_refs"]:
+                continue
+            details = " / ".join(row["details"])
+            lines.append(f"{DESIGN_SECTION_TITLES[key]}（{row['title']}） {details}")
+    return "\n".join(lines)
 
 
 def _design_tasks(spec: SpecDocument, counter: "list[int]") -> tuple[list[dict[str, Any]], dict[str, str]]:
@@ -197,10 +215,12 @@ def _design_tasks(spec: SpecDocument, counter: "list[int]") -> tuple[list[dict[s
                 _task(
                     task_id=task_id,
                     capability=capability,
-                    goal=f"实现 {entry['design_id']}（{module}）：{entry['rule']}",
+                    goal=goal_with_design(
+                        f"实现 {entry['design_id']}（{module}）：{entry['rule']}", spec, entry["design_id"]
+                    ),
                     req_refs=entry["req_refs"],
                     design_refs=[entry["design_id"]],
-                    inputs=[f"{spec.spec_version}", f"{spec.contract_version}", *entry["contract_refs"]],
+                    inputs=[spec.spec_version, spec.contract_version, *entry["contract_refs"]],
                     outputs=[f"artifact-{_slug(entry['design_id'])}"],
                     depends_on=[],
                     write_scope=[f"src/{_slug(module)}/{_slug(entry['design_id'])}.*"],
@@ -313,6 +333,7 @@ def _integration_and_delivery(
     implementation_tasks: list[dict[str, Any]],
     contract_tasks: list[dict[str, Any]],
     acceptance_tasks: list[dict[str, Any]],
+    delivery_type: str = "single-page",
 ) -> list[dict[str, Any]]:
     integration_upstream = [task["task_id"] for task in implementation_tasks + contract_tasks + acceptance_tasks]
     counter[0] += 1
@@ -320,6 +341,40 @@ def _integration_and_delivery(
     counter[0] += 1
     delivery_id = f"T{counter[0]:02d}"
     requirement_ids = spec.requirement_ids()
+    slug = _slug(spec.project_id)
+    # DEL-01：交付类型决定交付任务的实际写入范围与验收口径。
+    # 默认分支逐字保持历史单页契约，旧计划与冻结 fixture 不受影响。
+    if delivery_type == "full-web-project":
+        delivery_contract = {
+            "outputs": [f"delivery-package-{slug}", "full-web-project"],
+            "write_scope": [f"docs/delivery-{slug}.md", "backend/**", "frontend/**", "README.md"],
+            "acceptance": [
+                "必需文件齐全", "可按说明复现", "版本对应已验收快照",
+                "前后端源码齐全并通过真实接口联调", "数据库在刷新与重启后保留数据",
+            ],
+            "required_test_ids": ["TC-DELIVERY-01", "TC-FULL-STACK-01", "TC-WEB-PREVIEW-01"],
+        }
+        delivery_goal = "构建完整前后端项目交付包，汇总运行说明与需求追溯表"
+    elif delivery_type == "exe":
+        delivery_contract = {
+            "outputs": ["application.exe", f"delivery-package-{slug}", "runnable-web-preview"],
+            "write_scope": [f"docs/delivery-{slug}.md", "index.html", "application.exe"],
+            "acceptance": [
+                "必需文件齐全", "可按说明复现", "版本对应已验收快照",
+                "网页预览的核心交互可用", "本地构建器生成 application.exe，并校验包内应用与预览一致",
+            ],
+            "required_test_ids": ["TC-DELIVERY-01", "TC-WEB-PREVIEW-01"],
+        }
+        delivery_goal = "构建项目的 Windows EXE，汇总运行说明与需求追溯表"
+    else:
+        delivery_contract = {
+            "outputs": [f"delivery-package-{slug}", "runnable-web-preview"],
+            "write_scope": [f"docs/delivery-{slug}.md", "index.html"],
+            "acceptance": ["必需文件齐全", "可按说明复现", "版本对应已验收快照",
+                           "index.html 可打开且核心交互可用"],
+            "required_test_ids": ["TC-DELIVERY-01", "TC-WEB-PREVIEW-01"],
+        }
+        delivery_goal = "汇总交付包、运行说明与需求追溯表"
     return [
         _task(
             task_id=integration_id,
@@ -340,29 +395,35 @@ def _integration_and_delivery(
         _task(
             task_id=delivery_id,
             capability="orchestrator",
-            goal="汇总交付包、运行说明与需求追溯表",
+            goal=goal_with_design(delivery_goal, spec),
             req_refs=requirement_ids,
             design_refs=spec.design_ids(),
             inputs=["集成报告", "全部任务产物", "追溯表"],
-            outputs=[f"delivery-package-{_slug(spec.project_id)}", "runnable-web-preview"],
             depends_on=[integration_id],
-            write_scope=[f"docs/delivery-{_slug(spec.project_id)}.md", "index.html"],
-            acceptance=["必需文件齐全", "可按说明复现", "版本对应已验收快照", "index.html 可打开且核心交互可用"],
-            required_test_ids=["TC-DELIVERY-01", "TC-WEB-PREVIEW-01"],
             spec=spec,
             priority="P0",
             escalation_target="B01 SpecPlannerAgent",
+            # 默认单页不写额外字段，保持旧任务字典逐字节不变。
+            delivery_type=delivery_type if delivery_type != "single-page" else None,
+            **delivery_contract,
         ),
     ]
 
 
-def build_tasks_from_spec(spec: SpecDocument) -> list[dict[str, Any]]:
+def build_tasks_from_spec(
+    spec: SpecDocument,
+    *,
+    delivery_type: str = "single-page",
+) -> list[dict[str, Any]]:
     """按规格动态生成任务列表（顺序确定，不依赖字典遍历顺序）。"""
     counter = [0]
     implementation_tasks, _ = _design_tasks(spec, counter)
     contract_tasks = _contract_tasks(spec, counter, implementation_tasks)
     acceptance_tasks = _requirement_tasks(spec, counter, implementation_tasks, contract_tasks)
-    closing = _integration_and_delivery(spec, counter, implementation_tasks, contract_tasks, acceptance_tasks)
+    closing = _integration_and_delivery(
+        spec, counter, implementation_tasks, contract_tasks, acceptance_tasks,
+        delivery_type=delivery_type,
+    )
     tasks = implementation_tasks + contract_tasks + acceptance_tasks + closing
     if not tasks:
         raise ValueError("规格未生成任何任务")
@@ -414,6 +475,7 @@ def build_plan_from_spec(
     generated_by: str = "B01 SpecPlannerAgent dynamic planner",
     generated_at: str | None = None,
     decomposition_mode: str = "base",
+    delivery_type: str = "single-page",
 ) -> dict[str, Any]:
     """生成符合 docs/TASK_ORCHESTRATION.md §2 的计划文档。
 
@@ -422,7 +484,7 @@ def build_plan_from_spec(
     """
     from .decomposer import decompose
 
-    result = decompose(spec, mode=decomposition_mode)
+    result = decompose(spec, mode=decomposition_mode, delivery_type=delivery_type)
     tasks = result.tasks
     order = topological_sort(tasks)
     version = plan_version or next_plan_version(previous_plan_version, spec.project_id)
@@ -432,6 +494,7 @@ def build_plan_from_spec(
         "title": spec.title,
         "spec_version": spec.spec_version,
         "contract_version": spec.contract_version,
+        "delivery_type": delivery_type,
         "plan_version": version,
         "generated_by": generated_by,
         "generated_at": generated_at or _now(),

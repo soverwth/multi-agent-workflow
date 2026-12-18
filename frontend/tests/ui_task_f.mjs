@@ -104,9 +104,9 @@ async function verifyRoundtable({ cdp, base, openPage, openStage, check, integra
   scripts.push(rejectFirstMessage, delayMessageReceipt);
   const page = await openPage(cdp, base, scripts.map((fn) => `(${fn})();`).join('\n'));
   await click(page, '.source-switch button', '真实接口');
-  await openStage(page, '项目总览');
-  await fill(page, '#project-idea', '为学校设计失物招领工具，支持认领审核');
-  await click(page, '.project-create-card button', '提交想法，创建项目');
+  await openStage(page, '项目主理人');
+  await fill(page, '#discussion-idea', '为学校设计失物招领工具，支持认领审核');
+  await click(page, '.discussion-stage-card button', '开始讨论');
   const input = 'textarea[aria-label="圆桌插话"]';
   await waitFor(page, `Boolean(document.querySelector('${input}'))`);
   await fill(page, input, '插话测试：请纳入隐私限制');
@@ -114,11 +114,11 @@ async function verifyRoundtable({ cdp, base, openPage, openStage, check, integra
   await waitFor(page, contains('.roundtable-composer [role="alert"]', '暂时无法发送'));
   check(await page.evaluate(`document.querySelector('${input}').value.includes('隐私限制')`), '发送失败保留输入');
   await click(page, '.roundtable-composer button', '发送');
-  await waitFor(page, contains('.roundtable-receipt', '下一阶段边界应用'));
-  check(await page.evaluate(contains('.chat-log', '待应用')), '插话收到回执且立即显示待应用');
+  await waitFor(page, contains('.chat-log', '待处理'));
+  check(await page.evaluate(contains('.chat-log', '插话测试：请纳入隐私限制')), '插话进入讨论记录并显示待处理');
 
   await click(page, '.page-head-actions button', '推进一阶段');
-  await waitFor(page, contains('.chat-log', '已应用'));
+  await waitFor(page, contains('.chat-log', '已处理'));
   const plainPostEntries = await evaluate(page, () => [...document.querySelectorAll('.chat-log > div')]
     .find((item) => item.textContent.includes('插话测试：请纳入隐私限制'))?.querySelectorAll(':scope > .chat-msg').length ?? 0);
   check(plainPostEntries === 1, '普通插话作为用户约束消费，不自动向质疑者提问');
@@ -128,13 +128,13 @@ async function verifyRoundtable({ cdp, base, openPage, openStage, check, integra
   }
   const actions = [
     ['点名发言', '技术架构师'], ['追问观点', '产品经理'],
-    ['要求举证', '产品经理'], ['让两位 Agent 辩论', '技术架构师'],
+    ['要求举证', '产品经理'], ['让两位评审辩论', '技术架构师'],
   ];
   for (const [label, role] of actions) {
     await click(page, '.chat-tools button', label);
     await waitFor(page, `Boolean(document.querySelector('.roundtable-targets select'))`);
     await fill(page, '.roundtable-targets select', role);
-    if (label === '让两位 Agent 辩论') await fill(page, '.roundtable-targets label:nth-child(2) select', '质疑者');
+    if (label === '让两位评审辩论') await fill(page, '.roundtable-targets label:nth-child(2) select', '质疑者');
     if (label === '要求举证') {
       const refSelector = '.roundtable-targets label:nth-child(2) select';
       const ref = await waitFor(page, `document.querySelector('${refSelector}')?.options[1]?.value`);
@@ -147,7 +147,7 @@ async function verifyRoundtable({ cdp, base, openPage, openStage, check, integra
   await click(page, '.page-head-actions button', '推进一阶段');
   await waitFor(page, `!document.querySelector('.chat-log')?.textContent.includes('待应用')`);
   const debate = await evaluate(page, () => {
-    const context = [...document.querySelectorAll('.chat-log > div')].find((item) => item.textContent.includes('圆桌测试 让两位 Agent 辩论'));
+    const context = [...document.querySelectorAll('.chat-log > div')].find((item) => item.textContent.includes('圆桌测试 让两位评审辩论'));
     return [...context.querySelectorAll(':scope > .chat-msg b')].map((name) => name.textContent);
   });
   check(debate.length === 3 && debate[1].includes('技术架构师') && debate[2].includes('质疑者'), '四项指令在阶段边界应用，辩论双方回复');
@@ -156,9 +156,9 @@ async function verifyRoundtable({ cdp, base, openPage, openStage, check, integra
   await fill(page, input, '上一场讨论的迟到回执');
   await click(page, '.roundtable-composer button', '发送');
   await waitFor(page, 'Boolean(window.releaseRoundtableReceipt)');
-  await openStage(page, '项目总览');
-  await fill(page, '#project-idea', '创建第二场讨论以验证草稿隔离');
-  await click(page, '.project-create-card button', '提交想法，创建项目');
+  await openStage(page, '项目主理人');
+  await fill(page, '#discussion-idea', '创建第二场讨论以验证草稿隔离');
+  await click(page, '.discussion-stage-card button', '开始讨论');
   await waitFor(page, `document.querySelector('${input}')?.disabled === false`);
   await fill(page, input, '第二场讨论的新草稿');
   await page.evaluate('window.releaseRoundtableReceipt()');
@@ -189,7 +189,7 @@ async function verifyObjectionGuidance({ cdp, base, openPage, openStage, check }
   await page.evaluate(`${row}.querySelector('button').click()`);
   await waitFor(page, contains('.objection-guidance-list', '演示时无需上传身份证'));
   check(await page.evaluate(contains('.objection-guidance-list', '上线前要核实')), '显示通俗解释、可试方案和待核实条件');
-  await click(page, '.page-head-actions button', '让 Agent 拟方案并复议');
+  await click(page, '.page-head-actions button', '让智能体拟方案并复议');
   await waitFor(page, `${contains('.metrics', '2 / 2')} && ${contains('.page-head-actions .badge', '已停止')}`);
   const { run } = await (await fetch(base + runPath)).json();
   check(run.status === 'STOPPED' && !run.blackboard.r1 && run.blackboard.objections[0]?.status === 'open',
@@ -233,15 +233,15 @@ async function verifySpecificationDocuments({ cdp, base, openPage, openStage, ch
   await waitFor(page, contains('[aria-label="需求规格"]', '发布短视频'));
   check(await page.evaluate(`document.querySelector('[aria-label="需求规格"]').innerText.includes('异常与边界场景')`),
     '需求页默认展示主流程与异常场景');
-  await click(page, '[aria-label="需求规格"] button', '下载文档');
+  await click(page, '[aria-label="需求规格"] button', '下载需求规格');
 
   await openStage(page, '规格与计划');
-  await fill(page, 'input[aria-label="第一阶段运行编号"]', runId);
+  await fill(page, '.spec-source-row input', runId);
   await click(page, '.spec-source-row button', '查看规格');
   await waitFor(page, contains('[aria-label="设计规格"]', '接口定义'));
   check(await page.evaluate('document.querySelector("[aria-label=设计规格] table") && !document.querySelector("[aria-label=设计规格] pre")'),
     '设计页以表格审查规格，无原始 JSON 预览');
-  await click(page, '[aria-label="设计规格"] button', '下载设计规格 Markdown');
+  await click(page, '[aria-label="设计规格"] button', '下载设计规格');
   const files = await waitFor(page, 'window.specificationDownloads.length === 2 && window.specificationDownloads');
   check([snapshot.requirements, snapshot.design].every((doc) => files.some((file) => (
     file.filename === doc.filename && file.type.startsWith('text/markdown') && file.text === doc.markdown
@@ -273,7 +273,7 @@ function mockPlan() {
   };
 }
 
-async function verifyPlan({ cdp, base, openPage, openStage, dragPointer, check, integration }) {
+export async function verifyPlan({ cdp, base, openPage, openStage, dragPointer, check, integration }) {
   console.log('\n[F-2 版本冲突与 F-5 交付预览]');
   const request = async (path, body) => {
     const response = await fetch(base + path, body && {
@@ -329,17 +329,30 @@ async function verifyPlan({ cdp, base, openPage, openStage, dragPointer, check, 
     await click(page, 'dialog button', '放弃我的修改');
     await waitFor(page, '!document.querySelector(".draft-badge, dialog[open]")');
     await openStage(page, '成果交付');
-    check(!await page.evaluate('Boolean(document.querySelector(".page-head-actions a"))'), '没有交付 URL 时隐藏入口');
+    check(!await page.evaluate('Boolean(document.querySelector(".delivery-primary-actions a[target=\\"_blank\\"]"))'), '没有交付 URL 时隐藏入口');
     await page.evaluate('window.__showMockPreview = true');
-    const url = await waitFor(page, 'document.querySelector(\'.page-head-actions a[target="_blank"]\')?.href');
+    const url = await waitFor(page, 'document.querySelector(\'.delivery-primary-actions a[target="_blank"]\')?.href');
     check(url === `${base}/preview/${runId}/`, '有交付 URL 时显示打开预览');
     return;
   }
 
   const first = await draft(target);
   const second = await draft(alternate, alternate === target ? target : source);
+  await click(first, '.plan-view-switch button', '任务分解');
+  await waitFor(first, contains('.decomposition-view', '计划修订 v1'));
+  check(await first.evaluate('document.querySelectorAll(".decomposition-column").length === 3 && Boolean(document.querySelector(".decomposition-header select"))'),
+    '任务分解视图从计划读取需求、设计条目与任务节点');
+  const updatedGoal = '可视化任务节点的验收更新';
+  await first.evaluate(`Array.from(document.querySelectorAll('.decomposition-task')).find(item => item.querySelector('code').textContent === ${JSON.stringify(target)}).click()`);
+  await click(first, '.detail-panel button', '编辑节点');
+  await fill(first, '.task-node-editor textarea[name="goal"]', updatedGoal);
+  await click(first, '.task-node-editor button', '应用到草稿');
+  await waitFor(first, contains('.detail-goal', updatedGoal));
   await save(first);
   await waitFor(first, contains('.plan-view-switch', '已保存为 v2'));
+  await waitFor(first, contains('.decomposition-view', '计划修订 v2'));
+  const revisedRunId = await first.evaluate('document.querySelector(\'input[aria-label="任务运行编号"]\').value');
+  check(await first.evaluate(contains('.detail-goal', updatedGoal)), '保存后自动打开新计划并保留节点编辑');
   await save(second);
   await waitFor(second, contains('dialog[open]', '计划已更新到 v2，你的编辑基于 v1'));
   check(await second.evaluate(contains('.draft-badge', '未保存')), '真实双标签页冲突时保留草稿');
@@ -351,22 +364,23 @@ async function verifyPlan({ cdp, base, openPage, openStage, dragPointer, check, 
   await save(second);
   await waitFor(second, contains('.plan-view-switch', '已保存为 v3'));
   const latest = (await request(`${planRoute}?latest=true`)).plan.document;
+  check(latest.tasks.find((task) => task.task_id === target).goal === updatedGoal, '合并其他草稿时保留已保存的节点内容');
   check([target, alternate].every((id) => latest.tasks.find((task) => task.task_id === id).depends_on.includes(source)),
     '重新应用保留两次独立编辑并成功保存 v3');
   check((await request('/api/task-runs/' + runId)).run.plan_id === seed.plan.plan_id, '原运行仍关联旧计划');
 
   const previewRoot = process.env.B05_PREVIEW_TEST_ROOT;
   if (!previewRoot) throw new Error('请设置 B05_PREVIEW_TEST_ROOT 指向隔离的 B02 交付目录');
-  const previewPath = join(previewRoot, runId);
+  const previewPath = join(previewRoot, revisedRunId);
   await mkdir(previewPath, { recursive: true });
   await writeFile(join(previewPath, 'index.html'), '<html lang="zh"><body>F5 preview test</body></html>');
-  await waitFor(first, `fetch('/api/task-runs/${runId}').then(r => r.json()).then(({ run }) => Boolean(run.deliverable_url))`);
+  await waitFor(first, `fetch('/api/task-runs/${revisedRunId}').then(r => r.json()).then(({ run }) => Boolean(run.deliverable_url))`);
   await openStage(first, '成果交付');
-  const href = await waitFor(first, 'document.querySelector(\'.page-head-actions a[target="_blank"]\')?.href');
-  check(href === `${base}/preview/${runId}/`, '预览链接指向 B02 并在新标签打开');
+  const href = await waitFor(first, 'document.querySelector(\'.delivery-primary-actions a[target="_blank"]\')?.href');
+  check(href === `${base}/preview/${revisedRunId}/`, '预览链接指向新计划的运行并在新标签打开');
   await first.send('Page.bringToFront');
   const { x, y } = await evaluate(first, () => {
-    const box = document.querySelector('.page-head-actions a[target="_blank"]').getBoundingClientRect();
+    const box = document.querySelector('.delivery-primary-actions a[target="_blank"]').getBoundingClientRect();
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   });
   await first.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });

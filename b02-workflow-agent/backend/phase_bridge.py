@@ -1,9 +1,6 @@
 """阶段一到阶段二的产物桥接。
 
-阶段一的 R1 是需求确认结果，阶段二的 B01 需要设计规格。
-本模块只做结构化转换，不替代人工确认，也不生成领域实现细节：
-已确认的 R1 需求会成为设计规格中的 requirements，按需求生成最小
-design_entries，后续团队可以在 B01 前替换为更完整的设计规格。
+以已确认的 R1 生成需求、设计条目及契约，并登记通过结构校验的设计细化。
 """
 
 from __future__ import annotations
@@ -19,10 +16,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from workflow_runtime.canonical import canonical_hash
+from workflow_runtime.canonical import canonical_hash, decision_override_payload, design_review_hash
+from workflow_runtime.design_sections import normalize_design_sections, reviewable_design
 
 from .adapters import ROLES, r1_content_hash, specification_texts
 from .errors import WorkflowError
+from .requirement_disambiguation import disambiguate
 
 
 _HTTP_METHOD_KEYWORDS = (
@@ -347,11 +346,14 @@ def apply_semantic_review(design_spec: dict[str, Any], review: dict[str, Any]) -
     if semantic == "PASSED":
         signoffs = review_copy.get("signoffs") or []
         roles = {item.get("role") for item in signoffs if isinstance(item, dict)}
-        expected_sha256 = canonical_hash({
-            "requirements": result.get("requirements", []),
-            "design_entries": result.get("design_entries", []),
-            "contract": result.get("contract", {}),
-        })
+        design_content = reviewable_design(result)
+        expected_sha256 = design_review_hash(
+            design_content["requirements"],
+            design_content["design_entries"],
+            design_content["contract"],
+            (result.get("disambiguation") or {}).get("overrides"),
+            design_content.get("design_sections"),
+        )
         valid = (
             isinstance(signoffs, list)
             and len(signoffs) == len(ROLES)
@@ -376,6 +378,33 @@ def apply_semantic_review(design_spec: dict[str, Any], review: dict[str, Any]) -
     return result
 
 
+def _apply_decision_overrides(
+    decisions: list[dict[str, Any]],
+    overrides: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """把人工覆盖应用到确定性裁决；保留默认值以便追溯和恢复。"""
+    applied: list[dict[str, Any]] = []
+    for decision in decisions:
+        item = json.loads(json.dumps(decision, ensure_ascii=False))
+        override = overrides.get(item.get("decision_id"))
+        if isinstance(override, dict) and "value" in override:
+            item["original_value"] = item.get("value")
+            item["original_source"] = item.get("source")
+            item["original_confidence"] = item.get("confidence")
+            item["value"] = override.get("value")
+            resolution = str(override.get("resolution") or "").strip()
+            if resolution:
+                item["resolution"] = resolution
+            item["source"] = "user:override"
+            item["confidence"] = "confirmed"
+            item["decided_by"] = str(override.get("decided_by") or "user")
+            item["override_reason"] = str(override.get("reason") or "")
+            item["overridden_at"] = override.get("decided_at")
+            item["overridden"] = True
+        applied.append(item)
+    return applied
+
+
 def r1_to_design_spec(run: dict[str, Any], baseline_history: Any = None) -> dict[str, Any]:
     """把已确认 R1 转为设计基线；仅采用与当前 R1 哈希绑定的已校验细化。"""
     board = run.get("blackboard") or {}
@@ -385,6 +414,13 @@ def r1_to_design_spec(run: dict[str, Any], baseline_history: Any = None) -> dict
     raw_requirements = r1.get("requirements") or []
     if not raw_requirements:
         raise WorkflowError("R1 没有可转换的需求。", 400)
+    stored_completion = board.get("completion_check")
+    if isinstance(stored_completion, dict) and stored_completion:
+        if not stored_completion.get("ready"):
+            raise WorkflowError("需求完成检查未通过，不能生成设计规格。", 409)
+        binding = stored_completion.get("binding") or {}
+        if binding.get("r1_sha256") and binding.get("r1_sha256") != r1.get("sha256"):
+            raise WorkflowError("需求确认已过期：PRD/R1 内容已变化，请重新确认后再生成设计规格。", 409)
 
     project_id = _slug(str(run.get("idea") or "project"))
     spec_version = f"S1-{run['run_id']}-v1.0"
@@ -414,11 +450,21 @@ def r1_to_design_spec(run: dict[str, Any], baseline_history: Any = None) -> dict
             "acceptance": list(acceptance),
             "constraints": list(dict.fromkeys(constraints)),
         }
-        for key in ("actor", "preconditions", "main_flow", "exception_flows", "input_fields", "output_fields"):
+        for key in ("actor", "verification", "preconditions", "main_flow", "exception_flows", "input_fields", "output_fields"):
             if item.get(key):
                 requirement[key] = item[key]
         requirements.append(requirement)
 
+    overrides = board.get("design_decision_overrides")
+    if not isinstance(overrides, dict):
+        overrides = {}
+    disambiguation = disambiguate(requirements, str(run.get("constraints") or ""))
+    decisions = _apply_decision_overrides(disambiguation["decisions"], overrides)
+    disambiguation_summary = {
+        **disambiguation["summary"],
+        "overrides": len(overrides),
+        "overridden_decisions": sorted(overrides),
+    }
     r1_sha256 = r1_content_hash(r1)
     refinement = board.get("design_refinement") or {}
     refinement_used = (
@@ -480,13 +526,32 @@ def r1_to_design_spec(run: dict[str, Any], baseline_history: Any = None) -> dict
             design_review["structural_status"] = "FAILED"
             design_review["summary"] = "契约细化仍含泛化字段或不完整边界，已拒绝登记为新基线。"
 
-    content_hash = canonical_hash({
+    design_sections = {}
+    if refinement_used:
+        try:
+            design_sections = normalize_design_sections(
+                refinement.get("design_sections"), (item["design_id"] for item in design_entries)
+            )
+        except ValueError as error:
+            raise WorkflowError(str(error), 400) from error
+    content = {
         "r1_sha256": r1_sha256,
         "requirements": requirements,
         "design_entries": design_entries,
         "contract": contract,
         "design_review": design_review,
-    })
+    }
+    if design_sections:
+        design_review["checks"].append({
+            "check_id": "DESIGN_SECTION_REFERENCES",
+            "status": "PASS",
+            "detail": "新增设计章节使用有效的设计条目引用。",
+        })
+        content["design_sections"] = design_sections
+    normalized_overrides = decision_override_payload(overrides)
+    if normalized_overrides:
+        content["design_decision_overrides"] = normalized_overrides
+    content_hash = canonical_hash(content)
     history = baseline_history.record(run["run_id"], content_hash) if baseline_history is not None else {
         "revision": 1, "baseline_id": f"BL-{run['run_id']}", "parent_baseline_id": None,
     }
@@ -509,6 +574,12 @@ def r1_to_design_spec(run: dict[str, Any], baseline_history: Any = None) -> dict
         "sha256": content_hash,
         "confirmed_by": list(r1.get("confirmed_by") or []),
         "generation_source": "rules" if source == "local-heuristic" else source,
+        "scope": json.loads(json.dumps(r1.get("scope") or {}, ensure_ascii=False)),
+        "decision_refs": list(r1.get("decision_refs") or []),
+        "accepted_risks": list(r1.get("accepted_risks") or []),
+        "open_questions": list((r1.get("scope") or {}).get("open_questions") or r1.get("open_questions") or []),
+        "spec_quality": json.loads(json.dumps(r1.get("spec_quality") or {}, ensure_ascii=False)),
+        "completion_check": json.loads(json.dumps(board.get("completion_check") or {}, ensure_ascii=False)),
     }
     return {
         "schema_version": "b01.spec.v1",
@@ -520,13 +591,24 @@ def r1_to_design_spec(run: dict[str, Any], baseline_history: Any = None) -> dict
         "requirements": requirements,
         "design_entries": design_entries,
         "contract": {**contract, "contract_version": contract_version},
+        "design_decisions": decisions,
+        "disambiguation": {
+            "unresolved": disambiguation["unresolved"],
+            "summary": disambiguation_summary,
+            "overrides": overrides,
+        },
+        **({"design_sections": design_sections} if design_sections else {}),
         "design_review": design_review,
         "design_refinement": {
             "generation_source": refinement["generation_source"],
             "summary": str(refinement.get("summary") or ""),
             "r1_sha256": r1_sha256,
         } if refinement_used else None,
+        "completion_check": json.loads(json.dumps(board.get("completion_check") or {}, ensure_ascii=False)),
         "baseline": baseline,
         # 兼容一个版本：旧消费方仍可读 phase1_source，新消费方应使用 baseline。
         "phase1_source": {"run_id": run["run_id"], **baseline},
+        # DEL-01：交付类型是非哈希元数据，不参与 baseline / 语义评审签名；
+        # 真正取值由启动运行时的显式参数决定，这里只声明默认值。
+        "delivery_type": "single-page",
     }

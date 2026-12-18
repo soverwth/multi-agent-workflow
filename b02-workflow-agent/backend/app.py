@@ -3,8 +3,14 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 import re
+import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -12,9 +18,17 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .adapters import ROLES, LocalAgentGateway, RequirementGateway
 from .controller import DiscussionController
+from .delivery import (
+    DELIVERY_ENTRIES,
+    DELIVERY_TYPES,
+    FULL_WEB,
+    frontend_version,
+    sanitized_environment,
+    write_text_atomic,
+)
 from .errors import PlanValidationError, RevisionConflict, WorkflowError
 from .exporter import export_run
-from .phase_bridge import apply_semantic_review, r1_to_design_spec
+from .phase_bridge import apply_semantic_review
 from .specification_review import design_document, requirements_document
 from .llm import OpenAICompatibleClient
 from .prd import build_prd_document, export_prd
@@ -44,6 +58,12 @@ class ApplicationService:
         # B05 bundle lives beside this package in ``frontend/dist`` and is
         # served by the same process, so the browser needs only port 7100.
         self.frontend_root = (frontend_root or root.parent / "frontend" / "dist").resolve()
+        # DEL-03：进程可观测元数据。均可通过环境变量/参数覆盖，默认不改变旧启动行为。
+        self.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.process_id = os.getpid()
+        self.cwd = str(Path.cwd())
+        self.version = os.environ.get("B02_VERSION", "dev")
+        self.restart_report: dict[str, Any] = {"recovered_runs": [], "stale_processes": []}
         self.events = WorkflowEventHub()
         self.llm_client = OpenAICompatibleClient()
         self.conversation = ConversationStore(root / "data" / "conversation.db")
@@ -62,7 +82,17 @@ class ApplicationService:
         # 服务刚启动，旧进程留下的 RUNNING/REVIEWING 已没有执行者；只在此处
         # 回收，避免正常 step 把正在同步执行的任务误判为孤儿。
         for persisted_run in self.task_api.store.list_runs():
-            self.task_api.orchestrator.recover_interrupted(persisted_run["run_id"])
+            recovered = self.task_api.orchestrator.recover_interrupted(persisted_run["run_id"])
+            if recovered:
+                self.restart_report["recovered_runs"].append(persisted_run["run_id"])
+        # 上次进程留下的生成后端视为孤儿，核实登记后停止，避免端口残留。
+        for stale in self.task_api.process_registry.list():
+            outcome = self.task_api.process_registry.stop_tree(
+                str(stale.get("run_id") or ""), str(stale.get("owner_token") or "")
+            )
+            self.restart_report["stale_processes"].append({
+                "run_id": stale.get("run_id"), "status": outcome.get("status"),
+            })
 
         # 复用 A 的 on_event 钩子：同一事件既推 WebSocket，也写观测投影。
         from .observation_bridge import make_discussion_observer
@@ -80,7 +110,60 @@ class ApplicationService:
             on_event=_publish_and_observe,
             conversation=self.conversation,
             baseline_history=self.baseline_history,
+            observation_store=self.observation_store,
         )
+
+    def delete_history(self, entries: Any) -> dict:
+        if not isinstance(entries, list) or not entries:
+            raise WorkflowError("请选择要删除的历史记录。")
+        removers = {"discussion": self.controller.delete_run, "task": self.task_api.delete_run}
+        targets: set[tuple[str, str]] = set()
+        ordered: list[tuple[str, str]] = []
+        for index, entry in enumerate(entries, 1):
+            if not isinstance(entry, dict):
+                raise WorkflowError(f"第 {index} 项历史记录格式无效。")
+            kind, run_id = entry.get("kind"), entry.get("run_id")
+            if not isinstance(kind, str) or kind not in removers or not isinstance(run_id, str) or not run_id.strip():
+                raise WorkflowError(f"第 {index} 项需要有效的记录类型和运行编号。")
+            reference = (kind, run_id)
+            if reference not in targets:
+                targets.add(reference)
+                ordered.append(reference)
+
+        result: dict[str, list[dict]] = {"deleted": [], "missing": [], "failed": []}
+        for kind, run_id in ordered:
+            record = {"kind": kind, "run_id": run_id}
+            try:
+                removers[kind](run_id)
+            except WorkflowError as error:
+                if error.status == 404:
+                    result["missing"].append(record)
+                else:
+                    result["failed"].append({**record, "status": error.status, "error": str(error)})
+            except Exception as error:
+                result["failed"].append({**record, "status": 500, "error": f"{type(error).__name__}: {error}"})
+            else:
+                result["deleted"].append(record)
+        return result
+
+
+class B02HTTPServer(ThreadingHTTPServer):
+    # ``HTTPServer.allow_reuse_address = 1`` 在 Windows 上等于 ``SO_REUSEADDR``，
+    # 允许多个进程同时绑定同一端口而不报错；旧进程会继续接走请求，
+    # 导致"重启后代码未生效"的假象。这里显式关闭，端口被占时直接失败。
+    allow_reuse_address = False
+
+    def __init__(self, address, handler_class):
+        self._requested_port = address[1]
+        super().__init__(address, handler_class)
+
+    def server_bind(self) -> None:
+        try:
+            super().server_bind()
+        except OSError as error:
+            raise SystemExit(
+                f"端口 {self._requested_port} 已被占用，请先停止旧进程再启动: {error}"
+            ) from error
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -99,7 +182,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         if origin:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept")
             self.send_header("Access-Control-Max-Age", "600")
 
@@ -151,13 +234,48 @@ class RequestHandler(BaseHTTPRequestHandler):
         else:
             self._json({"error": f"{type(error).__name__}: {error}"}, 500)
 
+    def _health_payload(self) -> dict[str, Any]:
+        """旧字段原样保留；新增进程元数据供受控重启与交付说明使用。"""
+        service = self.service
+        return {
+            "status": "ok",
+            "block": "B02",
+            "role": "WorkflowAgent",
+            "controllers": ["discussion_controller", "task_orchestrator"],
+            "websocket": "/ws/runs/{run_id}",
+            "task_api": service.task_api.describe(),
+            "llm": service.llm_client.config.public(),
+            # DEL-03 增量字段
+            "pid": service.process_id,
+            "cwd": service.cwd,
+            "started_at": service.started_at,
+            "version": service.version,
+            "log_path": getattr(service, "log_path", None),
+            "restart_state": service.restart_report,
+            "processes": service.task_api.process_registry.list(),
+            "frontend": frontend_version(service.frontend_root),
+        }
+
     def do_GET(self) -> None:
         try:
             path = urlparse(self.path).path
             query = self._query()
             service = self.service
-            if path == "/api/health":
-                self._json({"status": "ok", "block": "B02", "role": "WorkflowAgent", "controllers": ["discussion_controller", "task_orchestrator"], "websocket": "/ws/runs/{run_id}", "task_api": service.task_api.describe(), "llm": service.llm_client.config.public()})
+            if path in ("/api/health", "/health"):
+                self._json(self._health_payload())
+                return
+            if path == "/api/frontend/version":
+                self._json(frontend_version(service.frontend_root))
+                return
+            if path == "/api/delivery/types":
+                self._json({
+                    "types": list(DELIVERY_TYPES),
+                    "default": "single-page",
+                    "entries": {key: list(value) for key, value in DELIVERY_ENTRIES.items()},
+                })
+                return
+            if path == "/api/runtime/processes":
+                self._json({"processes": service.task_api.process_registry.list()})
                 return
             if path == "/api/workflow":
                 self._json({"stages": STAGES, "transitions": TRANSITIONS, "pseudocode": PSEUDOCODE, "roles": list(ROLES)})
@@ -182,14 +300,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._json({"prd": build_prd_document(service.controller.get(parts[2]))})
                 return
             if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] in ("design-spec", "specification-review"):
-                run = service.controller.get(parts[2])
-                confirmed = (run["blackboard"].get("r1") or {}).get("status") == "CONFIRMED"
-                spec = None
-                if parts[3] == "design-spec" or (run["status"] == "COMPLETED" and confirmed):
-                    spec = r1_to_design_spec(run, service.baseline_history)
-                    saved_review = run["blackboard"].get("semantic_review")
-                    if saved_review:
-                        spec = apply_semantic_review(spec, saved_review)
+                run, spec = service.controller.design_snapshot(parts[2], require_spec=parts[3] == "design-spec")
+                saved_review = run["blackboard"].get("semantic_review")
+                if spec and saved_review:
+                    spec = apply_semantic_review(spec, saved_review)
                 if parts[3] == "design-spec":
                     self._json({"design_spec": spec, "source_run_id": parts[2]})
                 else:
@@ -200,6 +314,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         "requirements": requirements_document(run, prd=prd),
                         "design": design_document(spec) if spec else None,
                         "design_baseline": spec["baseline"] if spec else None,
+                        "completion_check": service.controller.completion_check(run["run_id"]),
                     })
                 return
             if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "visualization":
@@ -218,6 +333,36 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
             if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "messages":
                 self._json({"messages": service.controller.list_messages(parts[2])})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "delivery"] and re.fullmatch(r"[A-Z0-9-]+", parts[2]):
+                run_id, action = parts[2], parts[3]
+                api = service.task_api
+                descriptor = api.delivery_descriptor(run_id)
+                if action == "manifest":
+                    manifest_path = descriptor["run_root"] / "_package" / "MANIFEST.json"
+                    if not manifest_path.is_file():
+                        self._json({"error": "尚未生成交付清单，请先打包。"}, 404)
+                    else:
+                        self._json(json.loads(manifest_path.read_text(encoding="utf-8")))
+                    return
+                if action == "notes":
+                    self._json({"run_id": run_id, "notes": api.notes_document(run_id)})
+                    return
+                if action == "package":
+                    package = descriptor["run_root"] / "_package" / "source.zip"
+                    if not package.is_file():
+                        self._json({"error": "尚未生成源码包，请先打包。"}, 404)
+                    else:
+                        self._send_file(package)
+                    return
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "issues":
+                self._json(service.controller.list_discussion_issues(unquote(parts[2])))
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "readiness":
+                self._json({"completion_check": service.controller.completion_check(unquote(parts[2]))})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "interventions":
+                self._json(service.controller.intervention_log(unquote(parts[2])))
                 return
             if self._task_get(parts, query):
                 return
@@ -250,6 +395,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             return True
         if len(parts) == 4:
             suffix = parts[3]
+            if suffix == "download":
+                filename, body = api.download_run_package(run_id)
+                self._send_file_bytes(filename, body, attachment=True)
+                return True
             if suffix == "roundtable":
                 self._json(api.execution_messages(run_id))
                 return True
@@ -290,6 +439,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             path = urlparse(self.path).path
             payload = self._payload()
             controller = self.service.controller
+            if path == "/api/history/delete":
+                self._json(self.service.delete_history(payload.get("entries")))
+                return
             if path == "/api/runs":
                 run = controller.create_run(
                     str(payload.get("idea") or ""),
@@ -303,6 +455,17 @@ class RequestHandler(BaseHTTPRequestHandler):
             if self._task_post(path, payload):
                 return
             parts = path.strip("/").split("/")
+            if len(parts) == 5 and parts[:2] == ["api", "runs"] and parts[3] == "issues" and parts[4] == "continue":
+                run = controller.continue_with_issues(unquote(parts[2]), payload)
+                self._json({"run": run})
+                return
+            if len(parts) == 5 and parts[:2] == ["api", "runs"] and parts[3] == "semantic-risks" and parts[4] == "accept":
+                self._json(controller.accept_semantic_risks(unquote(parts[2]), payload))
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "append":
+                run = controller.append_discussion(unquote(parts[2]), payload)
+                self._json({"run": run})
+                return
             if len(parts) == 4 and parts[:2] == ["api", "runs"]:
                 run_id, action = parts[2], parts[3]
                 if action == "messages":
@@ -378,8 +541,34 @@ class RequestHandler(BaseHTTPRequestHandler):
                 run = self.service.controller.update_prd(parts[2], self._payload())
                 self._json({"run": run, "prd": build_prd_document(run)})
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "max-rounds":
+                payload = self._payload()
+                run = self.service.controller.update_max_rounds(unquote(parts[2]), payload.get("max_rounds"))
+                self._json({"run": run})
+                return
+            if len(parts) == 5 and parts[:2] == ["api", "runs"] and parts[3] == "design-decisions":
+                updated = self.service.controller.override_design_decision(
+                    unquote(parts[2]),
+                    unquote(parts[4]),
+                    self._payload(),
+                )
+                self._json({"design_spec": updated, "baseline": updated.get("baseline")})
+                return
             if len(parts) == 3 and parts[:2] == ["api", "task-plans"]:
                 self._json(self.service.task_api.edit_plan(unquote(parts[2]), self._payload()))
+                return
+            self._json({"error": "API endpoint not found"}, 404)
+        except Exception as error:
+            self._error(error)
+
+    def do_DELETE(self) -> None:
+        try:
+            parts = urlparse(self.path).path.strip("/").split("/")
+            if len(parts) == 3 and parts[:2] == ["api", "runs"]:
+                self._json(self.service.controller.delete_run(unquote(parts[2])))
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "task-runs"]:
+                self._json(self.service.task_api.delete_run(unquote(parts[2])))
                 return
             self._json({"error": "API endpoint not found"}, 404)
         except Exception as error:
@@ -390,7 +579,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         api = self.service.task_api
         parts = path.strip("/").split("/")
         if path == "/api/llm/config":
-            changes = {key: payload[key] for key in ("base_url", "model", "api_key", "timeout_seconds", "enabled") if key in payload}
+            fields = ("base_url", "model", "api_key", "timeout_seconds", "enabled", "max_output_tokens", "extra_body")
+            changes = {key: payload[key] for key in fields if key in payload}
             if "enabled" in changes:
                 changes["enabled"] = bool(changes["enabled"])
             self.service.llm_client.configure(**changes)
@@ -409,18 +599,60 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._json(api.create_run_from_spec(payload), 201)
             return True
         if path == "/api/task-runs/from-discussion":
-            run = self.service.controller.get(str(payload.get("discussion_run_id") or ""))
-            spec = r1_to_design_spec(run, self.service.baseline_history)
+            discussion_run_id = str(payload.get("discussion_run_id") or "")
+            run = self.service.controller.get(discussion_run_id)
+            completion = self.service.controller.completion_check(discussion_run_id)
+            if not completion["ready"]:
+                raise WorkflowError(
+                    "需求讨论尚未满足进入开发的条件：" + "；".join(item.get("message", "") for item in completion["blockers"]),
+                    409,
+                )
+            r1 = run["blackboard"].get("r1") or {}
+            if r1.get("status") != "CONFIRMED":
+                raise WorkflowError("需求尚未确认发布 R1，不能创建开发任务。", 409)
+            binding = completion.get("binding") or {}
+            if binding.get("r1_sha256") and binding.get("r1_sha256") != r1.get("sha256"):
+                raise WorkflowError("需求确认版本已过期，请重新确认后再创建开发任务。", 409)
+            _, spec = self.service.controller.design_snapshot(discussion_run_id)
+            assert spec is not None
             self._json(api.create_run_from_spec({
                 **payload,
                 "spec": spec,
                 "source_metadata": spec.get("phase1_source"),
             }), 201)
             return True
+        if len(parts) == 4 and parts[:2] == ["api", "delivery"] and re.fullmatch(r"[A-Z0-9-]+", parts[2]):
+            run_id, action = parts[2], parts[3]
+            if action == "scaffold":
+                try:
+                    port = int(payload.get("port", 5000))
+                except (TypeError, ValueError) as error:
+                    raise WorkflowError("port 必须是整数。", 400) from error
+                self._json(api.generate_scaffold(
+                    run_id,
+                    overwrite=bool(payload.get("overwrite", False)),
+                    port=port,
+                ), 201)
+                return True
+            if action == "package":
+                self._json(api.package_delivery(run_id), 201)
+                return True
+        if path == "/api/runtime/start":
+            self._json(self._runtime_start(payload), 201)
+            return True
+        if path == "/api/runtime/stop":
+            self._json(self._runtime_stop(payload))
+            return True
+        if path == "/api/runtime/restart":
+            self._json(self._runtime_restart(payload))
+            return True
         if len(parts) == 3 and parts[:2] == ["api", "task-plans"]:
             return False
         if len(parts) == 4 and parts[:2] == ["api", "task-runs"]:
             run_id, action = unquote(parts[2]), parts[3]
+            if action == "program-run":
+                self._json(api.create_program_run(run_id), 200)
+                return True
             if action == "roundtable":
                 self._json(api.queue_execution_message(run_id, payload), 202)
                 return True
@@ -441,6 +673,127 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return True
         return False
 
+    def _spawn_runtime(
+        self,
+        run_id: str,
+        *,
+        host: str,
+        port: int,
+        cwd: Path,
+        argv: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """按归属令牌启动生成项目后端，并在返回前完成健康检查。"""
+        api = self.service.task_api
+        registry = api.process_registry
+        cwd = Path(cwd).resolve()
+        if not cwd.is_dir():
+            raise WorkflowError(f"项目目录不存在: {cwd}", 404)
+        if argv is None:
+            argv = [
+                sys.executable, "-m", "backend.app",
+                "--host", str(host), "--port", str(port),
+                "--db", str(cwd / "data" / "tasks.sqlite3"),
+                "--frontend-dir", str(cwd / "frontend"),
+            ]
+        log_path = cwd / "data" / "runtime.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = log_path.open("ab", buffering=0)
+        options: dict[str, Any] = {
+            "cwd": str(cwd),
+            "stdout": handle,
+            "stderr": subprocess.STDOUT,
+            "env": sanitized_environment(),
+        }
+        if sys.platform == "win32":
+            options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            options["start_new_session"] = True
+        try:
+            process = subprocess.Popen(argv, **options)
+        except OSError as error:
+            handle.close()
+            raise WorkflowError(f"生成项目后端启动失败: {error}", 500) from error
+        handle.close()
+        entry = registry.register(
+            run_id,
+            pid=process.pid,
+            argv=argv,
+            cwd=str(cwd),
+            host=str(host),
+            port=int(port),
+            log_path=str(log_path),
+        )
+        health_url = f"http://{host}:{port}/api/health"
+        deadline = time.time() + 20.0
+        healthy = False
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(health_url, timeout=1) as response:
+                    healthy = response.status == 200
+            except (OSError, urllib.error.URLError, ValueError):
+                healthy = False
+            if healthy:
+                break
+            if process.poll() is not None:
+                break
+            time.sleep(0.3)
+        if not healthy:
+            exit_code = process.poll()
+            stopped = registry.stop_tree(run_id, entry["owner_token"])
+            raise WorkflowError(
+                "生成项目后端健康检查未通过，已停止进程树。"
+                f"退出码: {exit_code}；停止状态: {stopped['status']}；日志: {log_path}",
+                500,
+            )
+        return {"process": entry, "health_url": health_url}
+
+    def _runtime_start(self, payload: dict[str, Any]) -> dict[str, Any]:
+        api = self.service.task_api
+        run_id = str(payload.get("run_id") or "")
+        descriptor = api.delivery_descriptor(run_id)
+        if descriptor["delivery_type"] != FULL_WEB:
+            raise WorkflowError("只有完整前后端项目可以启动受控后端。", 400)
+        if descriptor["runtime"]:
+            raise WorkflowError("该项目已有受管进程，请先停止或重启。", 409)
+        host = str(payload.get("host") or "127.0.0.1")
+        try:
+            port = int(payload.get("port") or api.process_registry.allocate_port(host))
+        except (TypeError, ValueError) as error:
+            raise WorkflowError("port 必须是整数。", 400) from error
+        return self._spawn_runtime(run_id, host=host, port=port, cwd=descriptor["run_root"])
+
+    def _runtime_stop(self, payload: dict[str, Any]) -> dict[str, Any]:
+        api = self.service.task_api
+        run_id = str(payload.get("run_id") or "")
+        token = str(payload.get("owner_token") or "")
+        if not token:
+            raise WorkflowError("停止受管进程必须提供 owner_token。", 400)
+        if api.process_registry.get(run_id) is None:
+            raise WorkflowError("该项目没有受管进程。", 404)
+        if not api.process_registry.verify_owner(run_id, token):
+            raise WorkflowError("owner_token 不匹配，拒绝停止该进程。", 403)
+        return api.process_registry.stop_tree(run_id, token)
+
+    def _runtime_restart(self, payload: dict[str, Any]) -> dict[str, Any]:
+        api = self.service.task_api
+        run_id = str(payload.get("run_id") or "")
+        token = str(payload.get("owner_token") or "")
+        entry = api.process_registry.get(run_id)
+        if entry is None:
+            raise WorkflowError("该项目没有受管进程，请先启动。", 404)
+        if not token or not api.process_registry.verify_owner(run_id, token):
+            raise WorkflowError("owner_token 不匹配，拒绝重启该进程。", 403)
+        stopped = api.process_registry.stop_tree(run_id, token)
+        if stopped["status"] != "confirmed":
+            raise WorkflowError(f"旧进程未确认停止，取消重启: {stopped}", 409)
+        return self._spawn_runtime(
+            run_id,
+            host=str(entry.get("host") or "127.0.0.1"),
+            port=int(entry["port"]),
+            cwd=Path(entry["cwd"]),
+            argv=list(entry["argv"]),
+        )
+
     def _preview(self, path: str) -> None:
         """在同一端口提供真实 runner 产物；拒绝伪造 run_id 与目录穿越。"""
         decoded = unquote(path)
@@ -457,8 +810,11 @@ class RequestHandler(BaseHTTPRequestHandler):
             run_root.relative_to(deliverables)
             file_path = (run_root / relative).resolve()
             inside_run = file_path.relative_to(run_root)
-            if inside_run.parts and inside_run.parts[0].casefold() == ".b06-evidence":
-                raise ValueError("private evidence")
+            private_parts = {".b06-evidence", ".runtime", "_package", "data"}
+            if inside_run.parts and inside_run.parts[0].casefold() in private_parts:
+                raise ValueError("private artifact")
+            if file_path.name.rstrip(". ").casefold().endswith(".exe"):
+                raise ValueError("executable downloads require acceptance")
         except ValueError:
             self._json({"error": "Resource not found"}, 404)
             return
@@ -501,13 +857,25 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._send_file(file_path)
 
     def _send_file(self, file_path: Path) -> None:
-        body = file_path.read_bytes()
+        self._send_file_bytes(file_path.name, file_path.read_bytes())
+
+    def _send_file_bytes(self, filename: str, body: bytes, *, attachment: bool = False) -> None:
         self.send_response(200)
-        content_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        content_type = "application/octet-stream" if attachment else mimetypes.guess_type(filename)[0] or "application/octet-stream"
         if content_type.startswith("text/") or content_type == "application/javascript":
             content_type += "; charset=utf-8"
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+        elif filename.lower().endswith((".html", ".htm", ".json")) or filename == "MANIFEST.json":
+            self.send_header("Cache-Control", "no-store")
+        elif re.search(r"-[A-Za-z0-9_-]{8,}\.(js|css)$", filename):
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        else:
+            self.send_header("Cache-Control", "no-cache")
         self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
@@ -528,6 +896,9 @@ def main() -> None:
         default=None,
         help="B05 构建产物目录，默认 <repo>/frontend/dist",
     )
+    parser.add_argument("--pid-file", default=None, help="写入本进程 PID 与启动元数据")
+    parser.add_argument("--log-file", default=None, help="启动与 HTTP 日志路径")
+    parser.add_argument("--version", default=None, help="对外展示的交付/构建版本")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     task_db = Path(args.task_db) if args.task_db else root / "data" / "task-state.db"
@@ -540,11 +911,35 @@ def main() -> None:
         execution_mode=args.execution_mode,
         deliverables_root=deliverables_root,
     )
-    server = ThreadingHTTPServer((args.host, args.port), RequestHandler)
+    service = RequestHandler.service
+    service.version = args.version or service.version
+    log_path = Path(args.log_file) if args.log_file else root / "data" / "b02.log"
+    service.log_path = str(log_path.resolve())
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def startup_log(message: str) -> None:
+        line = f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {message}"
+        print(line)
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+
+    if args.pid_file:
+        pid_path = Path(args.pid_file)
+        write_text_atomic(pid_path, json.dumps({
+            "pid": os.getpid(),
+            "cwd": str(Path.cwd()),
+            "host": args.host,
+            "port": args.port,
+            "version": service.version,
+            "started_at": service.started_at,
+            "log_path": service.log_path,
+        }, ensure_ascii=False, indent=2))
+    server = B02HTTPServer((args.host, args.port), RequestHandler)
     server.daemon_threads = True
-    print(f"B02 WorkflowAgent: http://{args.host}:{args.port}/")
-    print(f"Project root: {root}")
-    print(f"Task state db: {task_db}")
+    startup_log(f"B02 WorkflowAgent: http://{args.host}:{args.port}/")
+    startup_log(f"Project root: {root}")
+    startup_log(f"Task state db: {task_db}")
+    startup_log(f"Version: {service.version}; pid: {os.getpid()}; log: {service.log_path}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

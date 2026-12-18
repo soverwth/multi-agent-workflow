@@ -11,6 +11,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { agentLabel } from '../constants/agentLabels';
 import { statusColors } from '../constants/status';
 import type { ModelCall, ModelCallQuery, Observation } from '../api/workbenchApi';
 import type { TaskExecutionMode } from '../api/taskRunApi';
@@ -31,9 +32,9 @@ interface Props {
 }
 
 const EXECUTION_LABELS: Record<TaskExecutionMode, string> = {
-  mock: '模拟执行（mock）',
-  runner: '真实执行（runner）',
-  mixed: '混合执行（mock / runner）',
+  mock: '模拟执行',
+  runner: '真实执行',
+  mixed: '模拟与真实混合执行',
   unknown: '执行模式未记录',
 };
 
@@ -59,8 +60,20 @@ function shortHash(value?: string | null): string {
 
 function formatTokens(call: ModelCall): string {
   if (!call.usage) return '—';
-  return `${call.usage.input_tokens}/${call.usage.output_tokens}`;
+  return `入 ${call.usage.input_tokens} · 出 ${call.usage.output_tokens}`;
 }
+
+function formatLatency(ms: number): string {
+  if (!Number.isFinite(ms)) return '—';
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`;
+}
+
+const CALL_STATUS_LABELS: Record<string, string> = {
+  success: '成功',
+  failed: '失败',
+  budget_exhausted: '额度用尽',
+  needs_input: '待补充',
+};
 
 export function ObservationView({
   source,
@@ -160,14 +173,11 @@ export function ObservationView({
       <div className="page-head">
         <div className="page-head-text">
           <h2>观测与回溯</h2>
-          <p>
-            把讨论、编排、执行三段过程收进同一套观测体系：跨阶段时间轴、每次模型调用的输入 / 输出哈希与用量、
-            以及"这个结论由哪次调用产生"的反向追溯。
-          </p>
+          <p>把讨论、编排、执行放到同一条时间轴上，查看每次模型调用的耗时、用量，并追溯结论来自哪次调用。</p>
         </div>
         <div className="page-head-actions">
-          <span className={`badge ${executionMode === 'runner' ? 'real' : 'sim'}`}><i />{source === 'real' ? EXECUTION_LABELS[executionMode] : '模拟推演 · 本地快照'}</span>
-          <button type="button" className="btn" onClick={onExport} disabled={!onExport}>导出观测快照</button>
+          <span className={`badge ${executionMode === 'runner' ? 'real' : 'sim'}`}><i />{source === 'real' ? EXECUTION_LABELS[executionMode] : '模拟推演 · 本地数据'}</span>
+          <button type="button" className="btn" onClick={onExport} disabled={!onExport}>导出观测记录</button>
         </div>
       </div>
 
@@ -183,14 +193,14 @@ export function ObservationView({
         <div className="metric"><span>任务总耗时</span><em>{(totalMs.sum / 1000).toFixed(1)} s</em></div>
         <div className="metric"><span>最长任务</span><em>{(totalMs.max / 1000).toFixed(1)} s</em></div>
         <div className="metric"><span>模型调用</span><em>{modelCalls.length}</em></div>
-        <div className="metric"><span>token 合计</span><em>{totalTokens || '—'}</em></div>
+        <div className="metric"><span>模型用量</span><em>{totalTokens || '—'}</em></div>
       </div>
 
       <section className="card">
         <div className="card-head">
           <div>
             <h3>跨阶段时间轴</h3>
-            <p>讨论 → 编排 → 执行进入同一条时间轴，而不是各做各的。</p>
+            <p>把讨论、编排、执行放在同一条时间轴上查看。</p>
           </div>
           <span className="badge neutral">{loading ? '加载中…' : `${observations.length} 条观测`}</span>
         </div>
@@ -218,117 +228,114 @@ export function ObservationView({
         </div>
       </section>
 
-      <div className="grid-2">
-        <section className="card">
-          <div className="card-head">
-            <div>
-              <h3>模型调用工件</h3>
-              <p>每次调用都是一条带哈希的工件：run / attempt / node、input_hash、output_hash、usage、latency。</p>
-            </div>
-            <span className="badge purple"><i />{modelCalls.length ? `${modelCalls.length} 次调用` : 'schema v1'}</span>
-          </div>
-          {onQueryCalls && (
-            <form className="btn-row" onSubmit={(event) => {
-              event.preventDefault();
-              if (query.trim()) void queryCalls({ q: query.trim() }, setMatches);
-            }}>
-              <input aria-label="搜索模型调用" placeholder="角色、节点、模型或哈希" value={query}
-                maxLength={160} onChange={(event) => setQuery(event.target.value)} />
-              <button type="submit" className="btn sm" disabled={!query.trim() || queryBusy}>搜索</button>
-              {matches !== null && <button type="button" className="btn sm" onClick={() => {
-                request.current?.abort();
-                setQueryBusy(false);
-                setQueryError(null);
-                setMatches(null);
-                setQuery('');
-              }}>清除搜索</button>}
-            </form>
-          )}
-          {queryError && <p role="alert">{queryError}</p>}
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr><th>角色</th><th>节点</th><th>input_hash</th><th>usage</th><th>latency</th><th>status</th><th>回溯</th></tr>
-              </thead>
-              <tbody>
-                {visibleCalls.length === 0 ? (
-                  <tr><td colSpan={7}>{matches ? '没有匹配的模型调用' : '尚无记录（mock 运行不产生模型调用）'}</td></tr>
-                ) : visibleCalls.map((call) => (
-                  <tr key={call.call_id}>
-                    <td>{call.role}</td>
-                    <td className="mono">{call.node_id}</td>
-                    <td className="mono" title={call.input_hash}>{shortHash(call.input_hash)}</td>
-                    <td className="mono">{formatTokens(call)}</td>
-                    <td className="mono">{call.latency_ms} ms</td>
-                    <td><span className={`badge ${call.status === 'success' ? 'obs-badge-ok' : 'obs-badge-bad'}`}>{call.status}</span></td>
-                    <td><button type="button" className="btn sm" onClick={() => openTrace(call)}>查看输入</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {trace !== null && (
-            <section className="obs-trace" aria-label="模型调用的输入快照">
-              <h4>因果级回溯</h4>
+      <section className="card">
+        <div className="card-head">
+          <h3>模型调用工件</h3>
+          <span className="badge purple"><i />{modelCalls.length ? `${modelCalls.length} 次调用` : '暂无调用'}</span>
+        </div>
+        {onQueryCalls && (
+          <form className="obs-search" onSubmit={(event) => {
+            event.preventDefault();
+            if (query.trim()) void queryCalls({ q: query.trim() }, setMatches);
+          }}>
+            <input aria-label="搜索模型调用" placeholder="按角色、模型或关键词搜索" value={query}
+              maxLength={160} onChange={(event) => setQuery(event.target.value)} />
+            <button type="submit" className="btn sm" disabled={!query.trim() || queryBusy}>搜索</button>
+            {matches !== null && <button type="button" className="btn sm" onClick={() => {
+              request.current?.abort();
+              setQueryBusy(false);
+              setQueryError(null);
+              setMatches(null);
+              setQuery('');
+            }}>清除搜索</button>}
+          </form>
+        )}
+        {queryError && <p className="obs-search-error" role="alert">{queryError}</p>}
+        <div className="table-wrap">
+          <table className="obs-calls">
+            <thead>
+              <tr><th>角色</th><th>节点</th><th>输入摘要</th><th>用量</th><th>耗时</th><th>状态</th><th>回溯</th></tr>
+            </thead>
+            <tbody>
+              {visibleCalls.length === 0 ? (
+                <tr><td colSpan={7} className="obs-empty">{matches ? '没有匹配的模型调用' : '尚无记录（mock 运行不产生模型调用）'}</td></tr>
+              ) : visibleCalls.map((call) => (
+                <tr key={call.call_id}>
+                  <td>{agentLabel(call.role)}</td>
+                  <td className="mono">{call.node_id || '—'}</td>
+                  <td className="mono" title={call.input_hash}>{shortHash(call.input_hash)}</td>
+                  <td className="mono">{formatTokens(call)}</td>
+                  <td className="mono">{formatLatency(call.latency_ms)}</td>
+                  <td><span className={`badge ${call.status === 'success' ? 'obs-badge-ok' : 'obs-badge-bad'}`}>{CALL_STATUS_LABELS[call.status] ?? call.status}</span></td>
+                  <td><button type="button" className="btn sm" onClick={() => openTrace(call)}>查看输入</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {trace !== null && (
+          <section className="obs-trace" aria-label="模型调用的输入快照">
+            <div className="obs-trace-head">
+              <h4>调用详情</h4>
               <button type="button" className="btn sm" onClick={() => {
                 request.current?.abort();
                 setQueryBusy(false);
                 setTrace(null);
               }}>关闭</button>
-              {trace.length === 0 && <p>没有匹配的调用记录</p>}
-              {trace.map((call) => (
-                <dl key={call.call_id}>
-                  <dt>调用</dt><dd>{call.call_id} · {call.run_id} · {call.role} · {call.model}</dd>
-                  <dt>输出哈希</dt><dd><code>{call.output_hash ?? '未登记'}</code></dd>
-                  <dt>输入哈希</dt><dd><code>{call.input_hash}</code></dd>
-                  <dt>输入快照</dt><dd><code>{call.input_snapshot ?? '未登记'}</code></dd>
-                </dl>
-              ))}
-            </section>
-          )}
-        </section>
+            </div>
+            {trace.length === 0 && <p>没有匹配的调用记录</p>}
+            {trace.map((call) => (
+              <dl key={call.call_id} className="obs-trace-item">
+                <dt>调用</dt><dd>{agentLabel(call.role)} · {call.model} · {call.call_id}</dd>
+                <dt>输出摘要</dt><dd><code>{call.output_hash ?? '未登记'}</code></dd>
+                <dt>输入摘要</dt><dd><code>{call.input_hash}</code></dd>
+                <dt>输入内容</dt><dd><code>{call.input_snapshot ?? '未登记'}</code></dd>
+              </dl>
+            ))}
+          </section>
+        )}
+      </section>
 
-        <section className="card">
-          <div className="card-head">
-            <div>
-              <h3>事后回溯</h3>
-              <p>技术级重放比对、因果级"产物 → 调用 → 输入版本"、业务级热点排名。</p>
+      <section className="card">
+        <div className="card-head">
+          <div>
+            <h3>事后回溯</h3>
+            <p>检查记录是否一致、追溯某次调用的输入，并找出最耗时或重试最多的任务。</p>
+          </div>
+        </div>
+        <div className="grid-auto">
+          <div className="placeholder">
+            <span className="todo">回放校验</span>
+            <b>检查操作记录是否一致</b>
+            点击即可检查已记录的操作与当前结果是否一致。
+            <div className="btn-row" style={{ marginTop: 8 }}>
+              <button type="button" className="btn sm" onClick={() => void onReplay?.()} disabled={!onReplay}>回放校验</button>
             </div>
           </div>
-          <div className="grid-auto" style={{ gridTemplateColumns: '1fr' }}>
-            <div className="placeholder">
-              <span className="todo">技术级</span>
-              <b>事件回放与断点恢复</b>
-              已有：编排页「回放校验 / 断点恢复」。点击此处触发回放一致性检查。
-              <div className="btn-row" style={{ marginTop: 8 }}>
-                <button type="button" className="btn sm" onClick={() => void onReplay?.()} disabled={!onReplay}>回放校验</button>
-              </div>
-            </div>
-            <div className="placeholder">
-              <span className="todo">因果级</span>
-              <b>结论 → 模型调用 → 输入版本</b>
-              选择模型调用的「查看输入」，按输出哈希查询调用和输入快照。
-            </div>
-            <div className="placeholder">
-              <span className="todo">业务级</span>
-              <b>耗时排名 / 重试热点</b>
-              {slowest.length === 0 && retryHotspots.length === 0
-                ? '当前快照暂无耗时/重试数据。'
-                : (
-                  <ul className="obs-hotspots">
-                    {slowest.map((task) => <li key={`slow-${task.task_id}`}>耗时 Top：{task.task_id} · {((task.duration_seconds ?? 0)).toFixed(1)}s</li>)}
-                    {retryHotspots.map((task) => <li key={`retry-${task.task_id}`}>重试：{task.task_id} · {task.retry_count} 次</li>)}
-                  </ul>
-                )}
-            </div>
+          <div className="placeholder">
+            <span className="todo">调用追溯</span>
+            <b>查看结论来自哪次调用</b>
+            在上方表格点击「查看输入」，即可查看该次调用的输入与输出。
           </div>
-        </section>
-      </div>
+          <div className="placeholder">
+            <span className="todo">耗时与重试</span>
+            <b>耗时排名 / 重试最多的任务</b>
+            {slowest.length === 0 && retryHotspots.length === 0
+              ? '当前暂无耗时或重试数据。'
+              : (
+                <ul className="obs-hotspots">
+                  {slowest.map((task) => <li key={`slow-${task.task_id}`}>耗时 Top：{task.task_id} · {((task.duration_seconds ?? 0)).toFixed(1)}s</li>)}
+                  {retryHotspots.map((task) => <li key={`retry-${task.task_id}`}>重试：{task.task_id} · {task.retry_count} 次</li>)}
+                </ul>
+              )}
+          </div>
+        </div>
+      </section>
 
       <section className="card card-pad">
         <div className="card-head" style={{ marginBottom: 10 }}>
           <h3>任务状态分布</h3>
-          <span className="badge neutral">按当前快照</span>
+          <span className="badge neutral">当前数据</span>
         </div>
         <div className="legend" style={{ border: 'none', padding: 0 }}>
           {Array.from(new Set(tasks.map((task) => task.status))).map((status) => (

@@ -18,6 +18,7 @@ from typing import Any, Protocol
 from .dynamic_planner import (
     build_tasks_from_spec,
     canonical_hash,
+    goal_with_design,
     topological_sort,
 )
 
@@ -105,7 +106,7 @@ def _split_api_impl(spec: Any, tasks: list[dict[str, Any]]) -> tuple[list[dict[s
         impl = copy.deepcopy(task)
         impl.update({
             "task_id": impl_id,
-            "goal": f"实现 {design_id} 的业务逻辑",
+            "goal": goal_with_design(f"实现 {design_id} 的业务逻辑", spec, design_id),
             "depends_on": [api_id],
             "outputs": [f"artifact-{design_id}"],
             "write_scope": [f"{_module_for(spec, design_id)}/**"],
@@ -209,11 +210,17 @@ def _validate_supplement(result: DecompositionResult, supplement: dict[str, Any]
              "affected_task_ids": sorted(estimates)}]
 
 
-def decompose(spec: Any, *, mode: str = "base", llm_client: LlmClient | None = None) -> DecompositionResult:
+def decompose(
+    spec: Any,
+    *,
+    mode: str = "base",
+    llm_client: LlmClient | None = None,
+    delivery_type: str = "single-page",
+) -> DecompositionResult:
     """把设计规格分解为任务；mode ∈ base / enhanced / hybrid。"""
     if mode not in ("base", "enhanced", "hybrid"):
         raise ValueError(f"未知分解模式: {mode}")
-    base_tasks = build_tasks_from_spec(spec)
+    base_tasks = build_tasks_from_spec(spec, delivery_type=delivery_type)
     applied: list[str] = []
     assumptions: list[dict[str, str]] = []
     tasks = copy.deepcopy(base_tasks)

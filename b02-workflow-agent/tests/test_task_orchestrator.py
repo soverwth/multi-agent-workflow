@@ -480,6 +480,33 @@ class DispatchTests(OrchestratorTestCase):
 
 
 class RunControlTests(OrchestratorTestCase):
+    def test_snapshot_and_dag_show_active_task_while_executor_is_waiting(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def execute(request):
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError("test did not release the active executor")
+            return execution_result(request)
+
+        orchestrator, run = self.loaded_run([make_task("T01")], executor=execute)
+        run_id = run["run_id"]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            running = pool.submit(orchestrator.run, run_id)
+            try:
+                self.assertTrue(entered.wait(5))
+                snapshot = pool.submit(orchestrator.snapshot, run_id).result(timeout=3)
+                dag = pool.submit(orchestrator.dag, run_id).result(timeout=3)
+                self.assertEqual(snapshot["counts"]["RUNNING"], 1)
+                self.assertEqual(snapshot["completed"], 0)
+                self.assertTrue(snapshot["tasks"][0]["started_at"])
+                self.assertEqual(dag["nodes"][0]["state"], "RUNNING")
+                self.assertFalse(running.done())
+            finally:
+                release.set()
+            self.assertEqual(running.result(timeout=5)["run"]["status"], "SUCCEEDED")
+
     def test_pause_drains_an_active_attempt_and_can_resume_after_reopening(self):
         entered = threading.Event()
         release = threading.Event()
@@ -558,6 +585,100 @@ class ExecutionRoundtableTests(OrchestratorTestCase):
                          requests[1]["roundtable_messages"][0]["peer_replies"])
         self.assertEqual(0, conversation.pending_count(run_id))
         self.assertEqual(4, len(orchestrator.execution_messages(run_id)))
+
+
+class ProgramRunTests(OrchestratorTestCase):
+    def test_retry_program_keeps_successful_nodes_and_returns_failed_checks_to_model(self):
+        from backend.task_api import TaskApi
+
+        class LocalModelResponse:
+            requests = []
+
+            def enabled(self):
+                return True
+
+            def complete_json(self, *, user, **_):
+                task = json.loads(user)["task"]
+                self.requests.append(task)
+                task_id, attempt = task["task_id"], task["attempt_id"]
+                if task_id == "T03" and attempt == 1:
+                    raise RuntimeError("大模型 API 超过 300 秒未完成。")
+                path = task["write_scope"][0]
+                body = "<html><head></head><body><main>valid</main></body></html>" if path == "index.html" else "valid"
+                if task_id == "T02" and attempt == 1:
+                    body += " forbidden"
+                return {"files": {path: body}, "checks": [{"test_id": "TC-1", "target": path,
+                                                           "contains": ["valid"], "not_contains": ["forbidden"]}]}
+
+        model = LocalModelResponse()
+        api = TaskApi(self.db_path, llm_client=model, deliverables_root=Path(self._temp.name) / "deliverables")
+        tasks = [make_task(f"T0{i}", write_scope=[f"docs/task{i}.md"]) for i in range(1, 4)]
+        tasks += [make_task("T04", depends_on=("T01", "T02", "T03"), write_scope=["index.html", "application.exe"])]
+        stored = api.orchestrator.load_plan(make_plan(tasks))
+        mock_run = api.orchestrator.create_run(stored["plan_id"])["run_id"]
+        with patch("b04.windows_package.windows_compiler"), patch("b04.gateway_runner.build_windows_executable", return_value=b"MZ fixture"), patch.dict("os.environ", {"B06_EVIDENCE_SUITE": ""}):
+            run = api.create_program_run(mock_run)["run"]["run_id"]
+            self.assertEqual("BLOCKED", api.run(run, {})["run"]["status"])
+            self.assertEqual(run, api.create_program_run(mock_run)["run"]["run_id"])
+            self.assertEqual("SUCCEEDED", api.run(run, {})["run"]["status"])
+        self.assertEqual(["T01", "T02", "T03", "T02", "T03", "T04"], [task["task_id"] for task in model.requests])
+        self.assertIn("包含禁止文本: forbidden", model.requests[3]["previous_check_failure"])
+        self.assertEqual((f"{run}.exe", b"MZ fixture"), api.download_run_package(run))
+
+    def test_program_generation_uses_saved_plan_and_runner_from_mock_service(self):
+        from backend.errors import WorkflowError
+        from backend.task_api import TaskApi
+
+        class LocalModelResponse:
+            active = False
+            calls = 0
+
+            def enabled(self):
+                return self.active
+
+            def complete_json(self, **_):
+                self.calls += 1
+                return {
+                    "files": {"index.html": "<html><head></head><body><main>built</main></body></html>"},
+                    "checks": [{"test_id": "TC-1", "target": "index.html", "contains": ["built"]}],
+                }
+
+        model = LocalModelResponse()
+        api = TaskApi(self.db_path, llm_client=model, deliverables_root=Path(self._temp.name) / "deliverables")
+        plan = make_plan([make_task(outputs=["application.exe"], write_scope=["index.html", "application.exe"])])
+        stored = api.orchestrator.load_plan(plan)
+        original = api.orchestrator.create_run(stored["plan_id"])
+        source_id = original["run_id"]
+        api.run(source_id, {})
+        with self.assertRaisesRegex(WorkflowError, "自定义模型设置"):
+            api.create_program_run(source_id)
+        self.assertEqual(1, len(api.store.list_runs()))
+        self.assertEqual(0, model.calls)
+
+        model.active = True
+        executable = b"MZ test package"
+        with (
+            patch("b04.windows_package.windows_compiler"),
+            patch("b04.gateway_runner.build_windows_executable", return_value=executable),
+            patch.dict("os.environ", {"B06_EVIDENCE_SUITE": "", "B06_EVIDENCE_KEY": ""}),
+        ):
+            generated = api.create_program_run(source_id)["run"]
+            run_id = generated["run_id"]
+            self.assertNotEqual(source_id, run_id)
+            self.assertEqual(original["plan_id"], generated["plan_id"])
+            self.assertEqual("runner", generated["execution_mode"])
+            self.assertEqual(run_id, api.create_program_run(source_id)["run"]["run_id"])
+            with self.assertRaises(WorkflowError):
+                api.download_run_package(run_id)
+            result = api.run(run_id, {})["run"]
+            self.assertEqual("SUCCEEDED", result["status"], result["tasks"][0]["error"])
+            self.assertEqual(run_id, api.create_program_run(source_id)["run"]["run_id"])
+
+        self.assertEqual(1, model.calls)
+        self.assertEqual((f"{run_id}.exe", executable), api.download_run_package(run_id))
+        self.assertEqual("local", api.get_run(run_id)["run"]["delivery_package"]["verification"])
+        self.assertEqual("mock", api.get_run(source_id)["run"]["execution_mode"])
+        self.assertNotIn("delivery_package", api.get_run(source_id)["run"])
 
 
 class SignedRunnerEvidenceTests(OrchestratorTestCase):

@@ -4,6 +4,7 @@
  */
 
 import { useMemo } from 'react';
+import { narrativeForEvent } from '../constants/naturalLanguage';
 
 export interface ActivityEvent {
   sequence: number;
@@ -33,32 +34,30 @@ function shortTime(value: string): string {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}:${String(date.getSeconds()).padStart(2, '0')}`;
 }
 
-export function ActivityLog({ events, cursor = 0, max = 160 }: Props) {
+export function ActivityLog({ events, max = 160 }: Props) {
   const rows = useMemo(
     () => [...events].sort((a, b) => b.sequence - a.sequence).slice(0, max),
     [events, max],
   );
 
   if (!rows.length) {
-    return <div className="activity-empty">暂无事件。点击「推进一步」或「运行至完成」后这里会出现状态迁移记录。</div>;
+    return <div className="activity-empty">暂无记录。点击「推进一步」或「运行至完成」后，这里会显示任务进展。</div>;
   }
 
   return (
     <div className="activity">
       <div className="activity-head">
         <strong>事件流</strong>
-        <span>
-          共 {events.length} 条 · 已同步至序号 #{cursor || events[events.length - 1]?.sequence || 0} · 倒序显示最近 {rows.length} 条
-        </span>
+        <span>共 {events.length} 条 · 最新在前，显示最近 {rows.length} 条</span>
       </div>
       <ol className="activity-list">
         {rows.map((event) => (
           <li key={`${event.sequence}-${event.type}`} className={`activity-item ${levelOf(event.type)}`}>
             <span className="activity-seq">#{event.sequence}</span>
             <span className="activity-time">{shortTime(event.occurred_at)}</span>
-            <span className="activity-type">{event.type}</span>
+            <span className="activity-type">{narrativeForEvent(event.type)}</span>
             {event.task_id ? <span className="activity-task">{event.task_id}</span> : null}
-            {typeof event.attempt_id === 'number' ? <span className="activity-attempt">尝试 #{event.attempt_id}</span> : null}
+            {typeof event.attempt_id === 'number' ? <span className="activity-attempt">第 {event.attempt_id} 次</span> : null}
           </li>
         ))}
       </ol>
