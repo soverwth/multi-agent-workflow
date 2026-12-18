@@ -888,6 +888,7 @@ class TaskOrchestrator:
             "timeout": task.get("timeout", 600),
             "retry_budget": task.get("retry_budget", 0),
             "candidate_base_commit": task.get("candidate_base_commit"),
+            **({"delivery_type": task["delivery_type"]} if task.get("delivery_type") else {}),
         }
 
     def _submit_result(

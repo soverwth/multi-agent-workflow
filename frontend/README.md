@@ -35,12 +35,26 @@ python -m backend.app --host 127.0.0.1 --port 7100
 浏览器打开 `http://127.0.0.1:7100/`。前端构建产物位于 `frontend/dist`，
 B02 会优先提供该目录；如果尚未构建，B02 仍会回退到自己的演示页面。
 
+推荐用 `npm run build:publish` 代替直接 `npm run build`：它先构建到 `.dist-next`，
+校验 `index.html` 引用的资源齐全后写入 `build-info.json`，再原子切换 `dist`。
+构建或校验失败时不会触碰现有 `dist`，上一可运行版本继续可访问；
+页面右上角会展示当前构建版本与构建时间（`GET /api/frontend/version`）。
+`index.html` 与清单响应为 `no-store`，带内容哈希的资源可长缓存。
+
 真实接口默认使用当前页面的 origin（`window.location.origin`），
 集成运行时无需手动填写后端地址；`VITE_API_BASE` 可覆盖该默认值。
 
 ### 独立开发（可选，保留 Vite 热更新）
 
-`vite.config.ts` 会把 API、WebSocket、成果预览和归档请求转发到 7100，因此仍然只把 B02 作为后端服务：
+`vite.config.ts` 会把 `/api`、`/preview` 、`/history-archives` 和 `/ws` 转发到 B02。代理目标默认 7100，
+可通过环境变量统一改写；后端也改用同一端口时，四处代理会同时生效：
+
+```bash
+WORKBENCH_API_PORT=7101 npm run dev   # 转发到 http://127.0.0.1:7101
+WORKBENCH_DEV_PORT=7102 npm run dev   # 开发服务器本身监听 7102
+```
+
+因此仍然只把 B02 作为后端服务：
 
 ```bash
 # 终端一

@@ -42,6 +42,19 @@ export interface RunSnapshot {
   topological_order: string[];
   deliverable_url?: string;
   delivery_package?: DeliveryPackage;
+  delivery_type?: string;
+  delivery_entry?: string;
+  manifest_url?: string;
+  package_url?: string;
+  notes_url?: string;
+  runtime?: {
+    run_id: string;
+    pid: number;
+    host: string;
+    port: number;
+    log_path: string;
+    owner_token?: string;
+  } | null;
 }
 
 export interface RunEvent {
@@ -70,6 +83,7 @@ export interface CreateRunFromSpecConfig {
   specText?: string;
   discussionRunId?: string;
   decompositionMode?: 'base' | 'enhanced' | 'hybrid';
+  deliveryType?: 'single-page' | 'full-web-project' | 'exe';
 }
 
 export interface DecompositionMeta {
@@ -110,6 +124,19 @@ export interface TaskApiResult {
     execution_mode?: TaskExecutionMode;
     deliverable_url?: string;
     delivery_package?: DeliveryPackage;
+    delivery_type?: string;
+    delivery_entry?: string;
+    manifest_url?: string;
+    package_url?: string;
+    notes_url?: string;
+    runtime?: {
+      run_id: string;
+      pid: number;
+      host: string;
+      port: number;
+      log_path: string;
+      owner_token?: string;
+    } | null;
   };
   events: RunEvent[];
 }
@@ -411,9 +438,10 @@ export async function updateLlmConfig(
 export async function createTaskRunFromDiscussion(
   baseUrl: string,
   discussionRunId: string,
+  deliveryType?: CreateRunFromSpecConfig["deliveryType"],
 ): Promise<{ plan: { plan_id: string; plan_version: string; task_count: number }; run: RunSnapshot; source: Record<string, any> }> {
   const base = baseUrl.replace(/\/+$/, '');
-  return postJson(`${base}/api/task-runs/from-discussion`, { discussion_run_id: discussionRunId });
+  return postJson(`${base}/api/task-runs/from-discussion`, { discussion_run_id: discussionRunId, delivery_type: deliveryType });
 }
 
 export async function createTaskRunFromSpec(config: CreateRunFromSpecConfig): Promise<{
@@ -422,7 +450,10 @@ export async function createTaskRunFromSpec(config: CreateRunFromSpecConfig): Pr
   decomposition_meta?: DecompositionMeta;
 }> {
   const base = config.baseUrl.replace(/\/+$/, '');
-  const body: Record<string, string> = { decomposition_mode: config.decompositionMode || 'base' };
+  const body: Record<string, string> = {
+    decomposition_mode: config.decompositionMode || 'base',
+    delivery_type: config.deliveryType || 'exe',
+  };
   if (config.specPath?.trim()) body.spec_path = config.specPath.trim();
   if (config.specText?.trim()) body.spec_text = config.specText;
   if (config.discussionRunId?.trim()) body.discussion_run_id = config.discussionRunId.trim();
@@ -561,6 +592,12 @@ export async function fetchTaskRun(
       total: run.total,
       source_discussion_run_id: run.source_discussion_run_id,
       execution_mode: run.execution_mode,
+      delivery_type: run.delivery_type,
+      delivery_entry: run.delivery_entry,
+      package_url: run.package_url,
+      manifest_url: run.manifest_url,
+      notes_url: run.notes_url,
+      runtime: run.runtime,
       deliverable_url: run.deliverable_url && /^https?:\/\//i.test(base)
         ? new URL(run.deliverable_url, base).href
         : run.deliverable_url,

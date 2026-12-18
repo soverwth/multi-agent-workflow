@@ -748,7 +748,7 @@ export function appendDiscussion(
   runId: string,
   payload: AppendDiscussionPayload,
 ): Promise<{ run: DiscussionRun }> {
-  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/append`, payload);
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/append`, { ...payload, resume_only: true });
 }
 
 export function continueDiscussionWithIssues(
@@ -756,7 +756,7 @@ export function continueDiscussionWithIssues(
   runId: string,
   payload: ContinueWithIssuesPayload,
 ): Promise<{ run: DiscussionRun }> {
-  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/issues/continue`, payload);
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/issues/continue`, { ...payload, resume_only: true });
 }
 
 /**
@@ -876,4 +876,72 @@ export function listDiscussionObservations(
   if (query.limit !== undefined) params.set('limit', String(query.limit));
   const suffix = params.toString() ? `?${params.toString()}` : '';
   return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/observations${suffix}`, signal);
+}
+
+// ---- DEL-01/02/03：成果交付、版本展示与受控进程 ----
+
+export interface FrontendVersion {
+  version: string | null;
+  built_at: string | null;
+  entry: string | null;
+  file_count: number;
+}
+
+export interface DeliveryTypes {
+  types: string[];
+  default: string;
+  entries: Record<string, string[]>;
+}
+
+export interface RuntimeProcess {
+  run_id: string;
+  pid: number;
+  host: string;
+  port: number;
+  log_path: string;
+  started_at: string;
+  owner_token: string;
+}
+
+/** 工作台前端构建版本（B02 读取 dist/build-info.json 与产物哈希）。 */
+export function getFrontendVersion(baseUrl: string, signal?: AbortSignal): Promise<FrontendVersion> {
+  return fetchJson(`${baseOf(baseUrl)}/api/frontend/version`, signal);
+}
+
+/** 支持的交付类型及各自最小入口清单。 */
+export function getDeliveryTypes(baseUrl: string, signal?: AbortSignal): Promise<DeliveryTypes> {
+  return fetchJson(`${baseOf(baseUrl)}/api/delivery/types`, signal);
+}
+
+export function getDeliveryNotes(baseUrl: string, runId: string, signal?: AbortSignal): Promise<{ run_id: string; notes: string }> {
+  return fetchJson(`${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/notes`, signal);
+}
+
+export function getDeliveryManifest(baseUrl: string, runId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  return fetchJson(`${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/manifest`, signal);
+}
+
+/** 交付源码包下载地址（浏览器直接导航）。 */
+export function deliveryPackageUrl(baseUrl: string, runId: string): string {
+  return `${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/package`;
+}
+
+export function generateDeliveryScaffold(baseUrl: string, runId: string, port = 5000): Promise<Record<string, unknown>> {
+  return postJson(`${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/scaffold`, { port });
+}
+
+export function packageDelivery(baseUrl: string, runId: string): Promise<Record<string, unknown>> {
+  return postJson(`${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/package`, {});
+}
+
+export function startRuntime(baseUrl: string, runId: string, port?: number): Promise<{ process: RuntimeProcess; health_url: string }> {
+  return postJson(`${baseOf(baseUrl)}/api/runtime/start`, port ? { run_id: runId, port } : { run_id: runId });
+}
+
+export function stopRuntime(baseUrl: string, runId: string, ownerToken: string): Promise<Record<string, unknown>> {
+  return postJson(`${baseOf(baseUrl)}/api/runtime/stop`, { run_id: runId, owner_token: ownerToken });
+}
+
+export function restartRuntime(baseUrl: string, runId: string, ownerToken: string): Promise<Record<string, unknown>> {
+  return postJson(`${baseOf(baseUrl)}/api/runtime/restart`, { run_id: runId, owner_token: ownerToken });
 }

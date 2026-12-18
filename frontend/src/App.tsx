@@ -44,6 +44,14 @@ import {
   confirmDiscussionByConsensus,
   continueDiscussionWithIssues,
   createDiscussionRun,
+  deliveryPackageUrl,
+  generateDeliveryScaffold,
+  getFrontendVersion,
+  packageDelivery,
+  restartRuntime,
+  startRuntime,
+  stopRuntime,
+  type FrontendVersion,
   getDesignSpec,
   getDiscussionRun,
   getSpecificationReview,
@@ -170,7 +178,13 @@ function App() {
   const [specPath, setSpecPath] = useState('b01-spec-planner/docs/fixtures/campus-lost-found.spec.json');
   const [decompositionMode, setDecompositionMode] = useState<'base' | 'enhanced' | 'hybrid'>('base');
   const [decompositionNotice, setDecompositionNotice] = useState<DecompositionMeta | null>(null);
+  const [deliveryType, setDeliveryType] = useState<'single-page' | 'full-web-project' | 'exe'>('exe');
   const [launching, setLaunching] = useState(false);
+
+  // DEL-02/03：前端构建版本与交付动作状态
+  const [frontendVersion, setFrontendVersion] = useState<FrontendVersion | null>(null);
+  const [deliveryBusy, setDeliveryBusy] = useState('');
+  const [deliveryFeedback, setDeliveryFeedback] = useState({ key: '', text: '' });
 
   // 第一阶段：用户想法 → 讨论 → R1
   const [discussionIdea, setDiscussionIdea] = useState('');
@@ -271,7 +285,7 @@ function App() {
   const failures = tasks.filter((task) => task.status === 'FAILED');
   const retryProgram = legacyRunner || (failures.length > 0 && failures.every((task) => task.can_retry_program));
   const hasProgramTask = tasks.some((task) => !task.removed && (task.node_type ?? 'task') === 'task'
-    && task.write_scope.includes('index.html') && task.write_scope.includes('application.exe'));
+    && (task.write_scope.includes('index.html') || (task.write_scope.includes('backend/**') && task.write_scope.includes('frontend/**'))));
   // 计划草稿只覆盖可编辑字段，执行状态仍跟随后端轮询。
   const planTasks = useMemo(() => {
     if (!draftTasks) return tasks;
@@ -308,6 +322,14 @@ function App() {
     });
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getFrontendVersion(apiBase)
+      .then((version) => { if (!cancelled) setFrontendVersion(version); })
+      .catch(() => { if (!cancelled) setFrontendVersion(null); });
+    return () => { cancelled = true; };
+  }, [apiBase]);
 
   useEffect(() => {
     void fetchLlmConfig(apiBase)
@@ -581,7 +603,9 @@ function App() {
   const handleCreateFromSpec = useCallback(async () => {
     setLaunching(true);
     try {
-      const created = await createTaskRunFromSpec({ baseUrl: apiBase, specPath, decompositionMode });
+      const created = await createTaskRunFromSpec({
+        baseUrl: apiBase, specPath, decompositionMode, deliveryType,
+      });
       setDecompositionNotice(created.decomposition_meta || null);
       selectTaskRun(created.run.run_id);
       followTaskDiscussion();
@@ -593,7 +617,64 @@ function App() {
     } finally {
       setLaunching(false);
     }
-  }, [apiBase, decompositionMode, followTaskDiscussion, selectTaskRun, specPath]);
+  }, [apiBase, decompositionMode, followTaskDiscussion, selectTaskRun, specPath, deliveryType]);
+
+  const activeRunId = submittedRunId || meta?.run_id || '';
+  // meta 可能是演示数据（字段更少），用类型守卫收窄到真实运行元数据。
+  const deliveryMeta = meta && 'delivery_type' in meta ? meta : null;
+  const runtimeMeta = deliveryMeta?.runtime ?? null;
+  const previewUrl = meta && 'deliverable_url' in meta ? meta.deliverable_url : null;
+  const packageUrl = deliveryMeta?.package_url ?? null;
+  const notesUrl = deliveryMeta?.notes_url ?? null;
+  const resolvedDeliveryType = deliveryMeta?.delivery_type ?? (tasks.some(t => t.write_scope.includes('application.exe')) ? 'exe' : 'single-page');
+  const deliveryLabel = resolvedDeliveryType === 'exe' ? 'Windows EXE' : resolvedDeliveryType === 'full-web-project' ? '完整前后端项目' : '单页网页';
+  const reloadRun = real.reload;
+  const deliveryKey = JSON.stringify([apiBase, activeRunId]);
+  const deliveryNotice = deliveryFeedback.key === deliveryKey ? deliveryFeedback.text : '';
+  const setDeliveryNotice = useCallback((text: string) => {
+    setDeliveryFeedback({ key: deliveryKey, text });
+  }, [deliveryKey]);
+  const ownerToken = runtimeMeta?.owner_token || '';
+
+  /** DEL-01/03：交付脚手架、打包与受控进程操作，全部经后端 owner_token 校验。 */
+  const handleDeliveryAction = useCallback(async (
+    action: 'scaffold' | 'package' | 'start' | 'stop' | 'restart',
+  ) => {
+    if (!activeRunId) {
+      setDeliveryNotice('请先加载或创建一个任务运行。');
+      return;
+    }
+    const token = ownerToken || runtimeMeta?.owner_token || '';
+    setDeliveryBusy(action);
+    setDeliveryNotice('');
+    try {
+      if (action === 'scaffold') {
+        const result = await generateDeliveryScaffold(apiBase, activeRunId);
+        const written = Array.isArray(result.written) ? result.written.length : 0;
+        setDeliveryNotice(`已写入 ${written} 个脚手架文件。`);
+      } else if (action === 'package') {
+        await packageDelivery(apiBase, activeRunId);
+        setDeliveryNotice('源码包与清单已生成，可下载。');
+      } else if (action === 'start') {
+        const result = await startRuntime(apiBase, activeRunId);
+        setDeliveryNotice(`后端已启动：PID ${result.process?.pid}，端口 ${result.process?.port}。`);
+      } else if (action === 'stop') {
+        if (!token) throw new Error('缺少 owner_token，无法停止进程。');
+        const result = await stopRuntime(apiBase, activeRunId, token);
+        setDeliveryNotice(`停止结果：${String(result.status || 'unknown')}。`);
+      } else if (action === 'restart') {
+        if (!token) throw new Error('缺少 owner_token，无法重启进程。');
+        const result = await restartRuntime(apiBase, activeRunId, token);
+        const next = (result as { process?: { owner_token?: string; pid?: number } }).process;
+        setDeliveryNotice(`已受控重启：PID ${next?.pid ?? '?'}。`);
+      }
+    } catch (caught) {
+      setDeliveryNotice(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setDeliveryBusy('');
+      reloadRun();
+    }
+  }, [apiBase, activeRunId, ownerToken, runtimeMeta, reloadRun, setDeliveryNotice]);
 
   const handleOpenDeliveryRun = useCallback((runId: string) => {
     setRunIdInput(runId);
@@ -780,6 +861,7 @@ function App() {
     try {
       const continued = await continueDiscussionWithIssues(apiBase, runId, payload);
       setDiscussion((current) => current?.run_id === runId ? continued.run : current);
+      setAutoRun(shouldAutoStep(continued.run) ? { id: runId, base: apiBase } : null);
       await refreshMessages();
     } catch (caught) {
       setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
@@ -795,6 +877,7 @@ function App() {
     try {
       const appended = await appendDiscussion(apiBase, runId, payload);
       setDiscussion((current) => current?.run_id === runId ? appended.run : current);
+      setAutoRun(shouldAutoStep(appended.run) ? { id: runId, base: apiBase } : null);
       await refreshMessages();
     } catch (caught) {
       setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
@@ -844,13 +927,26 @@ function App() {
   }, [apiBase, discussion]);
 
   /** 已确认 R1 → 设计规格 → 任务运行（阶段桥接）。 */
+  const deliverySelector = (
+    <label className="toolbar">交付类型
+                  <select
+                    aria-label="交付类型"
+                    value={deliveryType}
+                    onChange={(event) => setDeliveryType(event.target.value as typeof deliveryType)}
+                  >
+                    <option value="exe">Windows EXE 与网页</option>
+                    <option value="single-page">单页网页交付</option>
+                    <option value="full-web-project">完整前后端项目</option>
+                  </select>
+    </label>
+  );
   const handleBridgeDiscussion = useCallback(async (runId?: string) => {
     const target = (runId ?? discussion?.run_id ?? discussionRunId).trim();
     if (!target) return;
     setDiscussionBusy(true);
     setWorkbenchError('');
     try {
-      const created = await createTaskRunFromDiscussion(apiBase, target);
+      const created = await createTaskRunFromDiscussion(apiBase, target, deliveryType);
       setDesignSpec(created.source);
       setDiscussionRunId(target);
       setSourceRunId(null);
@@ -863,7 +959,7 @@ function App() {
     } finally {
       setDiscussionBusy(false);
     }
-  }, [apiBase, discussion?.run_id, discussionRunId, selectTaskRun]);
+  }, [apiBase, deliveryType, discussion?.run_id, discussionRunId, selectTaskRun]);
 
   const handleLoadDesignSpec = useCallback(async () => {
     const runId = sourceRunId.trim();
@@ -1137,6 +1233,14 @@ function App() {
           </div>
         )}
         {!archiveStage && <div className="header-right">
+          {frontendVersion?.version ? (
+            <span
+              className="badge sim"
+              title={`构建于 ${frontendVersion.built_at || '未知'}；入口 ${frontendVersion.entry || 'index.html'}`}
+            >
+              前端版本 {frontendVersion.version}
+            </span>
+          ) : null}
           {isReal ? (
             <div className="header-inputs">
               <input
@@ -1408,6 +1512,7 @@ function App() {
 
           {localStage === 'requirements' && (
             <div className="stage-panel">
+              {deliverySelector}
               <RequirementsView
                 key={`requirements-${source}`}
                 apiBase={apiBase}
@@ -1433,6 +1538,7 @@ function App() {
                 </div>
               </div>
 
+              {deliverySelector}
               <BaselineCard spec={baselineForReview} planVersion={meta?.plan_version} specVersion={meta?.spec_version} />
 
               <section className="card">
@@ -1778,7 +1884,7 @@ function App() {
                       </>
                     ) : !hasProgramTask ? (
                       <>
-                        <p className="muted">此计划缺少 Windows EXE 交付节点。可从设计规格创建新版计划。</p>
+                        <p className="muted">此计划缺少可生成的交付节点。可从设计规格创建新版计划。</p>
                         <div className="btn-row delivery-actions">
                           <button type="button" className="btn" onClick={() => {
                             if (sourceDiscussionId) setSourceRunId(sourceDiscussionId);
@@ -1791,7 +1897,7 @@ function App() {
                         {programInProgress ? (
                           <div className="program-progress" role="status">
                             <p>{taskRunPaused ? '已暂停派发，当前任务正在收尾'
-                              : taskRunStatus === 'ABORTED' ? '已停止派发，当前任务正在收尾' : '正在生成 Windows EXE'}
+                              : taskRunStatus === 'ABORTED' ? '已停止派发，当前任务正在收尾' : `正在生成 ${deliveryLabel}`}
                               {executionMode === 'runner' && meta ? ` · 已完成 ${meta.completed}/${meta.total} 个任务` : '…'}</p>
                             {executionMode === 'runner' && meta && <progress aria-label="生成进度" value={meta.completed} max={meta.total} />}
                           </div>
@@ -1803,7 +1909,7 @@ function App() {
                               : stoppedProgram
                                 ? retryProgram ? '处理上方问题后可重试失败任务，已通过的节点会保留。'
                                   : '请先查看上方问题并调整任务计划或验收条件。'
-                                : '使用已配置的模型执行任务，验收通过后可下载 Windows EXE。'}</p>
+                                : `使用已配置的模型生成${deliveryLabel}。`}</p>
                         )}
                         {dirtyCount > 0 && <p className="muted">请先在「编排与执行」保存节点修改。</p>}
                         {programError && programError.runId === meta?.run_id && <p role="alert" className="danger-text">{programError.message}</p>}
@@ -1822,6 +1928,53 @@ function App() {
                       </>
                     )}
                   </section>
+                  <section className="requirement-section">
+                    <h3>交付类型与受控运行</h3>
+                    <p className="muted">当前交付类型：<b>{deliveryLabel}</b></p>
+                    {resolvedDeliveryType === 'full-web-project' && (
+                      <p className="muted">示例使用内置任务管理模板，独立于模型生成。静态预览仅展示页面，启动示例后端后可验证数据读写。</p>
+                    )}
+                    <div className="toolbar">
+                      {previewUrl ? (
+                        <a className="btn" href={previewUrl} target="_blank" rel="noopener noreferrer">打开预览 ↗</a>
+                      ) : null}
+                      {packageUrl ? (
+                        <a className="btn" href={deliveryPackageUrl(apiBase, activeRunId)}>下载源码包</a>
+                      ) : null}
+                      {notesUrl ? (
+                        <a className="btn" href={notesUrl} target="_blank" rel="noopener noreferrer">交付说明</a>
+                      ) : null}
+                    </div>
+                    <div className="toolbar">
+                      {resolvedDeliveryType === 'full-web-project' ? (
+                        <button type="button" onClick={() => void handleDeliveryAction('scaffold')} disabled={Boolean(deliveryBusy || executionMode === 'runner')}>
+                          生成任务管理示例项目
+                        </button>
+                      ) : null}
+                      <button type="button" onClick={() => void handleDeliveryAction('package')} disabled={Boolean(deliveryBusy)}>
+                        打包源码与清单
+                      </button>
+                      {resolvedDeliveryType === 'full-web-project' ? (
+                        <>
+                          <button type="button" onClick={() => void handleDeliveryAction('start')} disabled={Boolean(deliveryBusy || runtimeMeta)}>
+                            启动后端
+                          </button>
+                          <button type="button" onClick={() => void handleDeliveryAction('stop')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
+                            停止后端
+                          </button>
+                          <button type="button" onClick={() => void handleDeliveryAction('restart')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
+                            受控重启
+                          </button>
+                        </>
+                      ) : null}
+                    </div>
+                    {runtimeMeta && <a className="btn" href={`http://127.0.0.1:${runtimeMeta.port}/`} target="_blank" rel="noopener noreferrer">打开运行中的应用</a>}
+                    {runtimeMeta ? (
+                      <p className="muted">后端进程：PID {runtimeMeta.pid} · {runtimeMeta.host}:{runtimeMeta.port} · 日志 {runtimeMeta.log_path}</p>
+                    ) : null}
+                    {deliveryNotice ? <div className="alert" role="status">{deliveryNotice}</div> : null}
+                  </section>
+
                   <section className="requirement-section">
                     <h3>过程产物（{deliverables.length}）</h3>
                     {deliverables.length === 0 ? (

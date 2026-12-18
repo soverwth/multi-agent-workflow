@@ -1,0 +1,97 @@
+"""DEL-01：runner 对完整前后端项目交付的提示词与入口校验。"""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+from b04.gateway_runner import ModelFileRunner
+
+
+class FakeLLM:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def enabled(self):
+        return True
+
+    def complete_json(self, **kwargs):
+        self.calls.append(kwargs)
+        return copy.deepcopy(self.response)
+
+
+def fullstack_request(**overrides):
+    value = {
+        "run_id": "RUN-FULL-STACK",
+        "task_id": "DELIVERY-01",
+        "attempt_id": 1,
+        "plan_version": "PLAN-full-v1.0",
+        "input_snapshot": "a" * 64,
+        "role_id": "Orchestrator",
+        "goal": "交付完整前后端项目",
+        "inputs": ["设计规格"],
+        "outputs": ["full-web-project"],
+        "acceptance": ["前后端源码齐全", "真实接口可用"],
+        "write_scope": ["backend/**", "frontend/**", "README.md"],
+        "required_test_ids": ["TC-DELIVERY-01", "TC-FULL-STACK-01"],
+        "delivery_type": "full-web-project",
+        "timeout": 60,
+        "retry_budget": 0,
+    }
+    value.update(overrides)
+    return value
+
+
+def fullstack_response():
+    return {
+        "files": {
+            "backend/app.py": "print('api')\n",
+            "frontend/index.html": "<html><head></head><body><script>fetch('/api/tasks')</script></body></html>",
+            "README.md": "# 交付说明\n启动命令与数据目录见本文。密钥由环境变量提供。",
+        },
+        "checks": [
+            {"test_id": "TC-DELIVERY-01", "target": "README.md", "contains": ["数据目录"]},
+            {"test_id": "TC-FULL-STACK-01", "target": "frontend/index.html", "contains": ["fetch('/api/tasks')"]},
+        ],
+    }
+
+
+def test_fullstack_prompt_does_not_force_inline_single_page():
+    fake = FakeLLM(fullstack_response())
+    result = ModelFileRunner(fake, deliverables_root=Path("unused"))(fullstack_request())
+    assert result["status"] == "SUCCEEDED", result
+    prompt = fake.calls[0]["system"]
+    assert "完整前后端 Web 项目交付" in prompt
+    assert "内联 CSS/JS" not in prompt
+    assert "--host/--port/--db" in prompt
+    assert "不得写任何 API Key" in prompt
+
+
+def test_fullstack_requires_backend_and_frontend_entries(tmp_path):
+    missing = ModelFileRunner(FakeLLM(fullstack_response()), deliverables_root=tmp_path)(
+        fullstack_request(),
+    )
+    assert missing["status"] == "SUCCEEDED"
+
+    partial = copy.deepcopy(fullstack_response())
+    partial["files"].pop("backend/app.py")
+    partial["checks"] = [item for item in partial["checks"] if item["test_id"] == "TC-DELIVERY-01"]
+    failed = ModelFileRunner(FakeLLM(partial), deliverables_root=tmp_path)(
+        fullstack_request(
+            run_id="RUN-FULL-STACK-PARTIAL",
+            required_test_ids=["TC-DELIVERY-01"],
+        ),
+    )
+    assert failed["status"] == "FAILED"
+    assert "缺少入口文件" in failed["error"]
+
+
+def test_platform_preexisting_entry_satisfies_manifest(tmp_path):
+    run_root = tmp_path / "RUN-FULL-STACK"
+    (run_root / "backend").mkdir(parents=True)
+    (run_root / "backend" / "app.py").write_text("print('platform scaffold')\n", encoding="utf-8")
+    partial = copy.deepcopy(fullstack_response())
+    partial["files"].pop("backend/app.py")
+    result = ModelFileRunner(FakeLLM(partial), deliverables_root=tmp_path)(fullstack_request())
+    assert result["status"] == "SUCCEEDED", result

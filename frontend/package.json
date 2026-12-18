@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:publish": "node scripts/publish-dist.mjs",
     "lint": "oxlint src",
     "preview": "vite preview",
     "test": "vitest run",
@@ -28,7 +29,7 @@
     "oxlint": "^1.90.0",
     "typescript": "~7.0.2",
     "vite": "^8.3.6",
-    "vitest": "^3.2.4",
+    "vitest": "^5.1.2",
     "ws": "^8.23.0"
   }
 }

@@ -1753,7 +1753,7 @@ class DiscussionController:
                         "reason": "用户处理问题清单后已无开放异议。",
                         "processed": processed_ids,
                     })
-                return self.run_until_control_point(run_id)
+                return run if payload.get("resume_only") is True else self.run_until_control_point(run_id)
             if not open_objections and blocking_issues:
                 reason = "仍有标记为阻断本期的暂不处理问题，需先处理或取消阻断。"
                 self._set_stop(run, "BLOCKING_ISSUES_REMAIN", reason)
@@ -1783,7 +1783,7 @@ class DiscussionController:
                 "open_count": len(open_objections),
                 "budget": self.budget_view(run),
             })
-            return self.run_until_control_point(run_id)
+            return run if payload.get("resume_only") is True else self.run_until_control_point(run_id)
 
     def _append_budget(self, run: dict, *, rounds: int, reason: str) -> dict:
         budget = self._budget(run)
@@ -1869,7 +1869,7 @@ class DiscussionController:
                 "reason": reason,
                 "budget": self.budget_view(run),
             })
-            return self.run_until_control_point(run_id)
+            return run if payload.get("resume_only") is True else self.run_until_control_point(run_id)
 
     @staticmethod
     def _previous_open_count(run: dict) -> int | None:
