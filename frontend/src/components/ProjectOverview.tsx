@@ -5,11 +5,13 @@
  * 模拟模式下读取由真实编排器产出的本地 fixture，并明确标注。
  */
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  deleteHistory,
   listDiscussionRuns,
   listTaskRuns,
   type DiscussionRun,
+  type HistoryRecordRef,
   type TaskRunSummary,
 } from '../api/workbenchApi';
 import {
@@ -45,14 +47,48 @@ interface Props {
     scenario: string;
     max_rounds: number;
   }, automatic: boolean) => Promise<void>;
+  onDeleted?: (entries: HistoryRecordRef[]) => void;
 }
 
-const SCENARIOS = [
-  { value: 'normal', label: '正常收敛（评审达成一致）' },
-  { value: 'value_conflict', label: '价值分歧（自动辩论后判定）' },
-  { value: 'budget_exhaustion', label: '预算耗尽（诚实停止）' },
-  { value: 'agent_failure', label: 'Agent 失败（阻断）' },
-];
+function DeleteDiscussionDialog({ run, busy, error, onCancel, onConfirm }: {
+  run: DiscussionRun;
+  busy: boolean;
+  error: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element) return undefined;
+    element.showModal();
+    cancel.current?.focus();
+    return () => element.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="modal-dialog"
+      aria-labelledby="discussion-delete-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) onCancel();
+      }}
+    >
+      <h2 id="discussion-delete-title">删除需求讨论</h2>
+      <p><strong>{run.idea}</strong> <span className="id-text">{run.run_id}</span></p>
+      <p>确认后将删除该讨论运行及其关联的会话、基线和观测记录，删除后无法恢复。</p>
+      {error && <div className="alert error" role="alert">{error}</div>}
+      <div className="modal-actions">
+        <button ref={cancel} type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
+        <button type="button" className="btn danger" disabled={busy} onClick={onConfirm}>
+          {busy ? '正在删除…' : '确认删除'}
+        </button>
+      </div>
+    </dialog>
+  );
+}
 
 export function ProjectOverview({
   apiBase,
@@ -65,6 +101,7 @@ export function ProjectOverview({
   onOpenRun,
   onOpenDiscussion,
   onCreate,
+  onDeleted,
 }: Props) {
   const isReal = source === 'real';
   const [discussions, setDiscussions] = useState<DiscussionRun[]>([]);
@@ -75,6 +112,9 @@ export function ProjectOverview({
   const [scenario, setScenario] = useState('normal');
   const [automatic, setAutomatic] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<DiscussionRun | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const loadProjects = useCallback(async (signal?: AbortSignal) => {
     const [discussionData, taskData] = await Promise.all([
@@ -129,6 +169,24 @@ export function ProjectOverview({
       setSubmitting(false);
     }
   }, [applyProjects, automatic, constraints, idea, loadProjects, onCreate, scenario, submitting]);
+
+  const handleDeleteDiscussion = useCallback(async () => {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      const entry: HistoryRecordRef = { kind: 'discussion', run_id: pendingDelete.run_id };
+      const result = await deleteHistory(apiBase, [entry]);
+      if (result.failed?.length) throw new Error(result.failed[0].error || '删除失败');
+      onDeleted?.([entry]);
+      setPendingDelete(null);
+      applyProjects(await loadProjects());
+    } catch (caught) {
+      setDeleteError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setDeleting(false);
+    }
+  }, [apiBase, applyProjects, deleting, loadProjects, onDeleted, pendingDelete]);
 
   const percent = currentProject ? progressPercent(currentProject.completed, currentProject.total) : 0;
   const discussionIdeas = new Map(discussions.map((run) => [run.run_id, run.idea]));
@@ -260,25 +318,37 @@ export function ProjectOverview({
           <section className="project-section">
             <h3>需求讨论项目（{discussions.length}）</h3>
             {discussions.length === 0 ? (
-              <p className="empty-state">后端还没有讨论运行。用上方表单提交一个项目想法即可创建。</p>
+              <p className="empty-state">后端还没有讨论运行。请到「项目主理人」提交项目想法创建。</p>
             ) : (
               <div className="project-grid">
                 {discussions.map((run) => (
-                  <button
-                    type="button"
-                    key={run.run_id}
-                    className="project-card"
-                    onClick={() => onOpenDiscussion(run.run_id, taskRuns.find((task) =>
-                      task.source_discussion_run_id === run.run_id)?.run_id)}
-                  >
-                    <span className="project-card-kind">需求讨论</span>
-                    <strong>{run.idea}</strong>
-                    <small>{run.run_id}</small>
-                    <span className="project-card-desc">{run.constraints || '未填写约束与目标'}</span>
-                    <span className="project-card-meta">
-                      {narrativeForDiscussionStage(run.stage)} · {narrativeForDiscussionStatus(run.status)}
-                    </span>
-                  </button>
+                  <div className="project-card-shell" key={run.run_id}>
+                    <button
+                      type="button"
+                      className="project-card"
+                      onClick={() => onOpenDiscussion(run.run_id, taskRuns.find(task => task.source_discussion_run_id === run.run_id)?.run_id)}
+                    >
+                      <span className="project-card-kind">需求讨论</span>
+                      <strong>{run.idea}</strong>
+                      <small>{run.run_id}</small>
+                      <span className="project-card-desc">{run.constraints || '未填写约束与目标'}</span>
+                      <span className="project-card-meta">
+                        {narrativeForDiscussionStage(run.stage)} · {narrativeForDiscussionStatus(run.status)}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="project-delete-btn"
+                      aria-label={`删除需求讨论 ${run.run_id}`}
+                      title="删除需求讨论"
+                      onClick={() => {
+                        setDeleteError('');
+                        setPendingDelete(run);
+                      }}
+                    >
+                      删除
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
@@ -299,7 +369,7 @@ export function ProjectOverview({
                   >
                     <span className="project-card-kind">任务运行</span>
                     <strong>{discussionIdeas.get(run.source_discussion_run_id ?? '') || run.plan_title || run.project_id || run.run_id}</strong>
-                    <small>{run.run_id}</small>
+                    <small>{run.run_id}{run.project_id ? ` · ${run.project_id}` : ''}</small>
                     <span className="project-card-meta">
                       {narrativeForStatus(run.status ?? 'PENDING')} · {run.plan_version ?? '版本未知'}
                     </span>
@@ -309,6 +379,18 @@ export function ProjectOverview({
             )}
           </section>
         </>
+      )}
+      {pendingDelete && (
+        <DeleteDiscussionDialog
+          run={pendingDelete}
+          busy={deleting}
+          error={deleteError}
+          onCancel={() => {
+            setPendingDelete(null);
+            setDeleteError('');
+          }}
+          onConfirm={() => void handleDeleteDiscussion()}
+        />
       )}
     </div>
   );

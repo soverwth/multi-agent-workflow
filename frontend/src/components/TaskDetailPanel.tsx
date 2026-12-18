@@ -138,7 +138,11 @@ export function TaskDetailPanel({
       ) : (
         <>
           <p className="detail-goal">{task.goal}</p>
-          {onEditTask && <button type="button" className="btn" onClick={() => setEditingId(task.task_id)}>编辑节点</button>}
+          {onEditTask && (
+            <div className="detail-actions">
+              <button type="button" className="btn" onClick={() => setEditingId(task.task_id)}>编辑节点</button>
+            </div>
+          )}
         </>
       )}
 

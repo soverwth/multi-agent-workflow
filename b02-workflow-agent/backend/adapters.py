@@ -12,12 +12,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from workflow_runtime.canonical import canonical_hash
+from workflow_runtime.canonical import canonical_hash, decision_override_payload, design_review_hash
 from workflow_runtime.design_sections import normalize_design_sections, reviewable_design
 
 from .errors import AgentExecutionError, WorkflowError
 from .llm import OpenAICompatibleClient
 from .requirement_templates import local_requirements
+from .spec_quality import accepted_risks_from_signoffs, merge_accepted_risks, objection_is_closed
 
 ROLES = ("产品经理", "用户研究员", "技术架构师", "质疑者")
 
@@ -823,6 +824,77 @@ class LocalAgentGateway:
             ]
             merged["data_model"].insert(first, entity)
 
+    def review_issue_revision(
+        self,
+        blackboard: dict,
+        issue: dict,
+        *,
+        reviewer: str | None = None,
+    ) -> dict:
+        """由原提出角色（或指定替代复核者）复核用户提交的方案修改。"""
+        original_role = str(issue.get("raised_by") or "")
+        requested = str(reviewer or "").strip()
+        chosen = original_role if original_role in ROLES else (requested if requested in ROLES else "产品经理")
+        substituted = chosen != original_role
+        proposed = str(issue.get("proposed_change") or issue.get("edited_content") or issue.get("content") or "").strip()
+        reviewed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if self.llm_client.enabled():
+            result = self._complete(
+                system=(
+                    f"你是{chosen}，正在复核用户对讨论问题的方案修改。只能代表本角色判断修改是否真正回应了"
+                    "原问题且不会引入新的实现分叉或验收缺口。仅当修改给出了明确、可执行、可验收的处理时才 approve；"
+                    "只回复“同意”、含糊表态或没有改变原约束时必须 reject。"
+                    "只输出 JSON: decision(approved/rejected), reason, conditions(可选字符串数组)。"
+                ),
+                user={
+                    "run_id": str(blackboard.get("run_id") or ""),
+                    "issue": {
+                        "issue_id": issue.get("issue_id"),
+                        "raised_by": original_role,
+                        "severity": issue.get("severity"),
+                        "content": issue.get("content"),
+                        "evidence": issue.get("evidence"),
+                        "suggestion": issue.get("suggestion") or issue.get("guidance"),
+                    },
+                    "proposed_change": proposed,
+                    "constraints": blackboard.get("constraints", ""),
+                    "user_context": blackboard.get("user_context", []),
+                },
+                context={
+                    "run_id": str(blackboard.get("run_id") or ""),
+                    "node_id": "ISSUE_REVISION_REVIEW",
+                    "role": chosen,
+                    "max_tokens": 800,
+                },
+            )
+            decision = str(result.get("decision") or "").strip().lower()
+            reason = str(result.get("reason") or "").strip()
+            if decision not in ("approved", "rejected") or not reason:
+                raise AgentExecutionError(f"{chosen} 的问题复核结果不完整。")
+            conditions = result.get("conditions")
+            return {
+                "decision": decision,
+                "reason": reason,
+                "reviewer": chosen,
+                "reviewer_substituted": substituted,
+                "review_source": "llm",
+                "conditions": [str(item) for item in conditions] if isinstance(conditions, list) else [],
+                "reviewed_at": reviewed_at,
+            }
+        substantive = len(proposed) >= 4 and proposed not in {"同意", "好的", "可以", "行", "按此处理"}
+        return {
+            "decision": "approved" if substantive else "rejected",
+            "reason": (
+                "本地规则复核通过：修改方案包含明确的变更内容。"
+                if substantive else "本地规则复核未通过：修改方案过于简略，需要说明具体变更。"
+            ),
+            "reviewer": chosen,
+            "reviewer_substituted": substituted,
+            "review_source": "local-rule",
+            "conditions": [],
+            "reviewed_at": reviewed_at,
+        }
+
     def refine_design(self, design_spec: dict, extra_context: list[str] | None = None) -> dict:
         """分批细化契约并确定性合并，避免长 JSON 在单次响应中被截断。"""
         if not self.llm_client.enabled():
@@ -920,6 +992,9 @@ class LocalAgentGateway:
                     "除关闭 previous_semantic_risks 必需的变化外，保留 current_contract 已有操作、字段与语义，"
                     "不得整批重写或引入无关改名。required_new_operation_ids 是评审发现缺失且属于本批的操作，"
                     "必须使用完全相同的 op_id 登记到 operations，不得只在 notes 或其他操作中提及。"
+                    "design_decisions 是确定性消歧给出的已裁决口径，必须落实到契约；若与原需求措辞冲突，"
+                    "以 design_decisions 为准并在 semantics 中说明裁决依据；unresolved_disambiguation 不得忽略，"
+                    "无法唯一确定时必须保留显式的待确认分支，而不是自行猜测。"
                     "每个 req_id 至少一个操作；GET 查询必须定义具体筛选请求字段和列表响应字段；"
                     "写操作必须定义具体业务字段、状态、错误响应和鉴权语义；隐私、授权、审计、状态机、"
                     "文件上传等需求必须在 operations、field_bounds、data_model、nonfunctional 中有对应设计。"
@@ -981,6 +1056,10 @@ class LocalAgentGateway:
                     },
                     "previous_semantic_risks": previous.get("risks", []),
                     "previous_semantic_signoffs": previous.get("signoffs", []),
+                    "design_decisions": design_spec.get("design_decisions") or [],
+                    "unresolved_disambiguation": (
+                        (design_spec.get("disambiguation") or {}).get("unresolved") or []
+                    ),
                     "user_context": extra_context or [],
                 },
                 context={
@@ -992,6 +1071,17 @@ class LocalAgentGateway:
             if not isinstance(contract, dict):
                 raise AgentExecutionError("设计契约细化缺少 contract 对象。")
             contract.pop("contract_version", None)
+            raw_operations = contract.get("operations")
+            if isinstance(raw_operations, list):
+                # 模型偶尔会附带非本批需求的操作；保留本批引用范围内或未声明引用的操作，
+                # 避免跨批重复 op_id 被改名为 -2/-3 累积成重复契约。
+                contract["operations"] = [
+                    operation for operation in raw_operations
+                    if isinstance(operation, dict) and (
+                        not operation.get("req_refs")
+                        or batch_req_ids & {str(ref) for ref in operation.get("req_refs") or []}
+                    )
+                ]
             if previous.get("risks"):
                 def generate_model_segment(
                     target_entity: str | None = None, include_nonfunctional: bool = True,
@@ -1154,7 +1244,13 @@ class LocalAgentGateway:
     def semantic_review(self, design_spec: dict, extra_context: list[str] | None = None) -> dict:
         """四角色分别执行真实语义评审；失败会抛出，未配置模型则明确保持待审。"""
         design_content = reviewable_design(design_spec)
-        reviewed_sha256 = canonical_hash(design_content)
+        reviewed_sha256 = design_review_hash(
+            design_content["requirements"],
+            design_content["design_entries"],
+            design_content["contract"],
+            (design_spec.get("disambiguation") or {}).get("overrides"),
+            design_content.get("design_sections"),
+        )
         if self.llm_client.enabled():
             run_id = str((design_spec.get("phase1_source") or {}).get("run_id") or "")
 
@@ -1322,7 +1418,10 @@ class ConsensusEvaluator:
     def evaluate_proposal(self, blackboard: dict) -> dict:
         signoffs = blackboard.get("signoffs", [])
         pending = [item for item in signoffs if item["stance"] in ("Pending", "Disagree")]
-        high = [item for item in blackboard["objections"] if item["status"] == "open" and item["severity"] == "high"]
+        high = [
+            item for item in blackboard["objections"]
+            if item.get("severity") == "high" and not objection_is_closed(item)
+        ]
         complete_roles = {item["role"] for item in signoffs} == set(ROLES)
         return {
             "can_proceed": not pending and not high and complete_roles and bool(blackboard.get("proposal_draft")),
@@ -1353,6 +1452,10 @@ def r1_content_hash(r1: dict) -> str:
     }
     if r1.get("scope"):
         content["scope"] = r1["scope"]
+    if "accepted_risks" in r1:
+        content["accepted_risks"] = list(r1.get("accepted_risks") or [])
+    if r1.get("spec_quality"):
+        content["spec_quality"] = r1["spec_quality"]
     return canonical_hash(content)
 
 
@@ -1379,7 +1482,8 @@ class RequirementGateway:
             "只输出 JSON 对象，字段为 requirements、scope、open_questions。"
             "scope 包含 goals、target_users、out_of_scope、nonfunctional，均为字符串数组。"
             "requirements 为 2 到 8 项，按可独立验收的业务结果拆分；每项含唯一 req_id、简短 title、"
-            "完整 description、priority(Must/Should/May)、actor，以及以下字符串数组："
+            "完整 description、priority(Must/Should/May)、actor、verification(acceptance/test/contract/manual)，"
+            "以及以下字符串数组："
             "preconditions、main_flow、exception_flows、acceptance、constraints。主流程写参与者动作和系统结果，"
             "异常流程写触发条件与预期处理，验收覆盖可观察的成功结果与关键失败、越权或边界。"
             "可附 input_fields 和 output_fields 描述已知业务输入和输出，每项含 name(英文标识)、label、type、required，"
@@ -1448,6 +1552,9 @@ class RequirementGateway:
         for key in ("title", "actor"):
             if isinstance(item.get(key), str) and item[key].strip():
                 details[key] = item[key].strip()
+        verification = str(item.get("verification") or "").strip()
+        if verification in ("acceptance", "test", "contract", "manual"):
+            details["verification"] = verification
         for key in ("preconditions", "main_flow", "exception_flows"):
             values = specification_texts(item.get(key))
             if values:
@@ -1475,12 +1582,14 @@ class RequirementGateway:
             if req_id in seen or not description or not isinstance(acceptance, list) or not acceptance:
                 raise AgentExecutionError(f"大模型需求第 {index} 项缺少唯一编号、描述或验收条件。")
             seen.add(req_id)
+            verification = str(item.get("verification") or "acceptance").strip()
             normalized.append({
                 "req_id": req_id,
                 "description": description,
                 "priority": str(item.get("priority") or "Must").title(),
                 "acceptance": specification_texts(acceptance),
                 "constraints": specification_texts(item.get("constraints")),
+                "verification": verification if verification in ("acceptance", "test", "contract", "manual") else "acceptance",
                 **RequirementGateway.normalize_requirement_details(item),
             })
         if any(not item["acceptance"] for item in normalized):
@@ -1492,6 +1601,17 @@ class RequirementGateway:
         normalized_scope = {
             key: specification_texts(scope.get(key)) for key in ("goals", "target_users", "out_of_scope", "nonfunctional")
         }
+        actors = list(dict.fromkeys(
+            item["actor"] for item in requirements
+            if isinstance(item.get("actor"), str) and item["actor"].strip()
+        ))
+        if not normalized_scope["target_users"]:
+            normalized_scope["target_users"] = actors
+        if not normalized_scope["goals"]:
+            idea = str(blackboard.get("idea") or "").strip()
+            normalized_scope["goals"] = [f"交付 {idea} 的首版可验收能力" if idea else "交付首版可验收能力"]
+        if not normalized_scope["out_of_scope"]:
+            normalized_scope["out_of_scope"] = ["未在 goals、requirements 与 constraints 中明确列出的扩展功能"]
         normalized_scope["open_questions"] = specification_texts([
             *specification_texts(blackboard.get("open_questions")),
             *specification_texts(scope.get("open_questions")),
@@ -1509,9 +1629,18 @@ class RequirementGateway:
         normalized_scope["open_questions"] = specification_texts([
             *normalized_scope["open_questions"], *(item["verification_needed"] for item in deferred),
         ])
+        normalized_requirements = []
+        for item in requirements:
+            requirement = dict(item)
+            if not str(requirement.get("actor") or "").strip() and normalized_scope["target_users"]:
+                requirement["actor"] = normalized_scope["target_users"][0]
+            if str(requirement.get("verification") or "") not in ("acceptance", "test", "contract", "manual"):
+                requirement["verification"] = "acceptance"
+            requirement["status"] = "IN_REVIEW"
+            normalized_requirements.append(requirement)
         return {
             "version": "R-draft", "status": "IN_REVIEW", "generation_source": source,
-            "requirements": [{**item, "status": "IN_REVIEW"} for item in requirements],
+            "requirements": normalized_requirements,
             "scope": normalized_scope,
             "open_questions": normalized_scope["open_questions"],
             "decision_refs": [item["decision_id"] for item in blackboard["decisions"]],
@@ -1532,9 +1661,17 @@ class RequirementGateway:
         requirements = draft.get("requirements", [])
         if not requirements or any(not item.get("acceptance") or not item.get("req_id") for item in requirements):
             raise WorkflowError("需求草案缺少编号或验收条件，不能发布 R1。")
+        quality = draft.get("spec_quality")
+        if isinstance(quality, dict) and not quality.get("passed"):
+            failed = ", ".join(str(item) for item in quality.get("failed_checks") or [])
+            raise WorkflowError(f"规格质量门未通过：{failed or 'unknown'}。", 422)
         confirmed = [{**item, "status": "CONFIRMED"} for item in requirements]
         generation_source = str(draft.get("generation_source") or "unknown")
         decision_refs = [str(item) for item in (draft.get("decision_refs") or [])]
+        accepted_risks = merge_accepted_risks(
+            list(draft.get("accepted_risks") or []),
+            accepted_risks_from_signoffs([item for item in signoffs if isinstance(item, dict)]),
+        )
         # R1 也是内容寻址基线，而不只是一个叫 "R1" 的需求列表。
         # 角色签名放在哈希外：同一需求内容不会因 signoff 列表顺序变化而漂移。
         r1 = {
@@ -1542,9 +1679,12 @@ class RequirementGateway:
             "requirements": confirmed,
             "generation_source": generation_source,
             "decision_refs": decision_refs,
+            "accepted_risks": accepted_risks,
         }
         if draft.get("scope"):
             r1["scope"] = draft["scope"]
+        if isinstance(quality, dict):
+            r1["spec_quality"] = quality
         r1_sha256 = r1_content_hash(r1)
         return {
             **r1,

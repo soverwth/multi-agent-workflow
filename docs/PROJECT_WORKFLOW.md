@@ -254,7 +254,7 @@ CREATE INDEX IF NOT EXISTS idx_conv_pending ON conversation_messages(run_id, con
 
 | 约束 | 具体做法 |
 |---|---|
-| 单轮讨论有上限 | `max_rounds` 硬限制（现有参数，默认 2） |
+| 单轮讨论有上限 | `max_rounds` 可配置（1—5，默认 2）且有 5 轮硬上限；到限停止并生成问题清单，勾选修改后可继续 |
 | 每段有收敛条件 | 阶段间检查，不满足不前进 |
 | 上下文不累积 | 用黑板 + 每轮摘要，不传完整历史（现有做法） |
 | 阶段间可暂停 | 避免一次性跑完 |

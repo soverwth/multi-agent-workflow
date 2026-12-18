@@ -228,6 +228,8 @@ export function RequirementsView({
 
   const board = detail?.blackboard;
   const r1 = board?.r1 ?? null;
+  const completion = specification?.completion_check ?? board?.completion_check ?? null;
+  const canEnterDevelopment = Boolean(r1) && (completion ? completion.ready : true);
   const requirementSections = new Map(specification?.requirements.sections
     .flatMap((section) => section.sections)
     .filter((section) => section.requirement_id)
@@ -369,13 +371,31 @@ export function RequirementsView({
           {runs.map((run) => <option key={run.run_id} value={run.run_id}>{run.idea} · {run.run_id}</option>)}
         </select>
         {selectedRunId && detail && (
-          <button type="button" className="btn" onClick={() => onCreateTaskRun(selectedRunId)} disabled={!r1} title={r1 ? '使用当前已确认需求进入开发阶段' : '生成需求定稿后才能进入开发'}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onCreateTaskRun(selectedRunId)}
+            disabled={!canEnterDevelopment}
+            title={!r1 ? '生成需求定稿后才能进入开发' : !canEnterDevelopment ? '仍有待处理问题或阻断项，处理后才能进入开发' : '使用当前已确认需求进入开发阶段'}
+          >
             进入开发阶段
           </button>
         )}
       </div>
 
       {error && <div className="alert error" role="alert"><strong>操作未完成：</strong>{error}</div>}
+      {completion && (
+        <div className={`alert ${completion.ready ? 'success-alert' : 'blocked'}`} role="status">
+          <strong>{completion.ready ? '满足进入开发条件' : '尚未满足进入开发条件'}</strong>
+          {!completion.ready && (
+            <ul className="plain-list">
+              {completion.blockers?.map((item, index) => <li key={index}>{item.message}</li>)}
+            </ul>
+          )}
+          {(completion.accepted_items?.length ?? 0) > 0 && <span> 用户接受保留：{completion.accepted_items?.length} 项。</span>}
+          {(completion.deferred_items?.length ?? 0) > 0 && <span> 暂缓待办：{completion.deferred_items?.length} 项。</span>}
+        </div>
+      )}
       {notice && (
         <div className="alert success-alert prd-notice" role="status">
           <span>{notice}</span>

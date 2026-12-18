@@ -13,6 +13,7 @@ import { ProjectOverview, type CurrentProject } from './components/ProjectOvervi
 import { RequirementsView } from './components/RequirementsView';
 import { RoundTableView } from './components/RoundTableView';
 import { SpecificationDocumentView } from './components/SpecificationDocumentView';
+import { DisambiguationPanel } from './components/DisambiguationPanel';
 import { StageNav } from './components/StageNav';
 import { STAGE_TITLES, type StageKey } from './constants/stages';
 import { discussionDecision, shouldAutoStep } from './utils/discussionFlow';
@@ -39,27 +40,35 @@ import {
 } from './api/taskRunApi';
 import {
   pauseDiscussion,
+  appendDiscussion,
   confirmDiscussionByConsensus,
+  continueDiscussionWithIssues,
   createDiscussionRun,
   getDesignSpec,
   getDiscussionRun,
   getSpecificationReview,
   listMessages,
+  listTaskRuns,
   recoverDiscussion,
   resumeDiscussion,
   sendMessage,
   sendRoundtableAction,
   stepDiscussion,
   type ArchivedRun,
+  updateDiscussionMaxRounds,
+  type AppendDiscussionPayload,
+  type ContinueWithIssuesPayload,
   type ConversationMessage,
   type DiscussionMessageRequest,
   type DiscussionRun,
   type HistoryRecordRef,
   type SpecificationReview,
+  type TaskRunSummary,
 } from './api/workbenchApi';
 import { useTaskRun } from './hooks/useTaskRun';
 import { useObservation } from './hooks/useObservation';
 import type { DataSource, Task } from './types/task';
+import { narrativeForStatus } from './constants/naturalLanguage';
 import { reapplyPlanDraft } from './utils/reapplyPlanDraft';
 import { taskDraftShape, type TaskContent } from './utils/taskPlanFields';
 import {
@@ -153,6 +162,7 @@ function App() {
   const [apiBase, setApiBase] = useState(DEFAULT_API_BASE);
   const [runIdInput, setRunIdInput] = useState('TASK-RUN-DEMO');
   const [submittedRunId, setSubmittedRunId] = useState('');
+  const [deliveryRuns, setDeliveryRuns] = useState<TaskRunSummary[]>([]);
   const [programBusy, setProgramBusy] = useState(false);
   const [programError, setProgramError] = useState<{ runId: string; message: string } | null>(null);
 
@@ -166,6 +176,7 @@ function App() {
   const [discussionIdea, setDiscussionIdea] = useState('');
   const [discussionConstraints, setDiscussionConstraints] = useState('');
   const [loadedDiscussion, setDiscussion] = useState<DiscussionRun | null>(null);
+  const [discussionMaxRounds, setDiscussionMaxRounds] = useState(2);
   const [discussionBusy, setDiscussionBusy] = useState(false);
   const [autoRun, setAutoRun] = useState<{ id: string; base: string } | null>(null);
   const advancing = useRef(false);
@@ -181,6 +192,7 @@ function App() {
   const [specDiscussionId, setSourceRunId] = useState<string | null>(null);
   const [designSpec, setDesignSpec] = useState<Record<string, unknown> | null>(null);
   const [loadedSpecification, setLoadedSpecification] = useState<SpecificationReview | null>(null);
+  const [specDesign, setSpecDesign] = useState<Record<string, unknown> | null>(null);
   const [specLoading, setSpecLoading] = useState(false);
 
   // 模型 API 配置
@@ -232,6 +244,15 @@ function App() {
     pollIntervalMs: 3000,
   });
   const observationSampledAt = observation.lastUpdated;
+
+  useEffect(() => {
+    if (stage !== 'delivery' || !isReal) return undefined;
+    const controller = new AbortController();
+    void listTaskRuns(apiBase, controller.signal)
+      .then((data) => { if (!controller.signal.aborted) setDeliveryRuns(data.runs ?? []); })
+      .catch(() => { /* 空状态仍可前往编排与执行加载运行。 */ });
+    return () => controller.abort();
+  }, [apiBase, isReal, stage, submittedRunId]);
 
   const tasks = useMemo<Task[]>(
     () => (isReal ? (hasCurrentRun ? real.tasks : []) : simulation?.tasks ?? []),
@@ -374,8 +395,15 @@ function App() {
   useEffect(() => {
     if (stage !== 'spec' || !hasR1 || discussion?.run_id !== sourceRunId.trim()) return undefined;
     const controller = new AbortController();
-    void getSpecificationReview(apiBase, discussion.run_id, controller.signal)
-      .then((review) => { if (!controller.signal.aborted) setLoadedSpecification(review); })
+    void Promise.all([
+      getSpecificationReview(apiBase, discussion.run_id, controller.signal),
+      getDesignSpec(apiBase, discussion.run_id, controller.signal).catch(() => null),
+    ])
+      .then(([review, design]) => {
+        if (controller.signal.aborted) return;
+        setLoadedSpecification(review);
+        setSpecDesign(design?.design_spec ?? null);
+      })
       .catch(() => { /* “查看规格”可在需要时重试并显示错误。 */ });
     return () => controller.abort();
   }, [apiBase, discussion?.run_id, hasR1, sourceRunId, stage]);
@@ -567,6 +595,15 @@ function App() {
     }
   }, [apiBase, decompositionMode, followTaskDiscussion, selectTaskRun, specPath]);
 
+  const handleOpenDeliveryRun = useCallback((runId: string) => {
+    setRunIdInput(runId);
+    setSubmittedRunId(runId);
+    setSource('real');
+    setSelectedId(null);
+    setDraftTasks(null);
+    setStage('delivery');
+  }, []);
+
   /** 从项目总览 / 历史项目进入某个任务运行。 */
   const handleOpenRun = useCallback((runId: string) => {
     setArchivedProject(null);
@@ -737,6 +774,49 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [autoRun, automatic, discussion, discussionBusy, handleAdvanceDiscussion]);
 
+  const handleContinueWithIssues = useCallback(async (runId: string, payload: ContinueWithIssuesPayload) => {
+    setDiscussionBusy(true);
+    setWorkbenchError('');
+    try {
+      const continued = await continueDiscussionWithIssues(apiBase, runId, payload);
+      setDiscussion((current) => current?.run_id === runId ? continued.run : current);
+      await refreshMessages();
+    } catch (caught) {
+      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+      throw caught;
+    } finally {
+      setDiscussionBusy(false);
+    }
+  }, [apiBase, refreshMessages]);
+
+  const handleAppendDiscussion = useCallback(async (runId: string, payload: AppendDiscussionPayload) => {
+    setDiscussionBusy(true);
+    setWorkbenchError('');
+    try {
+      const appended = await appendDiscussion(apiBase, runId, payload);
+      setDiscussion((current) => current?.run_id === runId ? appended.run : current);
+      await refreshMessages();
+    } catch (caught) {
+      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+      throw caught;
+    } finally {
+      setDiscussionBusy(false);
+    }
+  }, [apiBase, refreshMessages]);
+
+  const handleUpdateMaxRounds = useCallback(async (runId: string, maxRounds: number) => {
+    setDiscussionBusy(true);
+    setWorkbenchError('');
+    try {
+      const updated = await updateDiscussionMaxRounds(apiBase, runId, maxRounds);
+      setDiscussion((current) => current?.run_id === runId ? updated.run : current);
+    } catch (caught) {
+      setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setDiscussionBusy(false);
+    }
+  }, [apiBase]);
+
   async function handleRoundtableSend(runId: string, request: DiscussionMessageRequest) {
     const result = request.action
       ? await sendRoundtableAction(apiBase, runId, request)
@@ -791,8 +871,12 @@ function App() {
     setSpecLoading(true);
     setWorkbenchError('');
     try {
-      const review = await getSpecificationReview(apiBase, runId);
+      const [review, design] = await Promise.all([
+        getSpecificationReview(apiBase, runId),
+        getDesignSpec(apiBase, runId).catch(() => null),
+      ]);
       setLoadedSpecification(review);
+      setSpecDesign(design?.design_spec ?? null);
     } catch (caught) {
       setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -1132,6 +1216,7 @@ function App() {
                 onOpenRun={handleOpenRun}
                 onOpenDiscussion={handleOpenDiscussion}
                 onCreate={handleCreateDiscussion}
+                onDeleted={handleHistoryDeleted}
                 modelSettings={modelSettings}
               />
             </div>
@@ -1180,6 +1265,19 @@ function App() {
                         placeholder="例如：首期只做 MVP，不接入支付"
                       />
                     </div>
+                    <div className="field" style={{ marginTop: 10 }}>
+                      <label htmlFor="discussion-max-rounds">讨论轮数上限（到上限自动停止并生成问题清单）</label>
+                      <select
+                        id="discussion-max-rounds"
+                        aria-label="讨论轮数上限"
+                        value={discussionMaxRounds}
+                        onChange={(event) => setDiscussionMaxRounds(Number(event.target.value))}
+                      >
+                        {[1, 2, 3, 4, 5].map((value) => (
+                          <option key={value} value={value}>{value} 轮</option>
+                        ))}
+                      </select>
+                    </div>
                     <div className="composer-actions">
                       <div className="btn-row">
                         <button
@@ -1189,7 +1287,7 @@ function App() {
                             idea: discussionIdea,
                             constraints: discussionConstraints,
                             scenario: 'normal',
-                            max_rounds: 2,
+                            max_rounds: discussionMaxRounds,
                           })}
                           disabled={discussionBusy || !discussionIdea.trim()}
                         >
@@ -1227,7 +1325,7 @@ function App() {
                         <h3>你的补充</h3>
                         <span className="badge neutral">{messages.length} 条</span>
                       </div>
-                      <p className="muted">已收到，会在下一阶段边界应用到讨论中。</p>
+                      <p className="muted">已收到，会带入后续讨论。</p>
                       {messages.length === 0 ? (
                         <p className="empty-state">暂无补充记录</p>
                       ) : (
@@ -1238,7 +1336,7 @@ function App() {
                               <small className="muted">{message.created_at}</small>
                               <div>
                                 <span className={`badge ${message.consumed_at ? 'ready' : 'neutral'}`}>
-                                  {message.consumed_at ? `已应用于 ${message.applied_to || '当前阶段'}` : '待下一阶段边界应用'}
+                                  {message.consumed_at ? `已处理${message.applied_to ? ` · ${message.applied_to}` : ''}` : '待处理'}
                                 </span>
                               </div>
                             </li>
@@ -1296,6 +1394,10 @@ function App() {
                 onRecover={() => void handleAdvanceDiscussion('recover')}
                 onConfirm={() => void handleConfirmDiscussion()}
                 onResume={() => void handleAdvanceDiscussion('resume')}
+                onContinueWithIssues={handleContinueWithIssues}
+                onUpdateMaxRounds={(maxRounds) => discussion && void handleUpdateMaxRounds(discussion.run_id, maxRounds)}
+                apiBase={apiBase}
+                onAppendDiscussion={handleAppendDiscussion}
                 stepping={discussionBusy}
                 stepError={workbenchError}
                 onOpenRequirements={() => setStage('requirements')}
@@ -1364,6 +1466,19 @@ function App() {
                 )}
                 {specification && !specification.design && <p className="empty-state">该讨论尚未确认 R1。</p>}
               </section>
+              {specification?.design && specDesign && (
+                <DisambiguationPanel
+                  apiBase={apiBase}
+                  runId={specification.run_id}
+                  designSpec={specDesign}
+                  onDesignSpecChange={(next) => {
+                    setSpecDesign(next);
+                    if (designSpec?.phase1_source && (designSpec.phase1_source as { run_id?: string }).run_id === specification.run_id) {
+                      setDesignSpec(next);
+                    }
+                  }}
+                />
+              )}
               {specification?.design && <SpecificationDocumentView key={specification.design.filename} doc={specification.design} kind="设计规格" />}
 
               <VersionChain meta={meta} sourceLabel={isReal ? '真实运行' : '模拟运行'} />
@@ -1605,12 +1720,35 @@ function App() {
               </div>
 
               {tasks.length === 0 ? (
-                <div className="stage-card">
+                <div className="stage-card delivery-empty">
                   {programBusy ? <p role="status">正在启动真实生成…</p> : (
                     <>
-                      {programError?.runId === submittedRunId && <p role="alert" className="danger-text">{programError.message}</p>}
-                      <p>请先在「编排与执行」加载项目运行。</p>
-                      <button type="button" className="btn" onClick={() => setStage('orchestrate')}>打开编排与执行</button>
+                      {programError?.runId === submittedRunId && <p className="alert error" role="alert">{programError.message}</p>}
+                      <div className="delivery-empty-head">
+                        <span className="delivery-empty-mark" aria-hidden="true">交付</span>
+                        <div>
+                          <h3>还没有加载项目运行</h3>
+                          <p>选择一个已跑通的项目查看交付成果，或前往「编排与执行」输入运行编号加载。</p>
+                        </div>
+                      </div>
+                      {isReal && deliveryRuns.length > 0 && (
+                        <div className="delivery-run-list" aria-label="已跑通的项目运行">
+                          {deliveryRuns.filter((run) => run.status === 'SUCCEEDED').slice(0, 6).map((run) => (
+                            <button
+                              type="button"
+                              key={run.run_id}
+                              className="delivery-run-card"
+                              onClick={() => handleOpenDeliveryRun(run.run_id)}
+                            >
+                              <strong>{run.plan_title?.trim() || run.project_id || run.run_id}</strong>
+                              <small>{run.run_id} · {narrativeForStatus(run.status ?? 'SUCCEEDED')}</small>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="btn-row delivery-empty-actions">
+                        <button type="button" className="btn" onClick={() => setStage('orchestrate')}>打开编排与执行</button>
+                      </div>
                     </>
                   )}
                 </div>

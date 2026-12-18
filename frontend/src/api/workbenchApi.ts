@@ -111,6 +111,55 @@ export interface SpecificationReview {
   requirements: SpecificationDocument;
   design: SpecificationDocument | null;
   design_baseline: Record<string, unknown> | null;
+  completion_check?: CompletionCheck | null;
+}
+
+export interface CompletionBlocker {
+  type?: string;
+  code?: string;
+  issue_id?: string;
+  objection_id?: string;
+  severity?: string;
+  message?: string;
+}
+
+export interface CompletionCheck {
+  schema_version?: string;
+  ready: boolean;
+  requirements_count?: number;
+  blockers?: CompletionBlocker[];
+  accepted_risks?: Record<string, unknown>[];
+  accepted_items?: Record<string, unknown>[];
+  deferred_items?: Record<string, unknown>[];
+  pending_issues?: Record<string, unknown>[];
+  binding?: Record<string, unknown>;
+  spec_quality?: { passed?: boolean; failed_checks?: string[] };
+}
+
+export interface DiscussionBudgetView {
+  batch_index?: number;
+  batch_round_limit?: number;
+  batch_rounds_used?: number;
+  cumulative_rounds_used?: number;
+  cumulative_round_limit?: number;
+  proposal_revisions_used?: number;
+  proposal_revision_limit?: number;
+  model_calls_used?: number | null;
+  model_call_limit?: number;
+  elapsed_seconds?: number;
+  time_limit_seconds?: number;
+  remaining_rounds?: number;
+  stop_reason?: string | null;
+  stop_detail?: string | null;
+  no_progress_rounds?: number;
+  appends?: {
+    batch_index?: number;
+    rounds?: number;
+    new_max_rounds?: number;
+    reason?: string;
+    appended_at?: string;
+    cumulative_rounds_used?: number;
+  }[];
 }
 
 export interface DiscussionClaim {
@@ -140,6 +189,96 @@ export interface DiscussionObjection {
     check: string;
     generation_source: string;
   };
+}
+
+export interface IssueHistoryEntry {
+  at?: string;
+  action?: string;
+  action_label?: string;
+  by?: string;
+  from_status?: string;
+  to_status?: string;
+  reason?: string;
+  impact?: string;
+  blocking?: boolean;
+  request_event_id?: string;
+  review?: IssueReviewResult | null;
+}
+
+export interface IssueReviewResult {
+  decision?: 'approved' | 'rejected' | string;
+  reason?: string;
+  reviewer?: string;
+  reviewer_substituted?: boolean;
+  review_source?: string;
+  conditions?: string[];
+  reviewed_at?: string;
+}
+
+export interface DiscussionIssue {
+  issue_id: string;
+  objection_id?: string;
+  source?: string;
+  req_refs?: string[];
+  status: 'pending' | 'in_review' | 'pending_review' | 'resolved' | 'accepted_risk' | 'deferred' | string;
+  content: string;
+  original_content?: string;
+  edited_content?: string;
+  category?: string;
+  severity?: string;
+  raised_by?: string;
+  target_id?: string;
+  evidence?: string;
+  round?: number;
+  guidance?: {
+    plain_summary: string;
+    proposal: string;
+    check: string;
+    generation_source: string;
+  } | null;
+  verification?: string;
+  resolution?: string;
+  resolved_by?: string;
+  updated_at?: string;
+  blocking?: boolean;
+  issue_version?: number;
+  history?: IssueHistoryEntry[];
+  proposed_change?: string;
+  review_reason?: string;
+  reviewer?: string;
+  reviewer_substituted?: boolean;
+  last_review?: IssueReviewResult | null;
+  impact?: string;
+  accepted_by?: string;
+  evidence_history?: { round?: number; evidence?: string }[];
+  rounds_seen?: number[];
+  legacy_status?: string;
+  legacy_source?: string;
+}
+
+export type IssueAction = 'revise' | 'accept' | 'defer' | 'resolved' | 'deferred' | 'edit';
+
+export interface IssueDecision {
+  issue_id: string;
+  action: IssueAction;
+  resolution?: string;
+  content?: string;
+  verification?: string;
+  impact?: string;
+  reviewer?: string;
+  blocking?: boolean;
+  expected_version?: number;
+}
+
+export interface AppendDiscussionPayload {
+  expected_event_id?: string;
+  rounds: number;
+  reason: string;
+}
+
+export interface ContinueWithIssuesPayload {
+  expected_event_id?: string;
+  issues: IssueDecision[];
 }
 
 export interface DiscussionSignoff {
@@ -223,6 +362,8 @@ export interface Blackboard {
   signoffs?: DiscussionSignoff[];
   requirements_draft?: { requirements?: RequirementItem[] } | null;
   r1?: R1Result | null;
+  discussion_issues?: DiscussionIssue[];
+  completion_check?: CompletionCheck | null;
   visual_history?: VisualHistoryEntry[];
   scorecard?: ScorecardItem[];
   clarification_history?: ClarificationHistoryItem[];
@@ -251,6 +392,7 @@ export interface DiscussionRun {
   created_at?: string;
   updated_at?: string;
   blackboard?: Blackboard;
+  budget?: DiscussionBudgetView;
   latest_consensus?: {
     reason?: string;
     open_count?: number;
@@ -520,6 +662,40 @@ export function getDesignSpec(
   return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/design-spec`, signal);
 }
 
+export interface DesignDecisionOverridePayload {
+  value?: unknown;
+  reason?: string;
+  resolution?: string;
+  reset?: boolean;
+}
+
+export interface DesignDecisionUpdate {
+  design_spec: Record<string, unknown>;
+  baseline: Record<string, unknown> | null;
+}
+
+/** 人工覆盖确定性消歧裁决；reset=true 时恢复默认裁决。 */
+export function overrideDesignDecision(
+  baseUrl: string,
+  runId: string,
+  decisionId: string,
+  payload: DesignDecisionOverridePayload,
+): Promise<DesignDecisionUpdate> {
+  return sendJson(
+    `${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/design-decisions/${encodeURIComponent(decisionId)}`,
+    'PATCH',
+    payload,
+  );
+}
+
+export function resetDesignDecision(
+  baseUrl: string,
+  runId: string,
+  decisionId: string,
+): Promise<DesignDecisionUpdate> {
+  return overrideDesignDecision(baseUrl, runId, decisionId, { reset: true, reason: '恢复默认裁决' });
+}
+
 export function getSpecificationReview(baseUrl: string, runId: string, signal?: AbortSignal): Promise<SpecificationReview> {
   return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/specification-review`, signal);
 }
@@ -543,6 +719,44 @@ export function resumeDiscussion(baseUrl: string, runId: string): Promise<{ run:
 
 export function recoverDiscussion(baseUrl: string, runId: string, eventId: string, resumeOnly = false): Promise<{ run: DiscussionRun }> {
   return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/recover`, { expected_event_id: eventId, resume_only: resumeOnly });
+}
+
+export function updateDiscussionMaxRounds(baseUrl: string, runId: string, maxRounds: number): Promise<{ run: DiscussionRun }> {
+  return sendJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/max-rounds`, 'PATCH', { max_rounds: maxRounds });
+}
+
+export function listDiscussionIssues(baseUrl: string, runId: string, signal?: AbortSignal): Promise<{
+  run_id: string;
+  issues: DiscussionIssue[];
+  open_count: number;
+  round: number;
+  max_rounds: number;
+  stop_reason?: string | null;
+  budget?: DiscussionBudgetView;
+}> {
+  return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/issues`, signal);
+}
+
+export function getDiscussionReadiness(baseUrl: string, runId: string, signal?: AbortSignal): Promise<{
+  completion_check: CompletionCheck;
+}> {
+  return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/readiness`, signal);
+}
+
+export function appendDiscussion(
+  baseUrl: string,
+  runId: string,
+  payload: AppendDiscussionPayload,
+): Promise<{ run: DiscussionRun }> {
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/append`, payload);
+}
+
+export function continueDiscussionWithIssues(
+  baseUrl: string,
+  runId: string,
+  payload: ContinueWithIssuesPayload,
+): Promise<{ run: DiscussionRun }> {
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/issues/continue`, payload);
 }
 
 /**
