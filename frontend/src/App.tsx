@@ -643,6 +643,11 @@ function App() {
     setDeliveryFeedback({ key: deliveryKey, text });
   }, [deliveryKey]);
   const ownerToken = runtimeMeta?.owner_token || '';
+  const manifestUrl = deliveryMeta?.manifest_url ?? null;
+  const deliveryRoot = deliveryMeta?.delivery_root ?? null;
+  const packagePath = deliveryMeta?.package_path ?? null;
+  const manifestPath = deliveryMeta?.manifest_path ?? null;
+  const notesPath = deliveryMeta?.notes_path ?? null;
 
   /** DEL-01/03：交付脚手架、打包与受控进程操作，全部经后端 owner_token 校验。 */
   const handleDeliveryAction = useCallback(async (
@@ -658,11 +663,26 @@ function App() {
     try {
       if (action === 'scaffold') {
         const result = await generateDeliveryScaffold(apiBase, activeRunId);
-        const written = Array.isArray(result.written) ? result.written.length : 0;
-        setDeliveryNotice(`已写入 ${written} 个脚手架文件。`);
+        const written = result.written ?? [];
+        const fileList = result.files ?? written;
+        setDeliveryNotice([
+          `已生成完整项目脚手架：${fileList.length} 个文件，写入交付目录：`,
+          result.delivery_root || deliveryRoot || 'work/deliverables/' + activeRunId,
+          ...fileList.slice(0, 8).map((file) => `  · ${file}`),
+          fileList.length > 8 ? `  · 其余 ${fileList.length - 8} 个文件已写入同目录` : '',
+          result.notes_path ? `交付说明：${result.notes_path}` : '',
+        ].filter(Boolean).join('\n'));
       } else if (action === 'package') {
-        await packageDelivery(apiBase, activeRunId);
-        setDeliveryNotice('源码包与清单已生成，可下载。');
+        const result = await packageDelivery(apiBase, activeRunId);
+        const sizeKb = typeof result.bytes === 'number' ? (result.bytes / 1024).toFixed(1) + ' KB' : '';
+        setDeliveryNotice([
+          `源码包与清单已生成${result.file_count ? `（${result.file_count} 个文件${sizeKb ? '，约 ' + sizeKb : ''}）` : ''}：`,
+          result.package_path ? `源码包：${result.package_path}` : '',
+          result.manifest_path ? `打包清单：${result.manifest_path}` : '',
+          result.notes_path ? `交付说明：${result.notes_path}` : '',
+          result.delivery_root ? `交付目录：${result.delivery_root}` : '',
+          '可在下方“下载源码包 / 交付清单 / 交付说明”直接打开或下载。',
+        ].filter(Boolean).join('\n'));
       } else if (action === 'start') {
         const result = await startRuntime(apiBase, activeRunId);
         setDeliveryNotice(`后端已启动：PID ${result.process?.pid}，端口 ${result.process?.port}。`);
@@ -682,7 +702,7 @@ function App() {
       setDeliveryBusy('');
       reloadRun();
     }
-  }, [apiBase, activeRunId, ownerToken, runtimeMeta, reloadRun, setDeliveryNotice]);
+  }, [apiBase, activeRunId, deliveryRoot, ownerToken, runtimeMeta, reloadRun, setDeliveryNotice]);
 
   const handleOpenDeliveryRun = useCallback((runId: string) => {
     setFeedbackTarget(undefined);
@@ -1956,6 +1976,9 @@ function App() {
                       {packageUrl ? (
                         <a className="btn" href={deliveryPackageUrl(apiBase, activeRunId)}>下载源码包</a>
                       ) : null}
+                      {manifestUrl ? (
+                        <a className="btn" href={manifestUrl} target="_blank" rel="noopener noreferrer">查看打包清单</a>
+                      ) : null}
                       {notesUrl ? (
                         <a className="btn" href={notesUrl} target="_blank" rel="noopener noreferrer">交付说明</a>
                       ) : null}
@@ -1987,7 +2010,15 @@ function App() {
                     {runtimeMeta ? (
                       <p className="muted">后端进程：PID {runtimeMeta.pid} · {runtimeMeta.host}:{runtimeMeta.port} · 日志 {runtimeMeta.log_path}</p>
                     ) : null}
-                    {deliveryNotice ? <div className="alert" role="status">{deliveryNotice}</div> : null}
+                    {(deliveryRoot || packagePath || manifestPath || notesPath) && (
+                      <dl className="kv delivery-paths">
+                        {deliveryRoot && <><dt>交付目录</dt><dd><code>{deliveryRoot}</code></dd></>}
+                        {packagePath && <><dt>源码包</dt><dd><code>{packagePath}</code></dd></>}
+                        {manifestPath && <><dt>打包清单</dt><dd><code>{manifestPath}</code></dd></>}
+                        {notesPath && <><dt>交付说明</dt><dd><code>{notesPath}</code></dd></>}
+                      </dl>
+                    )}
+                    {deliveryNotice ? <div className="alert delivery-notice" role="status">{deliveryNotice}</div> : null}
                   </section>
 
                   <section className="requirement-section">

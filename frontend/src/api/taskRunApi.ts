@@ -129,6 +129,10 @@ export interface TaskApiResult {
     manifest_url?: string;
     package_url?: string;
     notes_url?: string;
+    delivery_root?: string;
+    package_path?: string | null;
+    manifest_path?: string | null;
+    notes_path?: string | null;
     runtime?: {
       run_id: string;
       pid: number;

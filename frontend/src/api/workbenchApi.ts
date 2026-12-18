@@ -996,11 +996,32 @@ export function deliveryPackageUrl(baseUrl: string, runId: string): string {
   return `${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/package`;
 }
 
-export function generateDeliveryScaffold(baseUrl: string, runId: string, port = 5000): Promise<Record<string, unknown>> {
+export interface ScaffoldResult {
+  written?: string[];
+  files?: string[];
+  delivery_type?: string;
+  delivery_root?: string;
+  notes_path?: string;
+}
+
+export interface DeliveryPackageResult {
+  manifest?: Record<string, unknown>;
+  package_url?: string;
+  manifest_url?: string;
+  notes_url?: string;
+  package_path?: string;
+  manifest_path?: string;
+  notes_path?: string;
+  delivery_root?: string;
+  file_count?: number;
+  bytes?: number;
+}
+
+export function generateDeliveryScaffold(baseUrl: string, runId: string, port = 5000): Promise<ScaffoldResult> {
   return postJson(`${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/scaffold`, { port });
 }
 
-export function packageDelivery(baseUrl: string, runId: string): Promise<Record<string, unknown>> {
+export function packageDelivery(baseUrl: string, runId: string): Promise<DeliveryPackageResult> {
   return postJson(`${baseOf(baseUrl)}/api/delivery/${encodeURIComponent(runId)}/package`, {});
 }
 
