@@ -369,7 +369,7 @@ class DiscussionIssuesTests(unittest.TestCase):
         self.assertFalse(stale_report["ready"])
         self.assertTrue(any(item.get("code") == "SEMANTIC_RISKS_PENDING" for item in stale_report["blockers"]))
 
-    def test_semantic_risk_acceptance_requires_reason_and_known_ids(self):
+    def test_semantic_risk_acceptance_reason_optional_and_known_ids(self):
         run = self._completed_run()
         stored = self.store.get(run["run_id"])
         stored["blackboard"]["semantic_review"] = {
@@ -378,10 +378,12 @@ class DiscussionIssuesTests(unittest.TestCase):
             "reviewed_sha256": "review-hash-1",
         }
         self.store.save(stored)
-        with self.assertRaisesRegex(WorkflowError, "理由"):
-            self.controller.accept_semantic_risks(run["run_id"], {"risk_ids": ["SR-01"], "reason": ""})
         with self.assertRaisesRegex(WorkflowError, "未知语义风险编号"):
             self.controller.accept_semantic_risks(run["run_id"], {"risk_ids": ["SR-99"], "reason": "确认"})
+        accepted = self.controller.accept_semantic_risks(run["run_id"], {"risk_ids": ["SR-01"]})
+        self.assertEqual(["SR-01"], accepted["acceptance"]["accepted_risk_ids"])
+        self.assertTrue(accepted["acceptance"]["reason"])
+        self.assertTrue(accepted["completion_check"]["ready"])
 
 
 if __name__ == "__main__":

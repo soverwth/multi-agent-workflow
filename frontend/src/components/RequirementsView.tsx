@@ -427,10 +427,6 @@ export function RequirementsView({
       setSemanticError('请先勾选要接受的语义风险。');
       return;
     }
-    if (!semanticReason.trim()) {
-      setSemanticError('请填写接受这些风险的理由与后续验证计划。');
-      return;
-    }
     setSemanticBusy(true);
     setSemanticError('');
     try {
@@ -851,7 +847,7 @@ export function RequirementsView({
                           </div>
                           <div className="semantic-risk-accept">
                             <label className="field">
-                              <span>接受理由（必填）</span>
+                              <span>接受理由（选填）</span>
                               <textarea
                                 rows={2}
                                 value={semanticReason}
