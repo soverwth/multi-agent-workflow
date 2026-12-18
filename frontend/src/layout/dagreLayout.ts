@@ -2,8 +2,8 @@ import dagre from '@dagrejs/dagre';
 import type { Node, Edge } from '@xyflow/react';
 import type { Task } from '../types/task';
 
-const NODE_WIDTH = 180;
-const NODE_HEIGHT = 60;
+const NODE_WIDTH = 208;
+const NODE_HEIGHT = 112;
 
 export function layoutTasks(tasks: Task[]): { nodes: Node[]; edges: Edge[] } {
   const g = new dagre.graphlib.Graph();

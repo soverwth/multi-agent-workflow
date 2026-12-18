@@ -128,6 +128,7 @@ export interface DiscussionObjection {
   raised_by: string;
   target_id?: string;
   content: string;
+  evidence?: string;
   category?: string;
   severity?: string;
   status?: string;
@@ -156,6 +157,21 @@ export interface VisualHistoryEntry {
   removed_claims?: string[];
   added_objections?: string[];
   removed_objections?: string[];
+  before?: DiscussionVisualSnapshot;
+  after?: DiscussionVisualSnapshot;
+}
+
+interface DiscussionVisualSnapshot {
+  claims?: DiscussionClaim[];
+  objections?: DiscussionObjection[];
+  stances?: DiscussionSignoff[];
+}
+
+export interface DiscussionScopeDecision {
+  objection_ids: string[];
+  disposition: 'adopt' | 'defer';
+  change: string;
+  check: string;
 }
 
 export interface ScorecardItem {
@@ -180,6 +196,7 @@ export interface VisualizationData {
 }
 
 export interface Blackboard {
+  needs_more_context?: boolean;
   idea?: string;
   constraints?: string;
   problem?: string;
@@ -193,6 +210,7 @@ export interface Blackboard {
     response?: string;
     writeback?: string;
     applied_to?: string;
+    source_message_id?: string;
     time?: string;
   }[];
   open_questions?: string[];
@@ -200,12 +218,7 @@ export interface Blackboard {
   user_context?: string[];
   discussion_scope?: {
     scope: string;
-    decisions: {
-      objection_ids: string[];
-      disposition: 'adopt' | 'defer';
-      change: string;
-      check: string;
-    }[];
+    decisions: DiscussionScopeDecision[];
   };
   signoffs?: DiscussionSignoff[];
   requirements_draft?: { requirements?: RequirementItem[] } | null;
@@ -213,6 +226,17 @@ export interface Blackboard {
   visual_history?: VisualHistoryEntry[];
   scorecard?: ScorecardItem[];
   clarification_history?: ClarificationHistoryItem[];
+}
+
+export interface DiscussionEvent {
+  event_id?: string;
+  sequence?: number;
+  type?: string;
+  time?: string;
+  stage?: string;
+  status?: string;
+  after?: { stage: string; status: string; round: number };
+  payload?: Record<string, unknown> & { message_id?: string; responses?: RoundtableReply[] };
 }
 
 export interface DiscussionRun {
@@ -235,14 +259,7 @@ export interface DiscussionRun {
     can_proceed?: boolean;
   } | null;
   failure?: { message?: string; stage?: string } | null;
-  events?: {
-    event_id?: string;
-    type?: string;
-    time?: string;
-    stage?: string;
-    status?: string;
-    payload?: Record<string, unknown> & { message_id?: string; responses?: RoundtableReply[] };
-  }[];
+  events?: DiscussionEvent[];
 }
 
 export interface TaskRunSummary {
@@ -422,6 +439,25 @@ export interface HistoryDeleteResult {
   failed: (HistoryRecordRef & { status: number; error: string })[];
 }
 
+export interface ArchivedDocument {
+  kind: 'contract' | 'evidence';
+  path: string;
+  url: string;
+}
+
+export interface ArchivedRun {
+  title: string;
+  run_id: string;
+  source_discussion_run_id: string | null;
+  process_url: string;
+  delivery_url: string;
+  documents?: ArchivedDocument[];
+}
+
+export function listArchivedRuns(baseUrl: string, signal?: AbortSignal): Promise<{ archives: ArchivedRun[] }> {
+  return fetchJson(`${baseOf(baseUrl)}/api/history/archives`, signal);
+}
+
 export function deleteHistory(baseUrl: string, entries: HistoryRecordRef[]): Promise<HistoryDeleteResult> {
   return postJson(`${baseOf(baseUrl)}/api/history/delete`, { entries });
 }
@@ -436,7 +472,7 @@ export function getDiscussionRun(
   baseUrl: string,
   runId: string,
   signal?: AbortSignal,
-): Promise<{ run: DiscussionRun }> {
+): Promise<{ run: DiscussionRun; supports_resume_only?: boolean }> {
   return fetchJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}`, signal);
 }
 
@@ -493,27 +529,33 @@ export function advanceDiscussion(baseUrl: string, runId: string): Promise<{ run
   return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/until-control-point`, {});
 }
 
-export function stepDiscussion(baseUrl: string, runId: string): Promise<{ run: DiscussionRun }> {
-  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/step`, {});
+export function stepDiscussion(baseUrl: string, runId: string, eventId?: string, decision?: string): Promise<{ run: DiscussionRun }> {
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/step`, { expected_event_id: eventId, decision });
 }
 
-export function recoverDiscussion(baseUrl: string, runId: string, eventId: string): Promise<{ run: DiscussionRun }> {
-  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/recover`, { expected_event_id: eventId });
+export function pauseDiscussion(baseUrl: string, runId: string): Promise<{ run: DiscussionRun }> {
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/pause`, {});
+}
+
+export function resumeDiscussion(baseUrl: string, runId: string): Promise<{ run: DiscussionRun }> {
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/resume`, {});
+}
+
+export function recoverDiscussion(baseUrl: string, runId: string, eventId: string, resumeOnly = false): Promise<{ run: DiscussionRun }> {
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/recover`, { expected_event_id: eventId, resume_only: resumeOnly });
 }
 
 /**
  * agent 共识确认并发布 R1。
  *
  * 任务文档要求无人工审批门：确认由 agent 角色各自表态达成共识后完成，前端不再提交"六名成员"名单。
- * 后端 `POST /api/runs/{id}/confirm` 目前仍要求 members 字段；过渡期传入 agent 角色名单（ROLES），
- * 后端改造为 agent 互相确认后，此接口将不再需要参数。
  */
 export function confirmDiscussionByConsensus(
   baseUrl: string,
   runId: string,
   roles: string[],
 ): Promise<{ run: DiscussionRun }> {
-  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/confirm`, { members: roles });
+  return postJson(`${baseOf(baseUrl)}/api/runs/${encodeURIComponent(runId)}/confirm`, { roles });
 }
 
 /** A-3 对话记忆：读取真实消息；后端未合入时由调用方展示空态。 */

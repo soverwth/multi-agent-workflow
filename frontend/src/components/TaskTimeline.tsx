@@ -1,4 +1,5 @@
-import { statusColors, statusLabels } from '../constants/status';
+import { statusColors } from '../constants/status';
+import { progressLabel } from '../utils/executionProgress';
 import type { Task } from '../types/task';
 
 /**
@@ -50,11 +51,11 @@ export function TaskTimeline({ tasks, selectedId, onTaskClick }: Props) {
               className={`gantt-row ${selected ? 'selected' : ''}`}
               key={task.task_id}
               onClick={() => onTaskClick?.(task)}
-              title={`${task.task_id} · ${statusLabels[task.status]}`}
+              title={`${task.task_id} · ${progressLabel(task)}`}
             >
               <span className="gantt-label">
                 <strong>{task.task_id} · {task.goal}</strong>
-                <small>{task.depends_on.length ? `前置 ${task.depends_on.join(', ')}` : '无前置任务'}</small>
+                <small>{progressLabel(task)} · {task.depends_on.length ? `前置 ${task.depends_on.join(', ')}` : '无前置任务'}</small>
               </span>
               <span className="gantt-track">
                 <span

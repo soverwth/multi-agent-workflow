@@ -587,6 +587,141 @@ class ExecutionRoundtableTests(OrchestratorTestCase):
         self.assertEqual(4, len(orchestrator.execution_messages(run_id)))
 
 
+@patch.dict("os.environ", {"B06_EVIDENCE_SUITE": ""})
+class RunnerProgressTests(OrchestratorTestCase):
+    def runner(self, tasks, execute, reviewer=accepting_reviewer):
+        orchestrator = self.build(executor=execute, reviewer=reviewer)
+        plan = orchestrator.load_plan(make_plan(tasks))
+        run = orchestrator.create_run(plan["plan_id"], execution_mode="runner")
+        return orchestrator, run["run_id"]
+
+    def test_parallel_dispatch_and_pause_drain_only_reserved_work(self):
+        both_started = threading.Barrier(3)
+        release = threading.Event()
+
+        def execute(request):
+            if request["task_id"] != "T03":
+                both_started.wait(5)
+                release.wait(5)
+            return execution_result(request)
+
+        tasks = [make_task(t, write_scope=[f"src/api/{t}.*"]) for t in ("T01", "T02", "T03")]
+        orchestrator, run_id = self.runner(tasks, execute)
+        with ThreadPoolExecutor() as pool:
+            running = pool.submit(orchestrator.run, run_id)
+            try:
+                both_started.wait(5)
+                snap = orchestrator.snapshot(run_id)
+                self.assertEqual(["RUNNING", "RUNNING", "READY"], [t["state"] for t in snap["tasks"]])
+                orchestrator.control_run(run_id, "pause")
+            finally:
+                release.set()
+            stopped = running.result(timeout=5)
+        self.assertEqual(("PAUSED", 2, 2), (stopped["run"]["status"], stopped["steps"], stopped["run"]["completed"]))
+        orchestrator.control_run(run_id, "resume")
+        self.assertEqual("SUCCEEDED", orchestrator.run(run_id)["run"]["status"])
+        self.assertTrue(orchestrator.replay(run_id)["consistent"])
+
+    def test_parallel_safety_and_dispatch_limit(self):
+        for a, b in [(["src/a"], ["src/a/x.md"]), (["src/*.md"], ["src/file.md"]),
+                     (["src/abc.*"], ["SRC/abc.md"]), ([], ["src/b"]), (["src/*"], ["src/b"]),
+                     (["src/abc.*"], ["src/abc.contract.*"]), (["index.html"], ["docs/b"])]:
+            self.assertFalse(TaskOrchestrator._independent_scopes({"write_scope": a}, {"write_scope": b}))
+        tasks = [make_task(t, write_scope=[f"evidence/{t}/*"]) for t in ("T01", "T02", "T03")]
+        orchestrator, run_id = self.runner(tasks, execution_result)
+        self.assertEqual(1, orchestrator.run(run_id, max_steps=1)["run"]["completed"])
+        self.assertEqual(["T02"], orchestrator.step(run_id)["dispatched"])
+        self.assertEqual(1, orchestrator.run(run_id, max_parallel=1)["steps"])
+        with self.assertRaises(TaskOrchestrationError):
+            orchestrator.run(run_id, max_parallel=3)
+
+    def test_rate_limit_stops_blind_retries_but_allows_explicit_recovery(self):
+        def execute(request):
+            if request["attempt_id"] == 1:
+                return execution_result(request, status="FAILED",
+                                        error="MODEL_OUTPUT_INVALID: 大模型 API 返回 HTTP 429: busy")
+            return execution_result(request)
+
+        orchestrator, run_id = self.runner([make_task(retry_budget=2)], execute)
+        stopped = orchestrator.run(run_id)
+        self.assertEqual(1, stopped["steps"])
+        self.assertTrue(stopped["run"]["tasks"][0]["can_recover"])
+        orchestrator.recover_technical_failure(run_id, "T01")
+        self.assertEqual("SUCCEEDED", orchestrator.run(run_id)["run"]["status"])
+
+    def test_snapshot_stays_readable_during_quality_review(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def review(payload):
+            entered.set()
+            release.wait(5)
+            return accepting_reviewer(payload)
+
+        orchestrator, run_id = self.runner([make_task()], execution_result, review)
+        with ThreadPoolExecutor() as pool:
+            running = pool.submit(orchestrator.run, run_id)
+            try:
+                self.assertTrue(entered.wait(5))
+                task = pool.submit(orchestrator.snapshot, run_id).result(timeout=2)["tasks"][0]
+                self.assertEqual(("REVIEWING", "review"), (task["state"], task["progress"][-1]["phase"]))
+            finally:
+                release.set()
+            self.assertEqual("SUCCEEDED", running.result(timeout=5)["run"]["status"])
+
+    def test_model_budget_progress_and_ancestor_inputs_survive_reopen(self):
+        from backend.task_api import TaskApi
+
+        calls = []
+
+        class Model:
+            def enabled(self):
+                return True
+
+            def complete_json(self, *, user, context, **_):
+                payload = json.loads(user)
+                task = payload["task"]
+                calls.append((context["max_tokens"], [a["path"] for a in payload["existing_artifacts"]]))
+                if len(calls) == 1:
+                    raise RuntimeError("大模型输出达到 max_tokens 上限")
+                path = task["write_scope"][0]
+                return {"files": {path: "valid"}, "checks": [
+                    {"test_id": "TC-1", "target": path, "contains": ["valid"]}]}
+
+        api = TaskApi(self.db_path, execution_mode="runner", llm_client=Model(),
+                      deliverables_root=Path(self._temp.name) / "out")
+        plan = api.orchestrator.load_plan(make_plan([
+            make_task("T01", write_scope=["a.md"], retry_budget=1),
+            make_task("T02", write_scope=["b.md"]),
+            make_task("T03", write_scope=["c.md"], depends_on=("T01",)),
+            make_task("T04", write_scope=["d.md"], depends_on=("T03",)),
+        ]))
+        run_id = api.orchestrator.create_run(plan["plan_id"])["run_id"]
+        self.assertEqual("SUCCEEDED", api.run(run_id, {"max_parallel": 1})["run"]["status"])
+        self.assertEqual([(8192, []), (16384, []), (16384, []), (16384, ["a.md"]),
+                          (16384, ["c.md", "a.md"])], calls)
+        node = self.build().snapshot(run_id)["tasks"][0]
+        self.assertEqual(["prepare", "model", "validate", "checks", "write", "review"],
+                         [p["phase"] for p in node["progress"]])
+        self.assertEqual(8192, node["attempts"][0]["progress"][-1]["token_limit"])
+
+    def test_failed_upstream_does_not_leave_semantic_nodes_running_forever(self):
+        def execute(request):
+            if request["attempt_id"] == 1:
+                return execution_result(request, status="FAILED", error="MODEL_API_TIMEOUT: slow")
+            return execution_result(request)
+
+        orchestrator, run_id = self.runner([
+            make_task("T01"), make_task("T02", depends_on=("T01",), node_type="join"),
+            make_task("T03", depends_on=("T02",), node_type="checkpoint"),
+        ], execute)
+        stopped = orchestrator.run(run_id)["run"]
+        self.assertEqual("BLOCKED", stopped["status"])
+        self.assertTrue(stopped["tasks"][0]["can_recover"])
+        self.assertEqual("upstream_failed:T02", stopped["tasks"][2]["blocked_reason"])
+        orchestrator.recover_technical_failure(run_id, "T01")
+        self.assertEqual("SUCCEEDED", orchestrator.run(run_id)["run"]["status"])
+
+
 class ProgramRunTests(OrchestratorTestCase):
     def test_retry_program_keeps_successful_nodes_and_returns_failed_checks_to_model(self):
         from backend.task_api import TaskApi
@@ -621,8 +756,11 @@ class ProgramRunTests(OrchestratorTestCase):
             self.assertEqual("BLOCKED", api.run(run, {})["run"]["status"])
             self.assertEqual(run, api.create_program_run(mock_run)["run"]["run_id"])
             self.assertEqual("SUCCEEDED", api.run(run, {})["run"]["status"])
-        self.assertEqual(["T01", "T02", "T03", "T02", "T03", "T04"], [task["task_id"] for task in model.requests])
-        self.assertIn("包含禁止文本: forbidden", model.requests[3]["previous_check_failure"])
+        self.assertCountEqual(["T01", "T02", "T03"], [task["task_id"] for task in model.requests[:3]])
+        self.assertCountEqual(["T02", "T03"], [task["task_id"] for task in model.requests[3:5]])
+        self.assertEqual("T04", model.requests[-1]["task_id"])
+        retry = next(task for task in model.requests[3:] if task["task_id"] == "T02")
+        self.assertIn("包含禁止文本: forbidden", retry["previous_check_failure"])
         self.assertEqual((f"{run}.exe", b"MZ fixture"), api.download_run_package(run))
 
     def test_program_generation_uses_saved_plan_and_runner_from_mock_service(self):
@@ -1070,6 +1208,22 @@ class BlockingTests(OrchestratorTestCase):
 
 
 class EventContractTests(OrchestratorTestCase):
+    def test_step_and_run_return_only_new_events_when_sequence_has_gaps(self):
+        orchestrator, run = self.loaded_run([make_task("T01"), make_task("T02", depends_on=("T01",))])
+        run_id = run["run_id"]
+        for advance in (orchestrator.step, orchestrator.run):
+            prior_event = self.all_events(run_id)[-1]
+            last_sequence = prior_event["sequence"] + 50
+            self.store.append_run_event({
+                **prior_event,
+                "event_id": f"gap-{last_sequence}",
+                "sequence": last_sequence,
+            })
+            result = advance(run_id)
+            self.assertTrue(result["transitions"])
+            self.assertTrue(all(event["sequence"] > last_sequence for event in result["transitions"]))
+            self.assertEqual(len(self.all_events(run_id)), result["run"]["events_count"])
+
     def _mixed_run(self) -> TaskOrchestrator:
         def executor(request):
             if request["task_id"] == "T03":

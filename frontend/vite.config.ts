@@ -16,6 +16,10 @@ export default defineConfig({
         target: 'http://127.0.0.1:7100',
         changeOrigin: true,
       },
+      '/history-archives': {
+        target: 'http://127.0.0.1:7100',
+        changeOrigin: true,
+      },
       '/ws': {
         target: 'ws://127.0.0.1:7100',
         ws: true,

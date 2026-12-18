@@ -1,25 +1,12 @@
 import { Handle, Position } from '@xyflow/react';
 import type { CSSProperties } from 'react';
-import { statusColors, statusLabels } from '../constants/status';
-import type { TaskStatus } from '../types/task';
+import { statusColors } from '../constants/status';
+import type { Task } from '../types/task';
+import { progressLabel } from '../utils/executionProgress';
+import { Elapsed } from './ExecutionProgress';
 
 export interface TaskNodeData extends Record<string, unknown> {
-  task: {
-    task_id: string;
-    status: TaskStatus;
-    assignee: string;
-    attempt_id: number;
-    retry_count: number;
-    input_snapshot?: string;
-    goal?: string;
-    block_id?: string;
-    priority?: string;
-    duration_seconds?: number | null;
-    blocked_reason?: string | null;
-    node_type?: 'task' | 'decision' | 'checkpoint' | 'join';
-    edge_type?: 'dep' | 'pass' | 'fail' | 'loop';
-    route?: { on?: string; pass?: string[]; fail?: string[] };
-  };
+  task: Task;
 }
 
 const BLOCK_LABELS: Record<string, string> = {
@@ -56,7 +43,7 @@ export function TaskNode({ data, selected }: { data: TaskNodeData; selected?: bo
 
   return (
     <div
-      title={[task.goal, task.blocked_reason].filter(Boolean).join('\n')}
+      title={[task.goal, task.error, task.blocked_reason].filter(Boolean).join('\n')}
       className={classes}
       style={{ '--node-status': color } as CSSProperties}
     >
@@ -67,7 +54,7 @@ export function TaskNode({ data, selected }: { data: TaskNodeData; selected?: bo
       <div className="task-node-heading">
         <strong>{task.task_id}</strong>
         <span className="task-node-status">
-          {statusLabels[task.status]}
+          {progressLabel(task)}
         </span>
       </div>
 
@@ -85,7 +72,8 @@ export function TaskNode({ data, selected }: { data: TaskNodeData; selected?: bo
             retry {task.retry_count}
           </span>
         )}
-        {duration && <span title="耗时">{duration}</span>}
+        {(isRunning || isReviewing) && task.source === 'real' && task.started_at
+          ? <Elapsed start={task.started_at} /> : duration && <span title="耗时">{duration}</span>}
         {task.priority && <span title="优先级">{task.priority}</span>}
         {task.input_snapshot && (
           <span title="输入快照版本" style={{ marginLeft: 'auto', fontFamily: 'monospace' }}>
@@ -97,8 +85,8 @@ export function TaskNode({ data, selected }: { data: TaskNodeData; selected?: bo
       {isFailed && (
         <span className="task-node-error">
           {task.status === 'BLOCKED'
-            ? `⛔ ${task.blocked_reason || '上游失效，暂停放行'}`
-            : '⚠ 需返修'}
+            ? task.blocked_reason?.startsWith('upstream_failed:') ? `受阻于 ${task.blocked_reason.split(':')[1]}` : '查看分支与依赖'
+            : '查看失败原因与处理建议'}
         </span>
       )}
 

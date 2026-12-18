@@ -1,15 +1,16 @@
 /**
  * B05 历史项目页（需求文档第 8 条、验收第 5 条）
  *
- * 读取 /api/runs 与 /api/task-runs，展示历史需求讨论与任务运行记录；
- * 历史操作包括查看与删除已保存的运行。
+ * 展示本机讨论、任务运行与仓库中的归档成果；仅本机运行参与删除操作。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   deleteHistory,
+  listArchivedRuns,
   listDiscussionRuns,
   listTaskRuns,
+  type ArchivedRun,
   type DiscussionRun,
   type HistoryRecordRef,
   type TaskRunSummary,
@@ -19,11 +20,14 @@ import {
   narrativeForDiscussionStatus,
   narrativeForStatus,
 } from '../constants/naturalLanguage';
+import type { StageKey } from '../constants/stages';
 import type { DataSource } from '../types/task';
 
 interface HistoryEntry extends HistoryRecordRef {
   title: string;
 }
+
+type OpenDiscussion = (runId: string, linkedTaskRunId?: string) => void;
 
 function recordKey({ kind, run_id }: HistoryRecordRef): string {
   return `${kind}:${run_id}`;
@@ -32,8 +36,10 @@ function recordKey({ kind, run_id }: HistoryRecordRef): string {
 interface Props {
   apiBase: string;
   source: DataSource;
-  onOpenDiscussion: (runId: string) => void;
+  onOpenDiscussion: OpenDiscussion;
+  onOpenRequirements: OpenDiscussion;
   onOpenRun: (runId: string) => void;
+  onOpenArchive: (archive: ArchivedRun, stage: StageKey) => void;
   onDeleted: (entries: HistoryRecordRef[]) => void;
 }
 
@@ -53,6 +59,7 @@ function SelectAllHistory({ label, selected, total, onChange }: {
       ref={checkbox}
       type="checkbox"
       aria-label={label}
+      disabled={total === 0}
       checked={total > 0 && selected === total}
       onChange={(event) => onChange(event.target.checked)}
     />
@@ -117,10 +124,12 @@ function DeleteHistoryDialog({ entries, busy, errors, onCancel, onConfirm }: {
   );
 }
 
-export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDeleted }: Props) {
+export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRequirements, onOpenRun, onOpenArchive, onDeleted }: Props) {
   const isReal = source === 'real';
   const [discussions, setDiscussions] = useState<DiscussionRun[]>([]);
   const [runs, setRuns] = useState<TaskRunSummary[]>([]);
+  const [archives, setArchives] = useState<ArchivedRun[]>([]);
+  const [archiveError, setArchiveError] = useState('');
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [pending, setPending] = useState<HistoryEntry[]>([]);
@@ -140,6 +149,15 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
     if (!isReal) return undefined;
     const controller = new AbortController();
     let active = true;
+    void listArchivedRuns(apiBase, controller.signal)
+      .then((data) => {
+        if (!active) return;
+        setArchives(data.archives ?? []);
+        setArchiveError('');
+      })
+      .catch((caught: unknown) => {
+        if (active && !controller.signal.aborted) setArchiveError(caught instanceof Error ? caught.message : String(caught));
+      });
     void load(controller.signal)
       .then((data) => {
         if (!active) return;
@@ -156,7 +174,7 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
       active = false;
       controller.abort();
     };
-  }, [isReal, load]);
+  }, [apiBase, isReal, load]);
 
   const discussionEntries = discussions.map((run): HistoryEntry => ({
     kind: 'discussion', run_id: run.run_id, title: run.idea || '需求讨论',
@@ -166,9 +184,18 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
     kind: 'task', run_id: run.run_id,
     title: discussionTitles.get(run.source_discussion_run_id ?? '') || run.plan_title?.trim() || run.project_id || '任务运行',
   }));
+  const taskIds = new Set(taskEntries.map((entry) => entry.run_id));
+  const archivedDiscussions = archives.filter(({ source_discussion_run_id: id }) => id && !discussionTitles.has(id));
+  const archivedTasks = archives.filter(({ run_id: id }) => !taskIds.has(id));
+  const discussionCount = discussions.length + archivedDiscussions.length;
+  const taskCount = runs.length + archivedTasks.length;
   const selectedDiscussions = discussionEntries.filter((entry) => selected.has(recordKey(entry)));
   const selectedTasks = taskEntries.filter((entry) => selected.has(recordKey(entry)));
   const selectedEntries = [...selectedDiscussions, ...selectedTasks];
+
+  const openDiscussion = (runId: string, open: OpenDiscussion) => {
+    open(runId, runs.find((run) => run.source_discussion_run_id === runId)?.run_id);
+  };
 
   const updateSelection = (entries: HistoryRecordRef[], checked: boolean) => {
     setSelected((current) => {
@@ -221,11 +248,12 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
 
       <div className={`source-note ${isReal ? 'real' : 'sim'}`}>
         {isReal
-          ? '真实数据：来自 B02 /api/runs 与 /api/task-runs 的持久化记录。'
-          : '演示数据：历史记录保存在后端数据库中，请切换到「真实接口」查看。'}
+          ? '本机运行记录与仓库成果归档。'
+          : '切换到「真实接口」查看本机运行记录与仓库成果归档。'}
       </div>
 
       {error && <div className="alert error" role="alert">读取历史记录失败：{error}</div>}
+      {archiveError && <div className="alert error" role="alert">读取成果归档失败：{archiveError}</div>}
       {notice && <div className="alert success-alert" role="status">{notice}</div>}
       {pending.length > 0 && (
         <DeleteHistoryDialog
@@ -239,8 +267,8 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
 
       {!isReal ? (
         <div className="stage-card">
-          <h3>为什么这里没有列表</h3>
-          <p>本地快照只有若干任务运行结果，没有完整的历史项目记录。切换到「真实接口」即可看到后端持久化的全部历史。</p>
+          <h3>当前为模拟推演</h3>
+          <p>切换到「真实接口」即可查看历史项目。</p>
         </div>
       ) : (
         <>
@@ -252,8 +280,8 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
             </div>
           )}
           <section className="requirement-section">
-            <h3>历史需求讨论（{discussions.length}）</h3>
-            {discussions.length === 0 ? (
+            <h3>历史需求讨论（{discussionCount}）</h3>
+            {discussionCount === 0 ? (
               <p className="empty-state">暂无历史讨论</p>
             ) : (
               <div className="table-wrap">
@@ -262,7 +290,7 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
                     <tr>
                       <th className="history-select">
                         <SelectAllHistory
-                          label="全选历史需求讨论"
+                          label="全选本机历史需求讨论"
                           selected={selectedDiscussions.length}
                           total={discussionEntries.length}
                           onChange={(checked) => updateSelection(discussionEntries, checked)}
@@ -272,6 +300,22 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
                     </tr>
                   </thead>
                   <tbody>
+                    {archivedDiscussions.map((archive) => (
+                      <tr key={archive.process_url}>
+                        <td className="history-select" />
+                        <td><span className="id-text">{archive.source_discussion_run_id}</span></td>
+                        <td>{archive.title}</td>
+                        <td><span className="badge neutral">归档</span></td>
+                        <td>—</td>
+                        <td>—</td>
+                        <td>
+                          <div className="history-actions">
+                            <button type="button" className="text-link" onClick={() => onOpenArchive(archive, 'roundtable')}>查看讨论过程</button>
+                            <button type="button" className="text-link" onClick={() => onOpenArchive(archive, 'requirements')}>查看需求与方案</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                     {discussions.map((run, index) => (
                       <tr key={run.run_id}>
                         <td className="history-select">
@@ -289,7 +333,8 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
                         <td>{run.updated_at ?? '—'}</td>
                         <td>
                           <div className="history-actions">
-                            <button type="button" className="text-link" onClick={() => onOpenDiscussion(run.run_id)}>查看需求与方案</button>
+                            <button type="button" className="text-link" onClick={() => openDiscussion(run.run_id, onOpenDiscussion)}>查看过程与对话</button>
+                            <button type="button" className="text-link" onClick={() => openDiscussion(run.run_id, onOpenRequirements)}>查看需求与方案</button>
                             <button
                               type="button"
                               className="text-link history-delete"
@@ -307,8 +352,8 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
           </section>
 
           <section className="requirement-section">
-            <h3>历史任务运行（{runs.length}）</h3>
-            {runs.length === 0 ? (
+            <h3>历史任务运行（{taskCount}）</h3>
+            {taskCount === 0 ? (
               <p className="empty-state">暂无任务运行</p>
             ) : (
               <div className="table-wrap">
@@ -317,7 +362,7 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
                     <tr>
                       <th className="history-select">
                         <SelectAllHistory
-                          label="全选历史任务运行"
+                          label="全选本机历史任务运行"
                           selected={selectedTasks.length}
                           total={taskEntries.length}
                           onChange={(checked) => updateSelection(taskEntries, checked)}
@@ -327,6 +372,22 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
                     </tr>
                   </thead>
                   <tbody>
+                    {archivedTasks.map((archive) => (
+                      <tr key={archive.process_url}>
+                        <td className="history-select" />
+                        <td><span className="id-text">{archive.run_id}</span></td>
+                        <td>{archive.title}</td>
+                        <td><span className="badge neutral">归档</span></td>
+                        <td>—</td>
+                        <td>—</td>
+                        <td>
+                          <div className="history-actions">
+                            <button type="button" className="text-link" onClick={() => onOpenArchive(archive, 'orchestrate')}>查看执行结果</button>
+                            <button type="button" className="text-link" onClick={() => onOpenArchive(archive, 'delivery')}>查看交付成果</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                     {runs.map((run, index) => (
                       <tr key={run.run_id}>
                         <td className="history-select">

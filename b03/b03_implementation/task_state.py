@@ -475,6 +475,7 @@ class TaskStateStore:
                     "finished_at": row["finished_at"],
                     "reason": row["reason"],
                     "candidate_commit": row["candidate_commit"],
+                    "progress": (json.loads(row["result_json"]) or {}).get("progress", []) if row["result_json"] else [],
                 }
                 for row in rows
             ]
@@ -546,19 +547,33 @@ class TaskStateStore:
         *,
         after_sequence: int | None = None,
         limit: int = 500,
+        event_type: str | None = None,
     ) -> list[dict[str, Any]]:
+        clauses = ["run_id=?"]
+        parameters: list[str | int] = [run_id]
+        if after_sequence is not None:
+            clauses.append("sequence>?")
+            parameters.append(after_sequence)
+        if event_type is not None:
+            clauses.append("event_type=?")
+            parameters.append(event_type)
+        parameters.append(limit)
         with self._connect() as conn:
-            if after_sequence is None:
-                rows = conn.execute(
-                    "SELECT * FROM task_run_events WHERE run_id=? ORDER BY sequence LIMIT ?",
-                    (run_id, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM task_run_events WHERE run_id=? AND sequence>? ORDER BY sequence LIMIT ?",
-                    (run_id, after_sequence, limit),
-                ).fetchall()
+            rows = conn.execute(
+                f"SELECT * FROM task_run_events WHERE {' AND '.join(clauses)} ORDER BY sequence LIMIT ?",
+                parameters,
+            ).fetchall()
             return [self._event_row(row) for row in rows]
+
+    def last_run_event_sequence(self, run_id: str) -> int:
+        with self._connect() as conn:
+            return conn.execute(
+                "SELECT COALESCE(MAX(sequence), 0) FROM task_run_events WHERE run_id=?", (run_id,)
+            ).fetchone()[0]
+
+    def count_run_events(self, run_id: str) -> int:
+        with self._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM task_run_events WHERE run_id=?", (run_id,)).fetchone()[0]
 
     # ---------- 检查点 / 断点恢复 ----------
 
@@ -582,7 +597,6 @@ class TaskStateStore:
         if run is None:
             raise NotFound(run_id)
         tasks = self.list_task_states(run_id)
-        events = self.list_run_events(run_id, limit=1_000_000)
         artifacts: dict[str, list[dict[str, Any]]] = {}
         for task in tasks:
             if task["artifacts"]:
@@ -593,7 +607,7 @@ class TaskStateStore:
             "plan_version": run["plan_version"],
             "input_snapshot": run["input_snapshot"],
             "status": run["status"],
-            "last_event_sequence": events[-1]["sequence"] if events else 0,
+            "last_event_sequence": self.last_run_event_sequence(run_id),
             "task_states": {
                 task["task_id"]: {
                     "state": task["state"],

@@ -8,6 +8,7 @@ import type { Task, TaskStatus } from '../types/task';
 import { TaskNode } from './TaskNode';
 
 const nodeTypes = { taskNode: TaskNode };
+const fitOptions = { padding: 0.18, maxZoom: 1 };
 
 interface Props {
   tasks: Task[];
@@ -72,7 +73,25 @@ export function TaskGraph({ tasks: draft, runId, selectedId, editingDisabled, on
   const [newDeps, setNewDeps] = useState('');
   const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const flow = useRef<ReactFlowInstance | null>(null);
+  const canvas = useRef<HTMLDivElement>(null);
+  const userMoved = useRef(false);
   const setFlow = useCallback((instance: ReactFlowInstance) => { flow.current = instance; }, []);
+  useEffect(() => {
+    if (!canvas.current) return;
+    // 进度条、故障提示和详情面板会改变画布大小。手动移动视图后保留用户的位置。
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!userMoved.current) void flow.current?.fitView(fitOptions);
+      });
+    });
+    observer.observe(canvas.current);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, []);
   useEffect(() => {
     if (!toast) return undefined;
     const timer = window.setTimeout(() => setToast(null), 2600);
@@ -225,13 +244,15 @@ export function TaskGraph({ tasks: draft, runId, selectedId, editingDisabled, on
           </span>
         )}
       </div>
-      <div style={{ flex: 1, minHeight: 0 }} onFocusCapture={revealFocusedEdge}>
+      <div ref={canvas} style={{ flex: 1, minHeight: 0 }} onFocusCapture={revealFocusedEdge}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
           nodesConnectable={!editingDisabled}
           deleteKeyCode={editingDisabled ? null : undefined}
           onInit={setFlow}
+          onMoveStart={(event) => { if (event) userMoved.current = true; }}
+          onNodeDragStart={() => { userMoved.current = true; }}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onEdgesDelete={editingDisabled ? undefined : (removed) => {
@@ -250,7 +271,8 @@ export function TaskGraph({ tasks: draft, runId, selectedId, editingDisabled, on
           onPaneClick={() => setContextMenu(null)}
           nodeTypes={nodeTypes}
           fitView
-          fitViewOptions={{ padding: 0.15 }}
+          minZoom={0.2}
+          fitViewOptions={fitOptions}
           proOptions={{ hideAttribution: true }}
           onNodeClick={(_, node) => {
             const clicked = draft.find((t) => t.task_id === node.id);
@@ -259,7 +281,8 @@ export function TaskGraph({ tasks: draft, runId, selectedId, editingDisabled, on
         >
           <Background gap={18} size={1} color="var(--border)" />
           <Controls showInteractive={false} />
-          <MiniMap
+          {nodes.length > 5 && <MiniMap
+            style={{ width: 130, height: 86 }}
             pannable
             zoomable
             nodeColor={(node) => {
@@ -267,7 +290,7 @@ export function TaskGraph({ tasks: draft, runId, selectedId, editingDisabled, on
               return status ? statusColors[status] : 'var(--border-strong)';
             }}
             className="plan-minimap"
-          />
+          />}
         </ReactFlow>
       </div>
       {contextMenu && !editingDisabled && (

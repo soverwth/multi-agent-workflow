@@ -6,12 +6,11 @@
  *
  * 对应后端（docs/TASK_ORCHESTRATION.md §3）：
  *   GET /api/task-runs/{run_id}      → 运行快照
- *   GET /api/task-runs/{run_id}/dag  → DAG 视图
  *   GET /api/task-runs/{run_id}/events → 事件流
  */
 
 import { normalizeStatus } from '../constants/status';
-import type { DataSource, Task, TaskStatus, TestEvidence } from '../types/task';
+import type { DataSource, Task, TaskPhase, TaskStatus, TestEvidence } from '../types/task';
 import { taskContentKeys, taskFieldMatches } from '../utils/taskPlanFields';
 
 export type TaskExecutionMode = 'mock' | 'runner' | 'mixed' | 'unknown';
@@ -43,32 +42,6 @@ export interface RunSnapshot {
   topological_order: string[];
   deliverable_url?: string;
   delivery_package?: DeliveryPackage;
-}
-
-export interface DagNode {
-  id: string;
-  label: string;
-  goal?: string;
-  block_id?: string;
-  role_id?: string;
-  state: string;
-  priority?: string;
-  attempt_id?: number;
-  retry_count?: number;
-  duration_seconds?: number | null;
-  blocked_reason?: string | null;
-  acceptance?: string[];
-  required_test_ids?: string[];
-  candidate_commit?: string | null;
-}
-
-export interface DagPayload {
-  run_id: string;
-  plan_version: string;
-  nodes: DagNode[];
-  edges: { from: string; to: string; revalidation?: boolean }[];
-  counts: Record<string, number>;
-  topological_order: string[];
 }
 
 export interface RunEvent {
@@ -138,7 +111,6 @@ export interface TaskApiResult {
     deliverable_url?: string;
     delivery_package?: DeliveryPackage;
   };
-  dag: DagPayload;
   events: RunEvent[];
 }
 
@@ -148,6 +120,12 @@ function asStringArray(value: unknown): string[] {
 
 function asNumber(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function phases(raw: unknown): TaskPhase[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item) => item && typeof item.phase === 'string'
+    && typeof item.started_at === 'string' && Number.isFinite(Date.parse(item.started_at)));
 }
 
 function taskEvidence(raw: Record<string, unknown>): TestEvidence[] {
@@ -161,7 +139,8 @@ function taskEvidence(raw: Record<string, unknown>): TestEvidence[] {
     return [{
       case_id: result.test_id,
       passed: result.status === 'PASS',
-      detail: typeof result.log_sha256 === 'string' ? `日志哈希 ${result.log_sha256}` : '',
+      detail: [typeof result.detail === 'string' && result.detail,
+        typeof result.log_sha256 === 'string' && `日志哈希 ${result.log_sha256}`].filter(Boolean).join(' · '),
     }];
   });
 }
@@ -185,6 +164,10 @@ export function mapSnapshotTask(raw: Record<string, unknown>, source: DataSource
     input_snapshot: String(raw.input_snapshot ?? ''),
     attempt_id: asNumber(raw.attempt_id),
     retry_count: asNumber(raw.retry_count),
+    retry_budget: asNumber(raw.retry_budget),
+    progress: Array.isArray(raw.progress) ? phases(raw.progress) : undefined,
+    can_recover: raw.can_recover === true,
+    can_retry_program: raw.can_retry_program === true,
     write_scope: asStringArray(raw.write_scope),
     outputs: artifacts.map((item) => {
       const artifact = item as Record<string, unknown>;
@@ -217,6 +200,7 @@ export function mapSnapshotTask(raw: Record<string, unknown>, source: DataSource
         finished_at: attempt.finished_at ? String(attempt.finished_at) : null,
         result: result as 'success' | 'failure' | 'running',
         note: attempt.reason ? String(attempt.reason) : undefined,
+        progress: phases(attempt.progress),
       };
     }),
     blocked_reason: raw.blocked_reason ? String(raw.blocked_reason) : null,
@@ -452,10 +436,18 @@ export async function controlTaskRun(
   config: TaskApiConfig,
   action: 'step' | 'run',
   maxSteps = 200,
+  signal?: AbortSignal,
+  maxParallel: 1 | 2 = 2,
 ): Promise<void> {
   const base = config.baseUrl.replace(/\/+$/, '');
   const runId = encodeURIComponent(config.runId);
-  await postJson(`${base}/api/task-runs/${runId}/${action}`, action === 'run' ? { max_steps: maxSteps } : {});
+  await postJson(`${base}/api/task-runs/${runId}/${action}`,
+    action === 'run' ? { max_steps: maxSteps, max_parallel: maxParallel } : {}, signal);
+}
+
+export async function recoverTask(config: TaskApiConfig, taskId: string, signal: AbortSignal): Promise<void> {
+  const base = config.baseUrl.replace(/\/+$/, '');
+  await postJson(`${base}/api/task-runs/${encodeURIComponent(config.runId)}/recover`, { task_id: taskId }, signal);
 }
 
 export function createProgramRun(config: TaskApiConfig): Promise<{ run: Pick<RunSnapshot, 'run_id' | 'status'> }> {
@@ -502,12 +494,13 @@ export async function fetchRunEvents(
  * B02 的响应形如 `{"replay": {...}}`，这里统一解包，避免调用方误读顶层字段
  * （曾因未解包导致回放校验永远被判为不一致）。
  */
-export async function replayTaskRun(config: TaskApiConfig): Promise<Record<string, unknown>> {
+export async function replayTaskRun(config: TaskApiConfig, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const base = config.baseUrl.replace(/\/+$/, '');
   const runId = encodeURIComponent(config.runId);
   const response = await postJson<{ replay?: Record<string, unknown> }>(
     `${base}/api/task-runs/${runId}/replay`,
     {},
+    signal,
   );
   return response.replay ?? response;
 }
@@ -517,17 +510,18 @@ export async function replayTaskRun(config: TaskApiConfig): Promise<Record<strin
  *
  * B02 的响应形如 `{"restore": {...}}`，同样在此解包。
  */
-export async function restoreTaskRun(config: TaskApiConfig): Promise<Record<string, unknown>> {
+export async function restoreTaskRun(config: TaskApiConfig, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const base = config.baseUrl.replace(/\/+$/, '');
   const runId = encodeURIComponent(config.runId);
   const response = await fetchJson<{ restore?: Record<string, unknown> }>(
     `${base}/api/task-runs/${runId}/restore`,
+    signal,
   );
   return response.restore ?? response;
 }
 
 /**
- * 拉取一个任务运行的真实快照 + DAG + 事件。
+ * 拉取任务快照与事件。工作台直接用快照中的依赖绘图。
  *
  * `afterSequence` 未提供时做全量加载；提供时只增量拉取该序号之后的事件。
  */
@@ -538,9 +532,8 @@ export async function fetchTaskRun(
 ): Promise<TaskApiResult> {
   const base = config.baseUrl.replace(/\/+$/, '');
   const runId = encodeURIComponent(config.runId);
-  const [snapshotResponse, dagResponse, eventsResponse] = await Promise.all([
+  const [snapshotResponse, eventsResponse] = await Promise.all([
     fetchJson<{ run: RunSnapshot }>(`${base}/api/task-runs/${runId}`, signal),
-    fetchJson<{ dag: DagPayload }>(`${base}/api/task-runs/${runId}/dag`, signal),
     afterSequence === undefined
       ? fetchJson<{ events: RunEvent[] }>(`${base}/api/task-runs/${runId}/events?limit=5000`, signal)
       : fetchRunEvents(config, afterSequence, signal),
@@ -576,7 +569,6 @@ export async function fetchTaskRun(
         url: /^https?:\/\//i.test(base) ? new URL(run.delivery_package.url, base).href : run.delivery_package.url,
       },
     },
-    dag: dagResponse.dag,
     events: eventsResponse.events ?? [],
   };
 }

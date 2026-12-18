@@ -1,10 +1,20 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ConversationMessage, DiscussionMessageReceipt, DiscussionMessageRequest, DiscussionRun, RoundtableAction } from '../api/workbenchApi';
 import { narrativeForDiscussionStage, narrativeForDiscussionStatus } from '../constants/naturalLanguage';
-import { canReconsiderDiscussion, DISCUSSION_PHASES, isAwaitingObjectionReview, SEATS, phaseIndexForStage } from '../constants/discussion';
+import {
+  canReconsiderDiscussion, DISCUSSION_PHASES, DISCUSSION_STANCE_LABELS, isAtDiscussionConfirmation,
+  isAwaitingObjectionReview, isAwaitingProposalRevision, ROUNDTABLE_ACTION_LABELS, SEATS, phaseIndexForStage,
+} from '../constants/discussion';
+import { DiscussionCheckpoint } from './DiscussionCheckpoint';
+import { DiscussionHistory } from './DiscussionHistory';
+import { discussionDecision } from '../utils/discussionFlow';
 
 interface Props {
   discussion: DiscussionRun | null;
+  runId: string;
+  initialView: 'live' | 'history';
+  readError: string;
+  messageError: string;
   designSpec: Record<string, unknown> | null;
   chatDraft: string;
   onChatDraftChange: (value: string) => void;
@@ -12,27 +22,26 @@ interface Props {
   onSend: (runId: string, request: DiscussionMessageRequest) => Promise<DiscussionMessageReceipt>;
   onStep: () => void;
   onContinue: () => void;
+  automatic: boolean;
+  onStopAuto: () => void;
+  onApprove: () => void;
+  onPause: () => void;
   onRecover: () => void;
+  onConfirm: () => void;
+  onResume: () => void;
   stepping: boolean;
   stepError: string;
   onOpenRequirements: () => void;
   onOpenDiscussion: () => void;
 }
 
-const ACTION_LABELS: Record<RoundtableAction, string> = {
-  call_on: '点名发言',
-  follow_up: '追问观点',
-  demand_evidence: '要求举证',
-  debate: '让两位 Agent 辩论',
-};
-const ACTIONS = Object.keys(ACTION_LABELS) as RoundtableAction[];
+const ACTIONS = Object.keys(ROUNDTABLE_ACTION_LABELS) as RoundtableAction[];
 const ACTION_PROMPTS: Record<RoundtableAction, string> = {
   call_on: '请补充你的观点。',
   follow_up: '请给出可检验的证据和例子。',
   demand_evidence: '请说明这个判断的证据来源。',
   debate: '请针对当前方案的分歧展开讨论。',
 };
-const STANCE_LABEL: Record<string, string> = { Agree: '赞同', Disagree: '反对', Conditional: '有条件赞同', Pending: '待表态' };
 const FINISHED = new Set(['COMPLETED', 'STOPPED', 'BLOCKED']);
 
 const EXECUTION_STAGES = new Set([
@@ -41,8 +50,10 @@ const EXECUTION_STAGES = new Set([
 ]);
 
 export function RoundTableView({
-  discussion, designSpec, chatDraft, onChatDraftChange, messages, onSend, onStep, onContinue, onRecover, stepping, stepError, onOpenRequirements, onOpenDiscussion,
+  discussion, runId, initialView, readError, messageError, designSpec, chatDraft, onChatDraftChange, messages,
+  onSend, onStep, onContinue, automatic, onStopAuto, onApprove, onPause, onRecover, onConfirm, onResume, stepping, stepError, onOpenRequirements, onOpenDiscussion,
 }: Props) {
+  const [view, setView] = useState(initialView);
   const [draftAction, setAction] = useState<RoundtableAction | null>(null);
   const [target, setTarget] = useState('');
   const [opponent, setOpponent] = useState('');
@@ -61,18 +72,18 @@ export function RoundTableView({
   const openQuestions = discussion?.blackboard?.open_questions ?? [];
   const requirementCount = discussion?.blackboard?.r1?.requirements.length
     ?? discussion?.blackboard?.requirements_draft?.requirements?.length ?? 0;
-  const hasOpenObjections = objections.some((item) => item.status === 'open');
   const reviewItems = objections.filter((item) => item.status === 'open' || item.guidance).sort((left, right) => (
     Number(right.status === 'open') - Number(left.status === 'open') || Number(right.severity === 'high') - Number(left.severity === 'high')
   ));
-  const awaitingReview = isAwaitingObjectionReview(discussion);
+  const proposalReview = isAwaitingProposalRevision(discussion);
+  const awaitingReview = isAwaitingObjectionReview(discussion) || proposalReview;
   const canReconsider = canReconsiderDiscussion(discussion, messages);
-  const scopeStopped = discussion?.events?.[discussion.events.length - 1]?.type === 'DISCUSSION_SCOPE_STOPPED';
+  const atConfirmPoint = isAtDiscussionConfirmation(discussion);
   const canRetry = discussion?.scenario === 'normal' && discussion.status === 'BLOCKED';
   const canResumeCritique = canRetry && discussion.stage === 'CRITIQUE';
-  const canContinueWithGuidance = discussion?.scenario === 'normal' && discussion.status === 'READY'
-    && discussion.stage === 'EVALUATE' && hasOpenObjections;
-  const active = Boolean(discussion && !FINISHED.has(discussion.status));
+  const decision = discussion && discussionDecision(discussion);
+  const canAdvance = discussion?.status === 'READY' && !atConfirmPoint && !decision;
+  const active = Boolean(discussion && !FINISHED.has(discussion.status) && discussion.status !== 'WAITING_HUMAN' && !atConfirmPoint);
   const canWrite = active || awaitingReview;
   const action = active ? draftAction : null;
   const allowsReference = action === 'follow_up' || action === 'demand_evidence';
@@ -94,35 +105,7 @@ export function RoundTableView({
   useEffect(() => {
     const node = logRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [claims.length, objections.length, messages.length, discussion?.events?.length]);
-
-  const nextStep = !discussion
-    ? {
-        title: '还没有讨论项目',
-        body: '先到「项目主理人」提交一个想法，四位评审会在这里展开讨论。',
-        cta: '去提交想法',
-        action: onOpenDiscussion,
-      }
-    : discussion.blackboard?.r1
-      ? {
-          title: '需求文档已生成',
-          body: '可以查看当前需求版本，或由此生成任务计划。',
-          cta: '查看需求与方案',
-          action: onOpenRequirements,
-        }
-      : discussion.stage === 'HUMAN_CONFIRMATION'
-        ? {
-            title: '评审准备就绪',
-            body: '四位评审已经就位，去「项目主理人」点击「评审达成一致」，即可生成需求定稿。',
-            cta: '去项目主理人',
-            action: onOpenDiscussion,
-          }
-        : active ? {
-            title: '讨论进行中',
-            body: '可以在下方补充想法，也可以回到「项目主理人」连续推进讨论。',
-            cta: '去项目主理人',
-            action: onOpenDiscussion,
-          } : null;
+  }, [claims.length, objections.length, messages.length, discussion?.events?.length, view]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -150,38 +133,68 @@ export function RoundTableView({
     <>
       <div className="page-head">
         <div className="page-head-text">
-          <h2>需求讨论 · 见证想法变成需求</h2>
-          <p>
-            四位评审按 A—H 依次推进：先各自提出观点，再互相质疑、收敛成方案，最后由他们互相确认。
-            你可以随时补充想法或点名追问——讨论不会因为等你而停下。
-          </p>
+          <h2>需求讨论</h2>
+          {discussion && view === 'live' && <p>{discussion.idea}</p>}
         </div>
         <div className="page-head-actions">
           <span className={`badge ${discussion ? 'info' : 'neutral'}`} title={discussion?.run_id}>
             <i />
             {discussion ? narrativeForDiscussionStatus(discussion.status) : '尚未创建讨论运行'}
           </span>
-          <button
-            type="button"
-            className="btn"
-            onClick={onStep}
-            disabled={discussion?.status !== 'READY' || discussion.stage === 'HUMAN_CONFIRMATION' || stepping}
-          >
-            {stepping ? '正在推进…' : '推进一阶段'}
-          </button>
-          {canContinueWithGuidance && (
-            <button type="button" className="btn primary" disabled={stepping || sending} onClick={onContinue}>让 Agent 拟方案并继续</button>
+          {view === 'live' && automatic && (
+            <button type="button" className="btn" onClick={onStopAuto}>暂停自动推进</button>
           )}
-          {(canReconsider || canRetry) && (
+          {view === 'live' && canAdvance && !automatic && (
+            <>
+              <button type="button" className="btn" disabled={stepping || sending} onClick={onStep}>推进一阶段</button>
+              <button type="button" className="btn primary" disabled={stepping || sending} onClick={onContinue}>
+                自动推进
+              </button>
+            </>
+          )}
+          {view === 'live' && (canReconsider || canRetry) && (
             <button type="button" className="btn primary" disabled={stepping} onClick={onRecover}>
               {stepping && '处理中…'}
-              {!stepping && (canResumeCritique ? '恢复评审并继续' : canRetry ? '重试并继续' : '让 Agent 拟方案并复议')}
+              {!stepping && (canResumeCritique ? '恢复评审并继续' : canRetry ? '重试并继续' : proposalReview ? '修订方案并复审' : '让 Agent 拟方案并复议')}
             </button>
           )}
+          {view === 'live' && atConfirmPoint && <button type="button" className="btn primary" disabled={stepping} onClick={onConfirm}>发起评审确认</button>}
+          {view === 'live' && discussion?.status === 'PAUSED' && <button type="button" className="btn primary" disabled={stepping} onClick={onResume}>恢复讨论</button>}
           <button type="button" className="btn" onClick={onOpenRequirements}>查看需求与方案 →</button>
         </div>
       </div>
 
+      {discussion && (
+        <div className="btn-row discussion-view-switch" role="group" aria-label="讨论视图">
+          <button type="button" className={`btn${view === 'live' ? ' primary' : ''}`} aria-pressed={view === 'live'} onClick={() => setView('live')}>当前进度与待办</button>
+          <button type="button" className={`btn${view === 'history' ? ' primary' : ''}`} aria-pressed={view === 'history'} onClick={() => setView('history')}>过程与对话</button>
+        </div>
+      )}
+      {readError && <p className="alert error" role="alert">讨论进度读取失败。{readError}</p>}
+      {messageError && <p className="alert error" role="alert">对话读取失败。{messageError}</p>}
+      {stepError && <p className="alert error" role="alert">{stepError}</p>}
+      {!discussion && runId && !readError && <p className="empty-state" role="status">正在加载讨论记录…</p>}
+      {!discussion && !runId && (
+        <div className="roundtable-guide">
+          <p>到「项目主理人」提交想法后，四位评审会在这里展开讨论。</p>
+          <button type="button" className="btn" onClick={onOpenDiscussion}>去提交想法</button>
+        </div>
+      )}
+      {discussion && view === 'history' && <DiscussionHistory run={discussion} messages={messages} />}
+      {view === 'live' && <>
+      {discussion && (
+        <DiscussionCheckpoint
+          run={discussion}
+          messages={messages}
+          busy={stepping}
+          automatic={automatic}
+          onApprove={onApprove}
+          onPause={onPause}
+          sending={sending}
+          canReconsider={canReconsider}
+          onSend={(text) => onSend(discussion.run_id, { text })}
+        />
+      )}
       <div className="phase-rail" aria-label="讨论八阶段进度">
         {DISCUSSION_PHASES.map((item, index) => {
           const state = index < phase.done ? 'done' : index === phase.current && phase.current < DISCUSSION_PHASES.length ? 'active' : '';
@@ -203,29 +216,6 @@ export function RoundTableView({
         <div className="metric"><span>评审进度</span><em>{signoffs.length} / {SEATS.length}</em></div>
       </div>
 
-      {nextStep && <div className="roundtable-guide">
-        <div>
-          <strong>{nextStep.title}</strong>
-          <p>{nextStep.body}</p>
-        </div>
-        <button type="button" className="btn" onClick={nextStep.action}>{nextStep.cta}</button>
-      </div>}
-
-      {stepError && <p className="alert error" role="alert">{stepError}</p>}
-      {discussion?.status === 'BLOCKED' && discussion.failure?.message && (
-        <p className="alert blocked">
-          当前阶段出错。{discussion.failure.message}
-          {canResumeCritique && '恢复会沿用本轮已有的有效评审结果，从中断处继续。'}
-        </p>
-      )}
-      {awaitingReview && (
-        <p className="alert blocked">
-          {scopeStopped ? '未能整合出统一的首版方案，继续批判无法收敛。' : '仍有异议需要处理。'}
-          {canReconsider
-            ? (scopeStopped ? '可以请 Agent 重新整合首版方案并复议。' : '可以请 Agent 整合首版方案并复议。')
-            : '补充首版必须保留的功能、可暂缓的范围或已有证据，发送后可继续复议。'}
-        </p>
-      )}
       <div className="roundtable">
         <section className="card">
           <div className="card-head">
@@ -245,7 +235,7 @@ export function RoundTableView({
                   <span className="seat-avatar" style={{ background: seat.color }}>{seat.name.slice(0, 1)}</span>
                   <b>{seat.name}</b>
                   <span className={`badge ${stanceClass === 'agree' ? 'ready' : stanceClass === 'disagree' ? 'real offline' : stanceClass === 'conditional' ? 'local' : 'neutral'}`}>
-                    {STANCE_LABEL[stanceKey] ?? stanceKey}
+                    {DISCUSSION_STANCE_LABELS[stanceKey] ?? stanceKey}
                   </span>
                 </div>
               );
@@ -288,7 +278,7 @@ export function RoundTableView({
                 <div className="chat-msg">
                   <span className="chat-msg-avatar chat-user-avatar" aria-hidden="true">用</span>
                   <div className="chat-msg-body">
-                    <b>用户 · {message.action && (message.action !== 'follow_up' || message.target_role) ? ACTION_LABELS[message.action] : '插话'}</b>
+                    <b>{message.kind === 'agent_reply' ? message.role : `用户 · ${message.action && (message.action !== 'follow_up' || message.target_role) ? ROUNDTABLE_ACTION_LABELS[message.action] : '插话'}`}</b>
                     {message.target_role && <div className="muted">{message.target_role}{message.opponent_role ? ` ↔ ${message.opponent_role}` : ''}{message.ref_id ? ` · ${message.ref_id}` : ''}</div>}
                     <div>{message.content}</div>
                     <span className={`badge ${message.consumed_at ? 'ready' : 'local'}`}>
@@ -318,7 +308,7 @@ export function RoundTableView({
               {ACTIONS.map((item) => (
                 <button key={item} type="button" className={`btn sm${action === item ? ' primary' : ''}`}
                   disabled={!active || sending} aria-pressed={action === item} onClick={() => setAction(item)}>
-                  {ACTION_LABELS[item]}
+                  {ROUNDTABLE_ACTION_LABELS[item]}
                 </button>
               ))}
             </div>
@@ -362,7 +352,7 @@ export function RoundTableView({
             </div>
             {receipt && <p className="roundtable-receipt" role="status">{receipt}</p>}
             {sendError && <p className="alert error" role="alert">{sendError}</p>}
-            {discussion && !canWrite && <p className="composer-hint">讨论已停止，可查看历史消息。</p>}
+            {discussion && !canWrite && <p className="composer-hint">可在「过程与对话」查看已保存的发言。</p>}
           </form>
         </section>
 
@@ -430,11 +420,6 @@ export function RoundTableView({
               <dt>不同意见 / 已回应</dt><dd>{objections.length} / {objections.filter((item) => item.response).length}</dd>
               <dt>待定问题</dt><dd>{openQuestions.length} 个</dd>
             </dl>
-            {openQuestions.length > 0 && (
-              <ul className="plain-list" style={{ fontSize: 12.5, lineHeight: 1.8, marginTop: 8 }}>
-                {openQuestions.map((item, index) => <li key={index}>{item}</li>)}
-              </ul>
-            )}
           </section>
 
           <section className="card card-pad">
@@ -451,6 +436,7 @@ export function RoundTableView({
           </section>
         </aside>
       </div>
+      </>}
     </>
   );
 }

@@ -7,6 +7,7 @@
 
 import { useMemo } from 'react';
 import { statusColors, statusLabels } from '../constants/status';
+import { progressLabel } from '../utils/executionProgress';
 import type { Task } from '../types/task';
 import { buildTimeline, taskDurationMs } from '../utils/timeline';
 
@@ -64,7 +65,7 @@ export function TimelineView({ tasks, selectedId, onSelect }: Props) {
                 key={row.task.task_id}
                 className={`timeline-row${isSelected ? ' selected' : ''}`}
                 onClick={() => onSelect?.(row.task)}
-                title={`${row.task.task_id} · ${statusLabels[row.task.status]} · ${(taskDurationMs(row.task) / 1000).toFixed(2)}s${row.timed ? '' : '（估算位置）'}`}
+                title={`${row.task.task_id} · ${progressLabel(row.task)} · ${(taskDurationMs(row.task) / 1000).toFixed(2)}s${row.timed ? '' : '（估算位置）'}`}
               >
                 <span className="timeline-row-label">
                   <b>{row.task.task_id}</b>
@@ -84,7 +85,7 @@ export function TimelineView({ tasks, selectedId, onSelect }: Props) {
                       background: statusColors[row.task.status] ?? statusColors.PENDING,
                     }}
                   >
-                    <span>{statusLabels[row.task.status]}</span>
+                    <span>{progressLabel(row.task)}</span>
                   </span>
                 </span>
               </button>

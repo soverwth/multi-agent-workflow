@@ -33,17 +33,18 @@ interface Props {
   apiBase: string;
   source: DataSource;
   currentProject: CurrentProject | null;
-  simulationProjects: CurrentProject[];
+  simulationProjects: (CurrentProject & { scenarioKey: string })[];
   selectedRunId: string;
   modelSettings: ReactNode;
+  onOpenSimulation: (key: string) => void;
   onOpenRun: (runId: string) => void;
-  onOpenDiscussion: (runId: string) => void;
+  onOpenDiscussion: (runId: string, linkedTaskRunId?: string) => void;
   onCreate: (payload: {
     idea: string;
     constraints: string;
     scenario: string;
     max_rounds: number;
-  }) => Promise<void>;
+  }, automatic: boolean) => Promise<void>;
 }
 
 const SCENARIOS = [
@@ -60,6 +61,7 @@ export function ProjectOverview({
   simulationProjects,
   selectedRunId,
   modelSettings,
+  onOpenSimulation,
   onOpenRun,
   onOpenDiscussion,
   onCreate,
@@ -71,6 +73,7 @@ export function ProjectOverview({
   const [idea, setIdea] = useState('');
   const [constraints, setConstraints] = useState('');
   const [scenario, setScenario] = useState('normal');
+  const [automatic, setAutomatic] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
   const loadProjects = useCallback(async (signal?: AbortSignal) => {
@@ -116,7 +119,7 @@ export function ProjectOverview({
         constraints: constraints.trim(),
         scenario,
         max_rounds: 2,
-      });
+      }, automatic);
       setIdea('');
       setConstraints('');
       applyProjects(await loadProjects());
@@ -125,9 +128,10 @@ export function ProjectOverview({
     } finally {
       setSubmitting(false);
     }
-  }, [applyProjects, constraints, idea, loadProjects, onCreate, scenario, submitting]);
+  }, [applyProjects, automatic, constraints, idea, loadProjects, onCreate, scenario, submitting]);
 
   const percent = currentProject ? progressPercent(currentProject.completed, currentProject.total) : 0;
+  const discussionIdeas = new Map(discussions.map((run) => [run.run_id, run.idea]));
 
   return (
     <div className="stage-panel">
@@ -154,7 +158,7 @@ export function ProjectOverview({
       <div className="project-create-card">
         <div>
           <h3>创建新项目</h3>
-          <p>提交项目想法后，由 B02 讨论服务创建真实讨论运行；后续需求分析与确认在「项目主理人」阶段查看。</p>
+          <p>默认自动推进需求讨论，遇到关键取舍或即将定稿时会询问你。启用模型后会调用已配置的接口。</p>
         </div>
         <label className="field-label" htmlFor="project-idea">项目想法</label>
         <textarea
@@ -175,6 +179,11 @@ export function ProjectOverview({
           disabled={!isReal || submitting}
         />
         <div className="project-create-row">
+          <select aria-label="讨论推进方式" value={automatic ? 'auto' : 'manual'}
+            disabled={!isReal || submitting} onChange={event => setAutomatic(event.target.value === 'auto')}>
+            <option value="auto">自动推进 · 关键步骤询问我</option>
+            <option value="manual">手动逐步推进</option>
+          </select>
           <select
             aria-label="演示场景"
             value={scenario}
@@ -232,7 +241,7 @@ export function ProjectOverview({
                   type="button"
                   key={project.runId}
                   className={`project-card${selectedRunId === project.runId ? ' active' : ''}`}
-                  onClick={() => onOpenRun(project.runId)}
+                  onClick={() => onOpenSimulation(project.scenarioKey)}
                 >
                   <span className="project-card-kind">演示运行</span>
                   <strong>{project.runId}</strong>
@@ -259,7 +268,8 @@ export function ProjectOverview({
                     type="button"
                     key={run.run_id}
                     className="project-card"
-                    onClick={() => onOpenDiscussion(run.run_id)}
+                    onClick={() => onOpenDiscussion(run.run_id, taskRuns.find((task) =>
+                      task.source_discussion_run_id === run.run_id)?.run_id)}
                   >
                     <span className="project-card-kind">需求讨论</span>
                     <strong>{run.idea}</strong>
@@ -288,8 +298,8 @@ export function ProjectOverview({
                     onClick={() => onOpenRun(run.run_id)}
                   >
                     <span className="project-card-kind">任务运行</span>
-                    <strong>{run.run_id}</strong>
-                    <small>{run.project_id ?? run.plan_id ?? '未关联项目'}</small>
+                    <strong>{discussionIdeas.get(run.source_discussion_run_id ?? '') || run.plan_title || run.project_id || run.run_id}</strong>
+                    <small>{run.run_id}</small>
                     <span className="project-card-meta">
                       {narrativeForStatus(run.status ?? 'PENDING')} · {run.plan_version ?? '版本未知'}
                     </span>

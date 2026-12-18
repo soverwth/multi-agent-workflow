@@ -142,9 +142,10 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(rejected[1]["error"]["code"], "REVISION_CONFLICT")
         self.assertEqual(rejected[1]["error"]["current_revision"], 2)
         saved_id = accepted[1]["plan"]["plan_id"]
-        status, latest = self.call("GET", f"{route}?latest=true")
-        self.assertEqual(status, 200, latest)
-        self.assertEqual(latest["plan"]["plan_id"], saved_id)
+        for requested_id in (plan_id, saved_id):
+            status, latest = self.call("GET", f"/api/task-plans/{requested_id}?latest=true")
+            self.assertEqual(status, 200, latest)
+            self.assertEqual(latest["plan"]["plan_id"], saved_id)
         saved = self.call("GET", f"/api/task-plans/{saved_id}")[1]["plan"]["document"]
         original = self.call("GET", route)[1]["plan"]["document"]
         self.assertEqual(saved["tasks"][0]["goal"], tasks[0]["goal"])
@@ -219,6 +220,7 @@ class TaskApiTests(unittest.TestCase):
         status, latest = self.call("GET", f"/api/task-plans/{plan_id}?latest=true")
         self.assertEqual(200, status, latest)
         self.assertEqual(plan_id, latest["plan"]["plan_id"])
+        self.assertNotIn("plan_id", latest["plan"]["document"])
 
     def test_specification_review_exports_markdown_for_the_same_confirmed_baseline(self):
         controller = RequestHandler.service.controller

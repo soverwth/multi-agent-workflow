@@ -1,7 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityLog } from './components/ActivityLog';
 import { AgentExecutionView } from './components/AgentExecutionView';
+import { ArchivedProjectView } from './components/ArchivedProjectView';
 import { ExecutionRoundTable } from './components/ExecutionRoundTable';
+import { ExecutionMonitor } from './components/ExecutionProgress';
+import { executing } from './utils/executionProgress';
 import { BaselineCard } from './components/BaselineCard';
 import { HistoryView } from './components/HistoryView';
 import { ObservationView } from './components/ObservationView';
@@ -12,7 +15,7 @@ import { RoundTableView } from './components/RoundTableView';
 import { SpecificationDocumentView } from './components/SpecificationDocumentView';
 import { StageNav } from './components/StageNav';
 import { STAGE_TITLES, type StageKey } from './constants/stages';
-import { canReconsiderDiscussion } from './constants/discussion';
+import { discussionDecision, shouldAutoStep } from './utils/discussionFlow';
 import { TaskDetailPanel } from './components/TaskDetailPanel';
 import { TaskDecompositionView } from './components/TaskDecompositionView';
 import { TaskTimeline } from './components/TaskTimeline';
@@ -35,7 +38,7 @@ import {
   updateLlmConfig,
 } from './api/taskRunApi';
 import {
-  advanceDiscussion,
+  pauseDiscussion,
   confirmDiscussionByConsensus,
   createDiscussionRun,
   getDesignSpec,
@@ -43,9 +46,11 @@ import {
   getSpecificationReview,
   listMessages,
   recoverDiscussion,
+  resumeDiscussion,
   sendMessage,
   sendRoundtableAction,
   stepDiscussion,
+  type ArchivedRun,
   type ConversationMessage,
   type DiscussionMessageRequest,
   type DiscussionRun,
@@ -123,9 +128,13 @@ function App() {
   const [source, setSource] = useState<DataSource>('simulation');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
-  // 默认停留在「编排与执行」：保留原有工作流监控、DAG 与调试入口。
   const [stage, setStage] = useState<StageKey>('overview');
+  const [archivedProject, setArchivedProject] = useState<ArchivedRun | null>(null);
+  const archiveStage = archivedProject && stage !== 'history' ? stage : null;
+  const localStage = archiveStage ? null : stage;
   const [planView, setPlanView] = useState<PlanView>('dag');
+  const [maxParallel, setMaxParallel] = useState<1 | 2>(2);
+  const modelSettingsRef = useRef<HTMLDetailsElement>(null);
   const [draftTasks, setDraftTasks] = useState<Task[] | null>(null);
   const [savingPlan, setSavingPlan] = useState(false);
   const [planNotice, setPlanNotice] = useState<string | null>(null);
@@ -156,22 +165,23 @@ function App() {
   // 第一阶段：用户想法 → 讨论 → R1
   const [discussionIdea, setDiscussionIdea] = useState('');
   const [discussionConstraints, setDiscussionConstraints] = useState('');
-  const [discussion, setDiscussion] = useState<DiscussionRun | null>(null);
+  const [loadedDiscussion, setDiscussion] = useState<DiscussionRun | null>(null);
   const [discussionBusy, setDiscussionBusy] = useState(false);
-  const [discussionRunId, setDiscussionRunId] = useState('');
+  const [autoRun, setAutoRun] = useState<{ id: string; base: string } | null>(null);
+  const advancing = useRef(false);
+  const [selectedDiscussionId, setDiscussionRunId] = useState<string | null>(null);
+  const [discussionView, setDiscussionView] = useState<'live' | 'history'>('live');
+  const [discussionReadError, setDiscussionReadError] = useState<{ runId: string; message: string } | null>(null);
+  const [discussionMessageError, setDiscussionMessageError] = useState<{ runId: string; message: string } | null>(null);
   const [chatDraft, setChatDraft] = useState<{ runId: string; text: string } | null>(null);
-  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [loadedMessages, setMessages] = useState<ConversationMessage[]>([]);
   const [workbenchError, setWorkbenchError] = useState('');
 
   // 设计规格查看
-  const [sourceRunId, setSourceRunId] = useState('');
+  const [specDiscussionId, setSourceRunId] = useState<string | null>(null);
   const [designSpec, setDesignSpec] = useState<Record<string, unknown> | null>(null);
   const [loadedSpecification, setLoadedSpecification] = useState<SpecificationReview | null>(null);
   const [specLoading, setSpecLoading] = useState(false);
-  const specification = loadedSpecification?.run_id === sourceRunId.trim() ? loadedSpecification : null;
-  const designSource = designSpec?.phase1_source as { run_id?: string } | undefined;
-  const baselineForReview = specification?.design_baseline ? { baseline: specification.design_baseline }
-    : designSource?.run_id === sourceRunId.trim() ? designSpec : null;
 
   // 模型 API 配置
   const [llmConfig, setLlmConfig] = useState<LlmConfigStatus | null>(null);
@@ -185,11 +195,15 @@ function App() {
   const [llmConfigError, setLlmConfigError] = useState('');
 
   const isReal = source === 'real';
+  const watchingDiscussion = localStage === 'discussion' || localStage === 'roundtable';
+  const watchingTasks = localStage === 'overview' || localStage === 'orchestrate'
+    || localStage === 'agents' || localStage === 'delivery' || localStage === 'observation';
   const real = useTaskRun({
     baseUrl: apiBase,
     runId: submittedRunId,
     enabled: isReal,
-    pollIntervalMs: isReal ? 3000 : 0,
+    maxParallel,
+    pollIntervalMs: watchingTasks ? 3000 : 0,
   });
   const { reload: reloadTaskRun } = real;
   const hasCurrentRun = Boolean(submittedRunId && real.meta?.run_id === submittedRunId);
@@ -199,11 +213,22 @@ function App() {
   const taskRunPaused = taskRunStatus === 'PAUSED';
   const canStopTaskRun = isReal && (taskRunActive || taskRunPaused) && !real.controlPending;
   const sourceDiscussionId = hasCurrentRun ? real.meta?.source_discussion_run_id : null;
+  const discussionRunId = selectedDiscussionId ?? sourceDiscussionId ?? '';
+  const activeDiscussionId = isReal ? discussionRunId.trim() : '';
+  const discussion = activeDiscussionId && loadedDiscussion?.run_id === activeDiscussionId ? loadedDiscussion : null;
+  const automatic = autoRun?.id === activeDiscussionId && autoRun.base === apiBase;
+  const messages = useMemo(() => loadedMessages.filter((message) => message.run_id === activeDiscussionId),
+    [activeDiscussionId, loadedMessages]);
+  const sourceRunId = specDiscussionId ?? discussionRunId;
+  const specification = loadedSpecification?.run_id === sourceRunId.trim() ? loadedSpecification : null;
+  const designSource = designSpec?.phase1_source as { run_id?: string } | undefined;
+  const baselineForReview = specification?.design_baseline ? { baseline: specification.design_baseline }
+    : designSource?.run_id === sourceRunId.trim() ? designSpec : null;
   const observation = useObservation({
     baseUrl: apiBase,
     runId: submittedRunId,
     discussionRunId: sourceDiscussionId,
-    enabled: isReal && stage === 'observation' && hasCurrentRun,
+    enabled: isReal && localStage === 'observation' && hasCurrentRun,
     pollIntervalMs: 3000,
   });
   const observationSampledAt = observation.lastUpdated;
@@ -217,14 +242,26 @@ function App() {
     [hasCurrentRun, isReal, real.meta, simulation],
   );
   const deliveryPackage = isReal && hasCurrentRun ? real.meta?.delivery_package : undefined;
-  const activeProgramTask = executionMode === 'runner'
-    ? tasks.find((task) => task.status === 'RUNNING' || task.status === 'REVIEWING') : undefined;
-  const programInProgress = programBusy || Boolean(activeProgramTask);
-  const programTaskSeconds = activeProgramTask?.started_at && real.lastUpdated
-    ? Math.max(0, Math.floor((Date.parse(real.lastUpdated) - Date.parse(activeProgramTask.started_at)) / 1000)) : null;
+  const hasActiveTask = tasks.some(executing);
+  const programInProgress = programBusy || (executionMode === 'runner' && hasActiveTask)
+    || (executionMode === 'runner' && real.commandPending);
+  const stoppedProgram = executionMode === 'runner' && (taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED');
+  const legacyRunner = hasCurrentRun && tasks.length > 0 && !tasks.some((task) => task.progress !== undefined);
+  const failures = tasks.filter((task) => task.status === 'FAILED');
+  const retryProgram = legacyRunner || (failures.length > 0 && failures.every((task) => task.can_retry_program));
   const hasProgramTask = tasks.some((task) => !task.removed && (task.node_type ?? 'task') === 'task'
     && task.write_scope.includes('index.html') && task.write_scope.includes('application.exe'));
-  const planTasks = draftTasks ?? tasks;
+  // 计划草稿只覆盖可编辑字段，执行状态仍跟随后端轮询。
+  const planTasks = useMemo(() => {
+    if (!draftTasks) return tasks;
+    const latest = new Map(tasks.map((task) => [task.task_id, task]));
+    return draftTasks.map((draft) => {
+      const current = latest.get(draft.task_id);
+      if (!current) return draft;
+      const { goal, inputs, planned_outputs, acceptance, required_test_ids, priority, depends_on, removed } = draft;
+      return { ...current, goal, inputs, planned_outputs, acceptance, required_test_ids, priority, depends_on, removed };
+    });
+  }, [draftTasks, tasks]);
   const selectedTask = planTasks.find((task) => task.task_id === selectedId) ?? null;
   const savedToOpen = pendingPlan && pendingPlan.fromPlanId === meta?.plan_id ? pendingPlan : null;
   const dirtyCount = useMemo(() => {
@@ -234,7 +271,7 @@ function App() {
     return changed + tasks.filter((task) => !draftTasks.some((draft) => draft.task_id === task.task_id)).length;
   }, [draftTasks, tasks]);
   const canDriveTaskRun = isReal && taskRunActive && !real.loading && !real.controlPending
-    && !programBusy && !savingPlan && dirtyCount === 0;
+    && !programBusy && !hasActiveTask && !savingPlan && dirtyCount === 0;
 
 
   const reportLogs = eventLogs(isReal ? real.events : simulation?.events ?? []);
@@ -264,56 +301,75 @@ function App() {
       .catch(() => setLlmConfig(null));
   }, [apiBase]);
 
-  // 讨论阶段与消息都读取真实接口；接口尚未合入时保留空态，不生成前端假记录。
   useEffect(() => {
-    if (!discussionRunId.trim()) return undefined;
-    let cancelled = false;
+    const runId = activeDiscussionId;
+    if (!runId) return undefined;
+    const controller = new AbortController();
+    let inFlight = false;
     const refresh = () => {
-      void getDiscussionRun(apiBase, discussionRunId.trim())
-        .then((data) => { if (!cancelled) setDiscussion(data.run); })
-        .catch(() => { /* 保留最近一次成功快照，按钮操作会显示具体错误。 */ });
+      if (inFlight) return;
+      inFlight = true;
+      void getDiscussionRun(apiBase, runId, controller.signal)
+        .then(({ run }) => {
+          if (controller.signal.aborted) return;
+          setDiscussion((current) =>
+            current?.run_id === runId && (current.events?.length ?? 0) > (run.events?.length ?? 0) ? current : run);
+          setDiscussionReadError(null);
+        })
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) setDiscussionReadError({ runId, message: error instanceof Error ? error.message : String(error) });
+        })
+        .finally(() => { inFlight = false; });
     };
     refresh();
-    const timer = window.setInterval(refresh, 3000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [apiBase, discussionRunId]);
+    const timer = watchingDiscussion ? window.setInterval(refresh, 3000) : undefined;
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [apiBase, activeDiscussionId, watchingDiscussion]);
 
   const refreshMessages = useCallback(async () => {
-    if (!discussionRunId.trim()) return;
+    if (!activeDiscussionId) return;
     try {
-      const runId = discussionRunId.trim();
+      const runId = activeDiscussionId;
       const data = await listMessages(apiBase, runId);
       setMessages((current) => mergeDiscussionMessages(current, data.messages, runId));
     } catch {
       // 一次刷新失败时保留已收到的回执。
     }
-  }, [apiBase, discussionRunId]);
+  }, [apiBase, activeDiscussionId]);
 
   useEffect(() => {
-    if (!discussionRunId.trim()) return undefined;
+    if (!activeDiscussionId || !watchingDiscussion) return undefined;
     const controller = new AbortController();
-    const runId = discussionRunId.trim();
+    const runId = activeDiscussionId;
+    let inFlight = false;
     const refresh = () => {
+      if (inFlight) return;
+      inFlight = true;
       void listMessages(apiBase, runId, controller.signal)
         .then((data) => {
-          if (!controller.signal.aborted) setMessages((current) => mergeDiscussionMessages(current, data.messages, runId));
+          if (controller.signal.aborted) return;
+          setMessages((current) => mergeDiscussionMessages(current, data.messages, runId));
+          setDiscussionMessageError(null);
         })
-        .catch(() => { /* 后续轮询重试。 */ });
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) setDiscussionMessageError({ runId, message: error instanceof Error ? error.message : String(error) });
+        })
+        .finally(() => { inFlight = false; });
     };
     refresh();
     const timer = window.setInterval(refresh, 3000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [apiBase, discussionRunId]);
+  }, [apiBase, activeDiscussionId, watchingDiscussion]);
 
   const hasR1 = Boolean(discussion?.blackboard?.r1);
   useEffect(() => {
-    if (!discussionRunId || !hasR1) return;
+    if (!activeDiscussionId || !hasR1 || (localStage !== 'roundtable' && localStage !== 'spec')) return;
     let cancelled = false;
-    void getDesignSpec(apiBase, discussionRunId)
+    void getDesignSpec(apiBase, activeDiscussionId)
       .then((data) => { if (!cancelled) setDesignSpec(data.design_spec); })
       .catch(() => { if (!cancelled) setDesignSpec(null); });
     return () => { cancelled = true; };
-  }, [apiBase, discussionRunId, hasR1]);
+  }, [apiBase, activeDiscussionId, hasR1, localStage]);
 
   useEffect(() => {
     if (stage !== 'spec' || !hasR1 || discussion?.run_id !== sourceRunId.trim()) return undefined;
@@ -326,9 +382,7 @@ function App() {
 
   const stats = useMemo(() => {
     const done = tasks.filter((task) => task.status === 'SUCCEEDED').length;
-    const active = tasks.filter((task) =>
-      ['READY', 'RUNNING', 'WAITING_DEPENDENCY', 'REVIEWING', 'RETRYING'].includes(task.status),
-    ).length;
+    const active = tasks.filter(executing).length;
     const problems = tasks.filter((task) => task.status === 'FAILED' || task.status === 'BLOCKED').length;
     const retries = tasks.reduce((sum, task) => sum + task.retry_count, 0);
     const defects = tasks.flatMap((task) => task.objections).filter((item) => item.status === 'open').length;
@@ -347,12 +401,13 @@ function App() {
     };
   }, [meta]);
 
-  const simulationProjects = useMemo<CurrentProject[]>(
+  const simulationProjects = useMemo<(CurrentProject & { scenarioKey: string })[]>(
     () => runs.flatMap((item) => {
       if (item.key === 'large') return [];
       const data = simulationData?.loadSimulationRun(item.key);
       if (!data) return [];
       return [{
+        scenarioKey: item.key,
         runId: data.meta.run_id,
         projectId: data.meta.project_id,
         status: data.meta.status,
@@ -390,21 +445,44 @@ function App() {
     setSimRunKey(key);
     setSelectedId(null);
     setDraftTasks(null);
+    setPlanNotice(null);
   }, []);
 
   const switchSource = useCallback((next: DataSource) => {
     setSource(next);
+    setArchivedProject(null);
     setSelectedId(null);
     setDraftTasks(null);
   }, []);
 
-  const handleLoadRun = useCallback(() => {
-    setSubmittedRunId(runIdInput.trim());
-    setStage((current) => current === 'overview' ? 'orchestrate' : current);
-    setSource('real');
+  const handleOpenSimulation = useCallback((key: string) => {
+    selectRun(key);
+    setStage('orchestrate');
+  }, [selectRun]);
+
+  const selectTaskRun = useCallback((runId: string) => {
+    setRunIdInput(runId);
+    setSubmittedRunId(runId);
     setSelectedId(null);
     setDraftTasks(null);
-  }, [runIdInput]);
+    setPlanNotice(null);
+  }, []);
+
+  const followTaskDiscussion = useCallback(() => {
+    setDiscussionRunId(null);
+    setSourceRunId(null);
+    setDiscussionView('history');
+    setChatDraft(null);
+    setWorkbenchError('');
+  }, []);
+
+  const handleLoadRun = useCallback(() => {
+    setArchivedProject(null);
+    selectTaskRun(runIdInput.trim());
+    followTaskDiscussion();
+    setStage((current) => current === 'overview' ? 'orchestrate' : current);
+    setSource('real');
+  }, [followTaskDiscussion, runIdInput, selectTaskRun]);
 
   const handleSavePlan = useCallback(async () => {
     if ((!draftTasks && !savedToOpen) || !meta?.plan_id || savingPlan) return;
@@ -477,11 +555,9 @@ function App() {
     try {
       const created = await createTaskRunFromSpec({ baseUrl: apiBase, specPath, decompositionMode });
       setDecompositionNotice(created.decomposition_meta || null);
-      setRunIdInput(created.run.run_id);
-      setSubmittedRunId(created.run.run_id);
+      selectTaskRun(created.run.run_id);
+      followTaskDiscussion();
       setSource('real');
-      setSelectedId(null);
-      setDraftTasks(null);
       setStage('orchestrate');
       setPlanView('decomposition');
     } catch (caught) {
@@ -489,17 +565,16 @@ function App() {
     } finally {
       setLaunching(false);
     }
-  }, [apiBase, specPath, decompositionMode]);
+  }, [apiBase, decompositionMode, followTaskDiscussion, selectTaskRun, specPath]);
 
   /** 从项目总览 / 历史项目进入某个任务运行。 */
   const handleOpenRun = useCallback((runId: string) => {
-    setRunIdInput(runId);
-    setSubmittedRunId(runId);
+    setArchivedProject(null);
+    selectTaskRun(runId);
+    followTaskDiscussion();
     setSource('real');
-    setSelectedId(null);
-    setDraftTasks(null);
     setStage('orchestrate');
-  }, []);
+  }, [followTaskDiscussion, selectTaskRun]);
 
   const startProgram = async () => {
     if (!isReal || !hasCurrentRun || !hasProgramTask || !meta?.run_id || programBusy || dirtyCount || savingPlan) return;
@@ -514,7 +589,7 @@ function App() {
       setSelectedId(null);
       setDraftTasks(null);
       if (run.status === 'READY' || run.status === 'RUNNING') {
-        await controlTaskRun({ baseUrl: apiBase, runId: target }, 'run');
+        await controlTaskRun({ baseUrl: apiBase, runId: target }, 'run', 200, undefined, maxParallel);
       }
       reloadTaskRun();
     } catch (caught) {
@@ -526,12 +601,27 @@ function App() {
   };
 
   /** 从项目总览 / 历史项目进入某次需求讨论。 */
-  const handleOpenDiscussion = useCallback((runId: string) => {
+  const handleOpenDiscussion = useCallback((runId: string, linkedTaskRunId?: string, view: 'live' | 'history' | 'requirements' = 'live') => {
+    setAutoRun(null);
+    setArchivedProject(null);
+    setSource('real');
     setChatDraft(null);
     setWorkbenchError('');
     setDiscussionRunId(runId);
-    setSourceRunId(runId);
-    setStage('roundtable');
+    setSourceRunId(null);
+    setDiscussionView(view === 'live' ? 'live' : 'history');
+    if (sourceDiscussionId !== runId) selectTaskRun(linkedTaskRunId ?? '');
+    setStage(view === 'requirements' ? 'requirements' : 'roundtable');
+  }, [selectTaskRun, sourceDiscussionId]);
+
+  const handleOpenArchive = useCallback((archive: ArchivedRun, view: StageKey) => {
+    setArchivedProject(archive);
+    setStage(view);
+  }, []);
+
+  const handleNavigate = useCallback((view: StageKey) => {
+    if (view === 'history') setArchivedProject(null);
+    setStage(view);
   }, []);
 
   const handleHistoryDeleted = (entries: HistoryRecordRef[]) => {
@@ -544,21 +634,27 @@ function App() {
       setMessages([]);
       setWorkbenchError('');
     }
-    setSourceRunId((current) => deletedDiscussions.has(current.trim()) ? '' : current);
+    setSourceRunId((current) => current !== null && deletedDiscussions.has(current.trim()) ? '' : current);
     setLoadedSpecification((current) => current && deletedDiscussions.has(current.run_id) ? null : current);
     if (designSource?.run_id && deletedDiscussions.has(designSource.run_id)) setDesignSpec(null);
     setRunIdInput((current) => deletedTasks.has(current.trim()) ? '' : current);
     if (deletedTasks.has(submittedRunId)) {
+      if (selectedDiscussionId === null && sourceDiscussionId && !deletedDiscussions.has(sourceDiscussionId)) {
+        setDiscussionRunId(sourceDiscussionId);
+      }
       setSubmittedRunId('');
       setSelectedId(null);
       setDraftTasks(null);
+      setPlanNotice(null);
     }
   };
 
   const handleSelectSpecificationRun = useCallback((runId: string) => {
+    setSource('real');
     setDiscussionRunId(runId);
-    setSourceRunId(runId);
-  }, []);
+    setSourceRunId(null);
+    if (submittedRunId && runId.trim() !== sourceDiscussionId) selectTaskRun('');
+  }, [selectTaskRun, sourceDiscussionId, submittedRunId]);
 
   /** 项目主理人提交想法：真实写入 B02 讨论服务。 */
   const handleCreateDiscussion = useCallback(async (payload: {
@@ -566,35 +662,80 @@ function App() {
     constraints: string;
     scenario: string;
     max_rounds: number;
-  }) => {
+  }, startAutomatically = true) => {
     const created = await createDiscussionRun(apiBase, payload);
+    setAutoRun(startAutomatically ? { id: created.run.run_id, base: apiBase } : null);
+    setSource('real');
+    selectTaskRun('');
     setChatDraft(null);
     setDiscussion(created.run);
     setDiscussionRunId(created.run.run_id);
-    setSourceRunId(created.run.run_id);
+    setDiscussionView('live');
+    setSourceRunId(null);
     setDesignSpec(null);
     setLoadedSpecification(null);
     setWorkbenchError('');
     setStage('roundtable');
-  }, [apiBase]);
+  }, [apiBase, selectTaskRun]);
 
-  const handleAdvanceDiscussion = useCallback(async (command: 'advance' | 'step' | 'recover' = 'advance') => {
-    if (!discussion) return;
+  const handleAdvanceDiscussion = useCallback(async (command: 'auto' | 'step' | 'recover' | 'resume' | 'pause' | 'approve') => {
+    if (!discussion || advancing.current || discussionBusy) return;
     const { run_id: runId } = discussion;
+    const eventId = discussion.events?.at(-1)?.event_id;
+    advancing.current = true;
+    if (command !== 'auto') {
+      setAutoRun(command === 'pause' || command === 'step' ? null : { id: runId, base: apiBase });
+    }
     setDiscussionBusy(true);
     setWorkbenchError('');
     try {
-      const advanced = command === 'recover'
-        ? await recoverDiscussion(apiBase, runId, discussion.events?.at(-1)?.event_id ?? '')
-        : await (command === 'step' ? stepDiscussion : advanceDiscussion)(apiBase, runId);
-      setDiscussion((current) => current?.run_id === runId ? advanced.run : current);
+      const advance = async () => {
+        if (command === 'recover') {
+          const snapshot = await getDiscussionRun(apiBase, runId);
+          if (!snapshot.supports_resume_only && !window.confirm('当前服务恢复后将连续执行，评审通过会直接定稿。是否同意继续？')) {
+            return snapshot;
+          }
+          return recoverDiscussion(apiBase, runId, eventId ?? '', true);
+        }
+        if (command === 'resume') return resumeDiscussion(apiBase, runId);
+        if (command === 'pause') return pauseDiscussion(apiBase, runId);
+        // 旧服务也要在发送指令前核对快照，避免两个标签页重复推进。
+        if (eventId) {
+          const { run } = await getDiscussionRun(apiBase, runId);
+          if (run.events?.at(-1)?.event_id !== eventId || run.status !== 'READY') {
+            throw new Error('讨论进度已变化，已停止自动推进。请核对最新进度。');
+          }
+        }
+        return stepDiscussion(apiBase, runId, eventId, command === 'approve' ? discussion.stage : undefined);
+      };
+      const { run } = navigator.locks
+        ? await navigator.locks.request(`discussion:${apiBase}:${runId}`, { ifAvailable: true }, lock => {
+          if (!lock) throw new Error('另一个标签页正在推进这条讨论。');
+          return advance();
+        }) : await advance();
+      setDiscussion((current) => current?.run_id === runId && (current.events?.length ?? 0) <= (run.events?.length ?? 0) ? run : current);
+      if (command === 'auto' && run.status === 'READY' && run.stage === discussion.stage
+        && run.events?.at(-1)?.event_id === eventId) throw new Error('阶段没有变化，已停止自动推进。');
+      if (!shouldAutoStep(run)) setAutoRun(null);
       await refreshMessages();
     } catch (caught) {
+      setAutoRun(null);
       setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
     } finally {
+      advancing.current = false;
       setDiscussionBusy(false);
     }
-  }, [apiBase, discussion, refreshMessages]);
+  }, [apiBase, discussion, discussionBusy, refreshMessages]);
+
+  useEffect(() => {
+    if (!autoRun) return;
+    if (automatic && (!discussion || discussionBusy || advancing.current)) return;
+    const timer = window.setTimeout(() => {
+      if (!automatic || !discussion || !shouldAutoStep(discussion)) setAutoRun(null);
+      else void handleAdvanceDiscussion('auto');
+    }, automatic ? 200 : 0);
+    return () => window.clearTimeout(timer);
+  }, [autoRun, automatic, discussion, discussionBusy, handleAdvanceDiscussion]);
 
   async function handleRoundtableSend(runId: string, request: DiscussionMessageRequest) {
     const result = request.action
@@ -614,7 +755,7 @@ function App() {
     setWorkbenchError('');
     try {
       const confirmed = await confirmDiscussionByConsensus(apiBase, discussion.run_id, AGENT_ROLES);
-      setDiscussion(confirmed.run);
+      setDiscussion((current) => current?.run_id === confirmed.run.run_id ? confirmed.run : current);
     } catch (caught) {
       setWorkbenchError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -631,12 +772,10 @@ function App() {
     try {
       const created = await createTaskRunFromDiscussion(apiBase, target);
       setDesignSpec(created.source);
-      setSourceRunId(target);
-      setRunIdInput(created.run.run_id);
-      setSubmittedRunId(created.run.run_id);
+      setDiscussionRunId(target);
+      setSourceRunId(null);
+      selectTaskRun(created.run.run_id);
       setSource('real');
-      setSelectedId(null);
-      setDraftTasks(null);
       setStage('orchestrate');
       setPlanView('decomposition');
     } catch (caught) {
@@ -644,7 +783,7 @@ function App() {
     } finally {
       setDiscussionBusy(false);
     }
-  }, [apiBase, discussion?.run_id, discussionRunId]);
+  }, [apiBase, discussion?.run_id, discussionRunId, selectTaskRun]);
 
   const handleLoadDesignSpec = useCallback(async () => {
     const runId = sourceRunId.trim();
@@ -724,6 +863,41 @@ function App() {
     selectTask(taskId);
   }, [selectTask]);
 
+  const goToResolution = (view: StageKey) => {
+    if ((view === 'spec' || view === 'requirements') && sourceDiscussionId) {
+      handleSelectSpecificationRun(sourceDiscussionId);
+    }
+    setStage(view);
+    if (view === 'overview') {
+      requestAnimationFrame(() => modelSettingsRef.current?.scrollIntoView({ block: 'start' }));
+    } else if (view === 'agents' || view === 'delivery') {
+      requestAnimationFrame(() => document.querySelector(view === 'agents' ? '.agent-problems' : '.delivery-release')
+        ?.scrollIntoView({ block: 'nearest' }));
+    }
+  };
+  const recoverNode = isReal && !real.commandPending && !real.controlPending && !programBusy
+    && !hasActiveTask && !taskRunPaused && taskRunStatus !== 'ABORTED' && !dirtyCount && !real.error
+    ? (taskId: string) => void real.recover(taskId) : undefined;
+  const executionMonitor = isReal && hasCurrentRun && (
+    <>
+      {legacyRunner && executionMode === 'runner' && <div className="alert info">
+        当前后端只提供节点状态。请在本次运行结束后重启后端，新运行将支持分步计时和并行执行。
+      </div>}
+      <ExecutionMonitor tasks={tasks} stale={Boolean(real.error)} onNavigate={goToResolution}
+        onSelect={localStage === 'orchestrate' ? selectTask : openTaskInGraph}
+        onRecover={localStage === 'orchestrate' ? recoverNode : undefined} />
+    </>
+  );
+  const parallelSelector = !legacyRunner && (
+    <label className="parallel-selector">执行方式
+      <select value={maxParallel} disabled={hasActiveTask || programBusy || real.commandPending}
+        onChange={(event) => setMaxParallel(event.target.value === '1' ? 1 : 2)}>
+        <option value="2">独立任务并行（最多 2 个）</option>
+        <option value="1">串行（适合限流接口）</option>
+      </select>
+    </label>
+  );
+
   const connectionLabel = isReal
     ? real.error
       ? '真实接口 · 连接失败'
@@ -761,12 +935,9 @@ function App() {
   };
 
   const discussionReady = discussion?.status === 'COMPLETED';
-  const atConfirmPoint = discussion?.stage === 'HUMAN_CONFIRMATION';
-  const canRecoverDiscussion = (discussion?.scenario === 'normal' && discussion.status === 'BLOCKED')
-    || canReconsiderDiscussion(discussion, messages);
 
   const modelSettings = (
-    <details className="card card-pad model-settings" open>
+    <details className="card card-pad model-settings" open ref={modelSettingsRef}>
       <summary className="config-summary">自定义模型设置</summary>
       <p className="muted">可接入兼容 OpenAI 的模型服务。未启用模型时，需求讨论使用本地规则。</p>
       <div className="btn-row model-settings-toolbar">
@@ -872,10 +1043,16 @@ function App() {
         <div className="header-crumb" aria-current="page">
           <i>／</i>
           <b>{STAGE_TITLES[stage]}</b>
-          {meta ? <><i>·</i><span className="mono" style={{ fontSize: 11 }}>{meta.plan_version}</span></> : null}
+          {meta && !archiveStage ? <><i>·</i><span className="mono" style={{ fontSize: 11 }}>{meta.plan_version}</span></> : null}
         </div>
 
-        <div className="header-right">
+        {archiveStage && (
+          <div className="header-right">
+            <span className="badge neutral">只读归档</span>
+            <button type="button" className="btn" onClick={() => handleNavigate('history')}>返回历史项目</button>
+          </div>
+        )}
+        {!archiveStage && <div className="header-right">
           {isReal ? (
             <div className="header-inputs">
               <input
@@ -923,12 +1100,13 @@ function App() {
             <i />
             {connectionLabel}
           </span>
-        </div>
+        </div>}
       </header>
 
-      <StageNav value={stage} onChange={setStage} doneKeys={doneKeys} />
+      <StageNav value={stage} onChange={handleNavigate} viewingArchive={Boolean(archiveStage)}
+        doneKeys={archiveStage ? undefined : doneKeys} />
 
-      {workbenchError && (
+      {!archiveStage && workbenchError && (
         <div className="global-workbench-error" role="alert" style={{ gridColumn: '2' }}>
           工作台操作失败：{workbenchError}
           <button type="button" onClick={() => setWorkbenchError('')}>关闭</button>
@@ -937,7 +1115,11 @@ function App() {
 
       <div className="app-main" style={{ gridColumn: '2' }}>
         <div className="app-content">
-          {stage === 'overview' && (
+          {archivedProject && archiveStage && (
+            <ArchivedProjectView key={archivedProject.process_url} apiBase={apiBase} project={archivedProject}
+              stage={archiveStage} onNavigate={handleNavigate} />
+          )}
+          {localStage === 'overview' && (
             <div className="page">
               <ProjectOverview
                 key={`overview-${source}`}
@@ -945,7 +1127,8 @@ function App() {
                 source={source}
                 currentProject={currentProject}
                 simulationProjects={simulationProjects}
-                selectedRunId={submittedRunId}
+                selectedRunId={isReal ? submittedRunId : simulation?.meta.run_id ?? ''}
+                onOpenSimulation={handleOpenSimulation}
                 onOpenRun={handleOpenRun}
                 onOpenDiscussion={handleOpenDiscussion}
                 onCreate={handleCreateDiscussion}
@@ -954,13 +1137,12 @@ function App() {
             </div>
           )}
 
-          {stage === 'discussion' && (
+          {localStage === 'discussion' && (
             <div className="stage-panel">
               <div className="stage-panel-head">
                 <h2>项目主理人</h2>
                 <p>
-                  一句话想法交给四个评审角色讨论。推进会由系统自动完成，分歧由评审们辩论；
-                  需求确认由他们互相确认完成——你不需要逐项审批，随时可补充意见。
+                  提交后自动展开需求讨论。遇到必须澄清的问题、重大取舍或定稿前会询问你，期间可随时补充意见或暂停自动推进。
                 </p>
               </div>
 
@@ -968,7 +1150,7 @@ function App() {
                 <div className="card-head">
                   <div>
                     <h3>提交想法</h3>
-                    <p>一句话描述你想做的产品。讨论开始后，你随时可以在「需求讨论」页补充想法，流程不会因为等你而暂停。</p>
+                    <p>到「需求讨论」回答问题、补充约束。评审达成一致并定稿后，可进入开发阶段。</p>
                   </div>
                   <span className={`badge ${llmConfig?.enabled ? 'ready' : 'local'}`}>
                     <i />{llmConfig?.enabled ? `模型已连接 · ${llmConfig.model}` : '离线演示'}
@@ -1013,14 +1195,9 @@ function App() {
                         >
                           开始讨论
                         </button>
-                        <button type="button" className="btn"
-                          onClick={() => void handleAdvanceDiscussion(canRecoverDiscussion ? 'recover' : 'advance')}
-                          disabled={discussionBusy || (!canRecoverDiscussion && discussion?.status !== 'READY')}
-                        >
-                          {canRecoverDiscussion ? '恢复讨论并继续' : atConfirmPoint ? '推进讨论' : '运行到下一步'}
-                        </button>
-                        <button type="button" className="btn" onClick={() => void handleConfirmDiscussion()} disabled={discussionBusy || !atConfirmPoint}>
-                          评审达成一致 → 生成需求定稿
+                        <button type="button" className="btn" disabled={!discussion}
+                          onClick={() => { setDiscussionView('live'); setStage('roundtable'); }}>
+                          {discussion && discussionDecision(discussion) ? '查看待确认事项' : '查看讨论进度'}
                         </button>
                         <button type="button" className="btn primary" onClick={() => void handleBridgeDiscussion()} disabled={discussionBusy || !discussionReady}>
                           进入开发阶段
@@ -1055,7 +1232,7 @@ function App() {
                         <p className="empty-state">暂无补充记录</p>
                       ) : (
                         <ul className="plain-list">
-                          {messages.slice(-5).reverse().map((message) => (
+                          {messages.slice(0, 5).map((message) => (
                             <li key={message.message_id} style={{ marginBottom: 10 }}>
                               <div>{message.content}</div>
                               <small className="muted">{message.created_at}</small>
@@ -1077,7 +1254,7 @@ function App() {
                         <input
                           aria-label="讨论运行编号"
                           value={discussionRunId}
-                          onChange={(event) => setDiscussionRunId(event.target.value)}
+                          onChange={(event) => handleSelectSpecificationRun(event.target.value)}
                           placeholder="RUN-XXXXXXXXXX"
                         />
                         <button type="button" onClick={() => void handleBridgeDiscussion(discussionRunId)} disabled={discussionBusy || !discussionRunId.trim()}>
@@ -1096,19 +1273,29 @@ function App() {
             </div>
           )}
 
-          {stage === 'roundtable' && (
+          {localStage === 'roundtable' && (
             <div className="page">
               <RoundTableView
-                key={discussionRunId}
-                discussion={discussion?.run_id === discussionRunId ? discussion : null}
-                designSpec={designSpec}
+                key={`${discussionRunId}:${discussionView}`}
+                runId={activeDiscussionId}
+                initialView={discussionView}
+                discussion={discussion}
+                readError={discussionReadError?.runId === activeDiscussionId ? discussionReadError.message : ''}
+                messageError={discussionMessageError?.runId === activeDiscussionId ? discussionMessageError.message : ''}
+                designSpec={designSource?.run_id === activeDiscussionId ? designSpec : null}
                 chatDraft={chatDraft?.runId === discussionRunId ? chatDraft.text : ''}
                 onChatDraftChange={(text) => setChatDraft({ runId: discussionRunId, text })}
-                messages={messages.filter((message) => message.run_id === discussionRunId)}
+                messages={messages}
                 onSend={handleRoundtableSend}
                 onStep={() => void handleAdvanceDiscussion('step')}
-                onContinue={() => void handleAdvanceDiscussion()}
+                automatic={automatic}
+                onContinue={() => setAutoRun({ id: activeDiscussionId, base: apiBase })}
+                onStopAuto={() => setAutoRun(null)}
+                onApprove={() => void handleAdvanceDiscussion('approve')}
+                onPause={() => void handleAdvanceDiscussion('pause')}
                 onRecover={() => void handleAdvanceDiscussion('recover')}
+                onConfirm={() => void handleConfirmDiscussion()}
+                onResume={() => void handleAdvanceDiscussion('resume')}
                 stepping={discussionBusy}
                 stepError={workbenchError}
                 onOpenRequirements={() => setStage('requirements')}
@@ -1117,7 +1304,7 @@ function App() {
             </div>
           )}
 
-          {stage === 'requirements' && (
+          {localStage === 'requirements' && (
             <div className="stage-panel">
               <RequirementsView
                 key={`requirements-${source}`}
@@ -1130,7 +1317,7 @@ function App() {
             </div>
           )}
 
-          {stage === 'spec' && (
+          {localStage === 'spec' && (
             <div className="stage-panel">
               <div className="page-head">
                 <div className="page-head-text">
@@ -1218,7 +1405,7 @@ function App() {
             </div>
           )}
 
-          {stage === 'orchestrate' && (
+          {localStage === 'orchestrate' && (
             <div className="stage-panel" style={{ gap: 10 }}>
               <div className="toolbar">
                 <div className="stats">
@@ -1241,6 +1428,7 @@ function App() {
 
               <div className="run-controls">
                 <strong>运行控制</strong>
+                {executionMode === 'runner' && parallelSelector}
                 <button onClick={() => void real.step()} disabled={!canDriveTaskRun}>推进一步</button>
                 <button onClick={() => void real.runToCompletion()} disabled={!canDriveTaskRun}>运行至完成</button>
                 <button onClick={() => void real.changeControl('pause')} disabled={!canStopTaskRun || !taskRunActive}>暂停</button>
@@ -1250,10 +1438,11 @@ function App() {
                 {taskRunStatus === 'ABORTED' && <span role="status">运行已中止，已派发任务可以收尾。</span>}
                 <button onClick={() => void real.replay()} disabled={!isReal || !submittedRunId || real.loading}>回放校验</button>
                 <button onClick={() => void real.restore()} disabled={!isReal || !submittedRunId || real.loading}>断点恢复</button>
+                {real.commandPending && !hasActiveTask && <span role="status">正在处理运行指令…</span>}
                 <span className="hint">
                   事件游标 #{real.eventCursor} · {isReal && real.lastUpdated
                     ? `最近同步 ${new Date(real.lastUpdated).toLocaleTimeString()}`
-                    : '模拟数据不发送控制指令'}
+                    : isReal ? '等待首次同步' : '模拟数据不发送控制指令'}
                 </span>
               </div>
 
@@ -1277,6 +1466,11 @@ function App() {
                 </div>
               )}
 
+              {isReal && real.commandError && (
+                <div className="alert error" role="alert">运行操作失败：{real.commandError}</div>
+              )}
+
+              {executionMonitor}
               <div className="graph-area">
                 <div className="plan-view-switch" role="group" aria-label="任务计划视图">
                   <strong>任务计划视图</strong>
@@ -1375,8 +1569,9 @@ function App() {
             </div>
           )}
 
-          {stage === 'agents' && (
+          {localStage === 'agents' && (
             <div className="stage-panel">
+              {executionMonitor}
               <AgentExecutionView
                 tasks={tasks}
                 events={activityEvents}
@@ -1393,7 +1588,7 @@ function App() {
             </div>
           )}
 
-          {stage === 'delivery' && (
+          {localStage === 'delivery' && (
             <div className="stage-panel">
               <div className="page-head">
                 <div className="page-head-text">
@@ -1422,6 +1617,7 @@ function App() {
 
               ) : (
                 <div className="delivery-grid">
+                  {executionMode === 'runner' && !deliveryPackage && executionMonitor}
                   <section className="requirement-section delivery-release">
                     <h3>项目程序</h3>
                     {deliveryPackage ? (
@@ -1460,31 +1656,29 @@ function App() {
                               : taskRunStatus === 'ABORTED' ? '已停止派发，当前任务正在收尾' : '正在生成 Windows EXE'}
                               {executionMode === 'runner' && meta ? ` · 已完成 ${meta.completed}/${meta.total} 个任务` : '…'}</p>
                             {executionMode === 'runner' && meta && <progress aria-label="生成进度" value={meta.completed} max={meta.total} />}
-                            {activeProgramTask && <p className="muted">
-                              当前任务 {activeProgramTask.task_id} · {activeProgramTask.status === 'REVIEWING' ? '验收中' : '执行中'}
-                              {activeProgramTask.attempt_id > 1 && ` · 第 ${activeProgramTask.attempt_id} 次尝试`}
-                              {programTaskSeconds !== null && Number.isFinite(programTaskSeconds) && ` · 已用时 ${programTaskSeconds} 秒`}
-                            </p>}
                           </div>
                         ) : (
                           <p className="muted">{taskRunPaused && executionMode === 'runner'
                             ? '生成已暂停。可在「编排与执行」恢复运行。'
                             : executionMode === 'mock'
                               ? `当前为模拟运行。生成时会根据同一版计划新建真实运行并调用${llmConfig?.enabled ? ` ${llmConfig.model}` : '已配置的模型'}。`
-                              : taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED'
-                                ? '本次生成被失败任务阻断。可以重试失败任务，已完成的节点会保留。'
+                              : stoppedProgram
+                                ? retryProgram ? '处理上方问题后可重试失败任务，已通过的节点会保留。'
+                                  : '请先查看上方问题并调整任务计划或验收条件。'
                                 : '使用已配置的模型执行任务，验收通过后可下载 Windows EXE。'}</p>
                         )}
                         {dirtyCount > 0 && <p className="muted">请先在「编排与执行」保存节点修改。</p>}
                         {programError && programError.runId === meta?.run_id && <p role="alert" className="danger-text">{programError.message}</p>}
                         <div className="btn-row delivery-actions">
+                          {parallelSelector}
                           <button type="button" className="btn primary"
-                            disabled={programInProgress || savingPlan || dirtyCount > 0 || (executionMode === 'runner' && taskRunPaused)}
+                            disabled={programInProgress || savingPlan || dirtyCount > 0 || (executionMode === 'runner' && taskRunPaused)
+                              || (stoppedProgram && !retryProgram)}
                             onClick={() => void startProgram()}>
                             {programInProgress ? '生成中…' : executionMode === 'runner' && (taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED')
                               ? '重试失败任务' : executionMode === 'runner' && taskRunActive ? '继续生成项目程序' : '生成项目程序'}
                           </button>
-                          {llmConfig?.enabled === false && <button type="button" className="btn" onClick={() => setStage('overview')}>打开模型设置</button>}
+                          {llmConfig?.enabled === false && <button type="button" className="btn" onClick={() => goToResolution('overview')}>打开模型设置</button>}
                           {(executionMode === 'runner' || dirtyCount > 0) && <button type="button" className="btn" onClick={() => setStage('orchestrate')}>查看编排进度</button>}
                         </div>
                       </>
@@ -1544,7 +1738,7 @@ function App() {
             </div>
           )}
 
-          {stage === 'observation' && (
+          {localStage === 'observation' && (
             <div className="page">
               <ObservationView
                 key={[source, apiBase, submittedRunId, sourceDiscussionId].join('/')}
@@ -1566,24 +1760,29 @@ function App() {
             </div>
           )}
 
-          {stage === 'history' && (
+          {localStage === 'history' && (
             <div className="stage-panel">
               <HistoryView
                 key={`history-${source}`}
                 apiBase={apiBase}
                 source={source}
-                onOpenDiscussion={handleOpenDiscussion}
+                onOpenDiscussion={(runId, linkedTaskRunId) => handleOpenDiscussion(runId, linkedTaskRunId, 'history')}
+                onOpenRequirements={(runId, linkedTaskRunId) => handleOpenDiscussion(runId, linkedTaskRunId, 'requirements')}
                 onOpenRun={handleOpenRun}
+                onOpenArchive={handleOpenArchive}
                 onDeleted={handleHistoryDeleted}
               />
             </div>
           )}
         </div>
 
-        {panelOpen && stage === 'orchestrate' && (
+        {panelOpen && localStage === 'orchestrate' && (
           <TaskDetailPanel
             key={`${source}:${meta?.run_id ?? ''}`}
             task={selectedTask}
+            tasks={tasks}
+            onNavigate={goToResolution}
+            onRecover={recoverNode}
             dataSource={source}
             onClose={() => setPanelOpen(false)}
             onSelectTask={selectTask}
@@ -1595,7 +1794,7 @@ function App() {
           />
         )}
       </div>
-      {planConflict && draftTasks && meta?.plan_id === planConflict.planId && (
+      {!archiveStage && planConflict && draftTasks && meta?.plan_id === planConflict.planId && (
         <PlanConflictDialog
           conflict={planConflict.error}
           busy={rebasing}

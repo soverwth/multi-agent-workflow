@@ -6,7 +6,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -83,7 +83,7 @@ class LocalAgentGateway:
                     "你是需求分析 Agent。请围绕用户想法生成有针对性的澄清问题，"
                     "问题要依据想法、约束和已回答内容而变化，不要输出固定模板。"
                     "只输出 JSON: problem, assumptions, open_questions, needs_more_context。"
-                    "open_questions 必须是纯问题字符串数组。"
+                    "open_questions 必须是纯问题字符串数组。若需求已足够明确，返回空数组并将 needs_more_context 设为 false。"
                 ),
                 user={"idea": idea, "constraints": constraints, "answers": answers},
                 context={"run_id": run_id, "node_id": "INTAKE", "role": "产品经理"},
@@ -96,7 +96,7 @@ class LocalAgentGateway:
                 question = item.get("question") if isinstance(item, dict) else item
                 if isinstance(question, str) and question.strip():
                     questions.append(question.strip())
-            if not questions:
+            if not questions and (raw_questions or result.get("needs_more_context") is not False):
                 raise AgentExecutionError("模型未给出澄清问题。")
             return {
                 "problem": str(result.get("problem") or f"围绕“{idea}”形成可评审的 MVP 建设方案。"),
@@ -349,7 +349,6 @@ class LocalAgentGateway:
             valid_ids = {item["claim_id"] for item in blackboard.get("claims", [])}
             existing_objections = {
                 item["objection_id"]: item for item in blackboard.get("objections", [])
-                if item.get("status") in ("open", "responded")
             }
             scope = blackboard.get("discussion_scope")
             scoped_ids = {ref for item in (scope or {}).get("decisions", []) for ref in item["objection_ids"]}
@@ -393,8 +392,12 @@ class LocalAgentGateway:
                     if not isinstance(item, dict):
                         raise AgentExecutionError(f"{role} 返回了非对象异议。")
                     same_issue = item.get("same_issue_as")
-                    if isinstance(same_issue, str) and same_issue in existing_objections:
-                        continue
+                    previous = existing_objections.get(same_issue.strip()) if isinstance(same_issue, str) else None
+                    if previous is not None:
+                        evidence = "".join(str(item.get("evidence") or "").split())
+                        old_evidence = "".join(str(previous.get("evidence") or "").split())
+                        if previous.get("status") in ("open", "responded") or not evidence or evidence == old_evidence:
+                            continue
                     normalized = {
                         "raised_by": role,
                         "target_id": str(item.get("target_id") or ""),
@@ -448,7 +451,8 @@ class LocalAgentGateway:
                     "已有具体做法和可执行的验证条件可以解决设计问题，待测试不等于已经验证。"
                     "缺少外部事实、合规依据或圆桌索取的证据时保持开放；证据已提供时在复核理由中写明来源。"
                     "不得把猜测、转述或其他角色的异议判为已关闭。"
-                    "同一问题复用原编号，可用 same_issue_as 指向仍存在的异议。只新增当前方案引入且无法由既有异议覆盖的阻断。"
+                    "重复问题使用 same_issue_as 引用历史编号，包括已经处置的异议。"
+                    "当前方案引入新阻断，或新证据足以改变既有结论时，请提出异议并写明依据。"
                     "若输入包含 discussion_scope，所有角色审核同一方案。只在明确同意所列具体决定且保留用户硬约束时，才把自己的编号放入 resolved_ids。"
                     "defer 仅表示同意该能力留在首版以外，外部证据仍须在正式开放前验证。该能力对首版不可缺时继续保留异议。"
                     "resolution_reasons 写清认可的取舍、可用的验收条件和仍缺的证据。"
@@ -556,11 +560,17 @@ class LocalAgentGateway:
 
     def draft_proposal(self, blackboard: dict, extra_context: list[str] | None = None) -> str:
         if self.llm_client.enabled():
+            def validate_proposal(result: dict) -> str | None:
+                proposal = result.get("proposal")
+                if not isinstance(proposal, str) or len(proposal.strip()) < 80:
+                    return "模型 Proposal 的 proposal 必须是覆盖所需评审内容的 Markdown 字符串，正文至少 80 字。"
+                return None
+
             result = self._complete_with_compact_retry(
                 system=(
                     "你是 Proposal 起草 Agent。基于观点、异议、用户补充起草方案。"
                     '只输出 {"proposal":"方案正文"}。proposal 必须是 Markdown 字符串，换行写成 JSON 转义。'
-                    "用简短段落概述背景、目标、MVP、风险与验证计划，优先写可执行的规则，避免复述讨论原文。"
+                    "正文至少 80 字，用简短段落概述背景、目标、MVP、风险与验证计划，优先写可执行的规则。"
                     "把已复核方案的 guidance.check 写入验证计划；保持待核实条件与原型范围，不能把设计评审写成已实测或已获准上线。"
                 ),
                 user={
@@ -577,12 +587,10 @@ class LocalAgentGateway:
                     "node_id": "PROPOSAL_REVIEW", "role": "方案整合者",
                 },
                 compact_instruction="只用一个简短 Markdown 字符串写入 proposal，保留原型范围、明确取舍和待执行验证。",
+                validate_result=validate_proposal,
             )
-            proposal = result.get("proposal")
-            if not isinstance(proposal, str) or len(proposal.strip()) < 80:
-                raise AgentExecutionError("模型 Proposal 必须是覆盖所需评审内容的字符串。")
             self._source(blackboard, "proposal_draft", "llm")
-            return proposal.strip() + "\n\n<!-- generation_source: llm -->"
+            return result["proposal"].strip() + "\n\n<!-- generation_source: llm -->"
         self._source(blackboard, "proposal_draft", "local-offline-fallback")
         supplement = ""
         if extra_context:
@@ -609,6 +617,8 @@ class LocalAgentGateway:
                         "只输出 JSON: stance, reason；stance 只能 Agree/Conditional/Disagree/Pending。"
                     ),
                     user={
+                        "idea": blackboard.get("idea", ""),
+                        "constraints": blackboard.get("constraints", ""),
                         "proposal": blackboard.get("proposal_draft", ""),
                         "requirements_draft": blackboard.get("requirements_draft"),
                         "objections": blackboard.get("objections", []),
@@ -687,30 +697,37 @@ class LocalAgentGateway:
         return scoped
 
     def _complete_with_compact_retry(
-        self, *, compact_instruction: str = (
+        self,
+        *,
+        compact_instruction: str = (
             "本次只输出满足本批验收所需的最小完整契约；操作、字段、实体和边界均不得复述其他需求，"
             "不写解释性长文，summary 不超过 80 字；不得为缩短输出而省略本批必需操作、"
             "错误语义、有限状态枚举或旧风险修复。"
-        ), **request: Any,
+        ),
+        validate_result: Callable[[dict], str | None] | None = None,
+        **request: Any,
     ) -> dict:
-        """真实输出超限或 JSON 不完整时只做一次紧凑重试；原始失败仍保留。"""
+        """输出截断、非法 JSON 或字段格式不符时，尝试一次紧凑重试。"""
         try:
-            return self._complete(**request)
+            result = self._complete(**request)
         except AgentExecutionError as error:
             message = str(error)
             if "max_tokens" not in message and "不是合法 JSON" not in message:
                 raise
-            recovery = dict(request)
-            recovery["system"] = request["system"] + (
-                "【输出预算恢复】上一次真实输出被截断，或 JSON 不完整 / 不合法。"
-            ) + compact_instruction + "输出前自行检查所有括号、引号与逗号。"
-            recovery["user"] = {
-                **request["user"],
-                "output_budget_recovery": (
-                    "上一响应达到 max_tokens 或不是合法 JSON；请生成紧凑且完整的 JSON。"
-                ),
-            }
-            return self._complete(**recovery)
+            retry_reason = "上一响应达到 max_tokens 或不是合法 JSON，请生成紧凑且完整的 JSON。"
+        else:
+            retry_reason = validate_result(result) if validate_result else None
+            if retry_reason is None:
+                return result
+        recovered = self._complete(
+            system=request["system"] + "【输出预算恢复】根据反馈修正上次输出。"
+            + compact_instruction + "输出前自行检查所有括号、引号与逗号。",
+            user={**request["user"], "output_budget_recovery": retry_reason},
+            context=request["context"],
+        )
+        if validate_result and (error := validate_result(recovered)):
+            raise AgentExecutionError(f"自动重试后仍未获得有效输出。{error}")
+        return recovered
 
     def _reconcile_duplicate_entities(
         self, design_spec: dict, merged: dict[str, Any], previous: dict,

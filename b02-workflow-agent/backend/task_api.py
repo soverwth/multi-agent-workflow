@@ -77,7 +77,10 @@ def default_stack(
                     raise
             else:
                 runner_gateway = TaskExecutionGateway(
-                    mode="runner", runner_callable=ModelFileRunner(llm_client, deliverables_root=delivery_path),
+                    mode="runner", runner_callable=ModelFileRunner(
+                        llm_client, deliverables_root=delivery_path,
+                        on_progress=lambda *args: orchestrator.record_progress(*args),
+                    ),
                 )
 
         def executor(request):
@@ -697,7 +700,7 @@ class TaskApi:
             raise WorkflowError("max_steps 必须是整数。", 400) from error
         if max_steps < 1:
             raise WorkflowError("max_steps 必须大于 0。", 400)
-        return self.orchestrator.run(run_id, max_steps=max_steps)
+        return self.orchestrator.run(run_id, max_steps=max_steps, max_parallel=payload.get("max_parallel", 2))
 
     def events(self, run_id: str, query: dict[str, list[str]]) -> dict[str, Any]:
         after_raw = (query.get("after") or [None])[0]

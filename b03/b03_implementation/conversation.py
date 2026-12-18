@@ -49,6 +49,7 @@ class ConversationStore:
                 CREATE TABLE IF NOT EXISTS conversation_messages (
                     message_id TEXT PRIMARY KEY,
                     run_id TEXT NOT NULL,
+                    stage TEXT,
                     role TEXT NOT NULL,
                     kind TEXT NOT NULL,
                     action TEXT,
@@ -67,7 +68,7 @@ class ConversationStore:
             )
             conn.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(conversation_messages)")}
-            for column in ("opponent_role", "ref_id", "group_id"):
+            for column in ("opponent_role", "ref_id", "group_id", "stage"):
                 if column not in columns:
                     conn.execute(f"ALTER TABLE conversation_messages ADD COLUMN {column} TEXT")
             conn.commit()
@@ -77,6 +78,7 @@ class ConversationStore:
         *,
         run_id: str,
         content: str,
+        stage: str | None = None,
         role: str = "user",
         kind: str = "user",
         action: str | None = None,
@@ -96,6 +98,7 @@ class ConversationStore:
         message = {
             "message_id": message_id or "MSG-" + uuid.uuid4().hex[:12].upper(),
             "run_id": run_id,
+            "stage": stage,
             "role": role,
             "kind": kind,
             "action": action,
@@ -122,9 +125,9 @@ class ConversationStore:
             conn.executemany(
                 """
                 INSERT INTO conversation_messages
-                    (message_id, run_id, role, kind, action, target_role, opponent_role, ref_id, group_id,
+                    (message_id, run_id, stage, role, kind, action, target_role, opponent_role, ref_id, group_id,
                      content, created_at, consumed_at, applied_to)
-                VALUES (:message_id, :run_id, :role, :kind, :action, :target_role, :opponent_role, :ref_id, :group_id,
+                VALUES (:message_id, :run_id, :stage, :role, :kind, :action, :target_role, :opponent_role, :ref_id, :group_id,
                         :content, :created_at, :consumed_at, :applied_to)
                 """,
                 records,

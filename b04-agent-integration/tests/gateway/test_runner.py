@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -186,6 +187,7 @@ def test_scope_matches_complete_path_segments_and_globs():
     assert not assert_in_scope("app2/main.py", ["app"])
     assert assert_in_scope("src/auth/login.py", ["src/**/*.py"])
     assert not assert_in_scope("src/auth/login.txt", ["src/**/*.py"])
+    assert not assert_in_scope("other/src/auth/login.py", ["src/auth/*"])
 
 
 def test_failed_check_leaves_no_artifacts_on_disk(tmp_path):
@@ -262,6 +264,32 @@ def test_model_budget_grows_after_truncated_response(tmp_path, write_scope, prio
     result = invoke(tmp_path, llm, request(write_scope=write_scope, previous_output_truncations=prior_truncations))
     assert result["known_issues"][0]["code"] == "MODEL_TRUNCATED"
     assert llm.calls[0]["context"]["max_tokens"] == llm.calls[0]["context"]["output_token_limit"] == limit
+
+
+def test_runner_honors_higher_config_and_reports_only_request_metadata(tmp_path):
+    fake = FakeLLM(response())
+    fake.config = SimpleNamespace(model="fixture", max_output_tokens=100_000, timeout_seconds=60,
+                                  api_key="never-return-me", extra_body={})
+    events = []
+    output = invoke(tmp_path, fake, on_progress=lambda request, phase, info: events.append((phase, info)))
+    assert output["status"] == "SUCCEEDED"
+    assert [phase for phase, _ in events] == ["model", "validate", "checks", "write"]
+    assert events[0][1] == {"model": "fixture", "timeout_seconds": 60, "token_limit": 16_384, "artifact_count": 0}
+    assert fake.calls[0]["context"]["max_tokens"] == 16_384
+    invoke(tmp_path, fake, request(last_truncated_limit=16_384, previous_output_truncations=1))
+    assert fake.calls[1]["context"]["max_tokens"] == 32_768
+
+
+def test_checks_cannot_accidentally_pass_against_an_unrelated_sibling(tmp_path):
+    root = tmp_path / "deliverables" / "RUN-REAL-RUNNER"
+    root.mkdir(parents=True)
+    (root / "unrelated.md").write_text("unrelated", encoding="utf-8")
+    fake = FakeLLM(response(checks=[{
+        "test_id": "TC-ACTIVITY-01", "target": "unrelated.md", "contains": ["unrelated"],
+    }]))
+    result = invoke(tmp_path, fake, request(input_artifact_paths=[]))
+    assert result["status"] == "FAILED"
+    assert "unrelated" not in fake.calls[0]["user"]
 
 
 def test_final_delivery_requires_and_writes_runnable_index(tmp_path):

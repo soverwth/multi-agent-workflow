@@ -6,14 +6,28 @@
 
 import { STAGE_GROUPS, type StageKey } from '../constants/stages';
 
+const ARCHIVE_HINTS: Record<StageKey, string> = {
+  overview: '项目想法 / 运行编号',
+  discussion: '原始项目想法',
+  roundtable: '讨论流程 / 异议',
+  requirements: '需求定稿',
+  spec: '接口契约 / 任务计划',
+  orchestrate: '任务目标 / 角色 / 状态',
+  agents: '质量门 / 重试 / 测试报告',
+  delivery: '功能演示 / 集成测试',
+  observation: '事件节选 / 模型调用',
+  history: '需求 / 任务 / 运行记录',
+};
+
 interface Props {
   value: StageKey;
   onChange: (stage: StageKey) => void;
+  viewingArchive?: boolean;
   /** 已完成的页面（由 App 根据运行状态推断），用于显示绿色完成态。 */
   doneKeys?: Set<StageKey>;
 }
 
-export function StageNav({ value, onChange, doneKeys }: Props) {
+export function StageNav({ value, onChange, viewingArchive = false, doneKeys }: Props) {
   return (
     <nav className="sidebar" aria-label="工作台页面导航">
       {STAGE_GROUPS.map((group) => (
@@ -36,7 +50,7 @@ export function StageNav({ value, onChange, doneKeys }: Props) {
                 <span className="stage-no">{stage.no}</span>
                 <span className="stage-text">
                   <b>{stage.label}</b>
-                  <small>{stage.hint}</small>
+                  <small>{viewingArchive ? ARCHIVE_HINTS[stage.key] : stage.hint}</small>
                 </span>
               </button>
             );

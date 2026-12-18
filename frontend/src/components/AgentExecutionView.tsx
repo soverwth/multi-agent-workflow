@@ -13,7 +13,9 @@ import {
   narrativeForEvent,
   narrativeForStatus,
 } from '../constants/naturalLanguage';
-import { statusColors, statusLabels } from '../constants/status';
+import { statusColors } from '../constants/status';
+import { executing, progressLabel } from '../utils/executionProgress';
+import { Elapsed } from './ExecutionProgress';
 import type { DataSource, Task } from '../types/task';
 
 interface ActivityEvent {
@@ -77,7 +79,7 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
   return (
     <div className="stage-panel agents-stage">
       <div className="stage-panel-head">
-        <h2>06 · Agent 执行中心</h2>
+        <h2>07 · Agent 执行中心</h2>
         <p>
           按执行角色汇总任务：当前任务、真实事件日志、测试结果与异常信息都来自后端快照。
           点击任务可回到「编排与执行」查看完整详情。
@@ -98,7 +100,8 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
       ) : (
         <div className="agent-groups">
           {groups.map((group) => {
-            const current = group.active[0] ?? group.tasks[0];
+            const active = group.active.filter(executing);
+            const currentTasks = active.length ? active : group.active.slice(0, 1);
             const succeeded = group.tasks.filter((task) => task.status === 'SUCCEEDED').length;
             const failures = group.tasks.filter((task) =>
               ['FAILED', 'BLOCKED'].includes(task.status),
@@ -132,14 +135,15 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
 
                 <div className="agent-current">
                   <b>当前任务</b>
-                  {current ? (
-                    <button type="button" className="agent-task-link" onClick={() => onSelectTask(current.task_id)}>
-                      <span style={{ color: statusColors[current.status] }}>● {statusLabels[current.status]}</span>
+                  {currentTasks.length ? currentTasks.map((current) => (
+                    <button key={current.task_id} type="button" className="agent-task-link" onClick={() => onSelectTask(current.task_id)}>
+                      <span style={{ color: statusColors[current.status] }}>● {progressLabel(current)}</span>
                       <strong>{current.task_id}</strong>
+                      {source === 'real' && executing(current) && <Elapsed start={current.started_at} />}
                       <span>{current.goal}</span>
                       <small>{narrativeForStatus(current.status)}</small>
                     </button>
-                  ) : <span>暂无任务</span>}
+                  )) : <span>暂无执行中的任务</span>}
                 </div>
 
                 <div className="agent-columns">
@@ -167,7 +171,7 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
                     ) : (
                       <>
                         <ul className="agent-evidence">
-                          {evidences.slice(0, 8).map((evidence) => (
+                          {evidences.sort((a, b) => Number(a.passed) - Number(b.passed)).slice(0, 8).map((evidence) => (
                             <li key={`${evidence.task_id}-${evidence.case_id}`}>
                               <span className={evidence.passed ? 'ok' : 'bad'}>
                                 {evidence.passed ? '通过' : '未通过'}
@@ -198,7 +202,7 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
                             <button type="button" className="text-link" onClick={() => onSelectTask(task.task_id)}>
                               {task.task_id}
                             </button>
-                            <span>{task.error || task.blocked_reason || task.objections[0]?.reason || '存在未关闭缺陷'}</span>
+                            <span>{task.objections[0]?.reason || task.error || task.blocked_reason || '存在未关闭缺陷'}</span>
                           </li>
                         ))}
                       </ul>

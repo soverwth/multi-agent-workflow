@@ -1,18 +1,30 @@
 /**
  * 讨论阶段一（A—H）的展示常量：从 RoundTableView 拆出，便于复用且不破坏 Fast Refresh。
  */
-import type { ConversationMessage, DiscussionRun } from '../api/workbenchApi';
+import type { ConversationMessage, DiscussionRun, RoundtableAction } from '../api/workbenchApi';
 
 export function isAwaitingObjectionReview(run: DiscussionRun | null): boolean {
   return run?.scenario === 'normal' && run.status === 'STOPPED' && run.stage === 'EVALUATE'
     && Boolean(run.blackboard?.objections?.some((item) => item.status === 'open'));
 }
 
+export function isAwaitingProposalRevision(run: DiscussionRun | null): boolean {
+  return run?.scenario === 'normal' && run.status === 'STOPPED' && run.stage === 'PROPOSAL_REVIEW'
+    && !run.blackboard?.r1;
+}
+
+export function isAtDiscussionConfirmation(run: DiscussionRun | null): boolean {
+  return run?.stage === 'HUMAN_CONFIRMATION' && ['READY', 'WAITING_HUMAN'].includes(run.status);
+}
+
+export function latestScopeFailure(run: DiscussionRun | null) {
+  if (run?.events?.at(-1)?.type !== 'DISCUSSION_SCOPE_STOPPED') return undefined;
+  return [...run.events].reverse().find((event) => event.type === 'DISCUSSION_SCOPE_UNAVAILABLE')?.payload;
+}
+
 /** 最近一次整合失败是否属于暂时性故障（连接/模型报错），重试可能成功。 */
 export function scopeFailureIsTransient(run: DiscussionRun | null): boolean {
-  const last = run?.events?.[run.events.length - 1];
-  if (last?.type !== 'DISCUSSION_SCOPE_STOPPED') return false;
-  return last.payload?.transient === true;
+  return latestScopeFailure(run)?.transient === true;
 }
 
 /**
@@ -20,9 +32,11 @@ export function scopeFailureIsTransient(run: DiscussionRun | null): boolean {
  * 必须补充新的首版范围或证据才能继续；暂时性故障可直接重试。
  */
 export function canReconsiderDiscussion(run: DiscussionRun | null, messages: ConversationMessage[]): boolean {
-  if (!run || !isAwaitingObjectionReview(run)) return false;
+  if (!run) return false;
+  const proposal = isAwaitingProposalRevision(run);
+  if (!proposal && !isAwaitingObjectionReview(run)) return false;
   if (scopeFailureIsTransient(run) && transientScopeRetries(run) <= 2) return true;
-  const needsNewContext = run.events?.some((event) => event.type === 'DISCUSSION_RECONSIDERED'
+  const needsNewContext = proposal || run.events?.some((event) => event.type === 'DISCUSSION_RECONSIDERED'
     && event.payload?.scope_review === true)
     || run.events?.[run.events.length - 1]?.type === 'DISCUSSION_SCOPE_STOPPED';
   if (!needsNewContext) return true;
@@ -57,6 +71,17 @@ export const DISCUSSION_PHASES = [
   { code: 'H', name: '细化设计' },
 ];
 
+export const ROUNDTABLE_ACTION_LABELS: Record<RoundtableAction, string> = {
+  call_on: '点名发言',
+  follow_up: '追问观点',
+  demand_evidence: '要求举证',
+  debate: '让两位 Agent 辩论',
+};
+
+export const DISCUSSION_STANCE_LABELS: Record<string, string> = {
+  Agree: '赞同', Disagree: '反对', Conditional: '有条件赞同', Pending: '待表态',
+};
+
 /** 后端 stage 名 → 八阶段代号（STOPPED/COMPLETED 等控制态另行处理） */
 const STAGE_TO_PHASE: Record<string, string> = {
   INTAKE: 'A',
@@ -76,6 +101,11 @@ export function phaseIndexForStage(stage: string | undefined): { current: number
   const code = STAGE_TO_PHASE[stage ?? ''] ?? 'A';
   const index = DISCUSSION_PHASES.findIndex((item) => item.code === code);
   return { current: index, done: index };
+}
+
+export function discussionPhaseName(stage?: string): string {
+  if (stage === 'COMPLETED') return '讨论完成';
+  return DISCUSSION_PHASES.find((phase) => phase.code === STAGE_TO_PHASE[stage ?? ''])?.name ?? stage ?? '';
 }
 
 export const SEATS = [

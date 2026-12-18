@@ -132,7 +132,19 @@ class LlmAdapterTests(unittest.TestCase):
             framed = gateway.frame("方块小游戏", "离线运行", run_id="RUN-GAME")
         self.assertEqual(["如何计分？", "贴墙时怎样旋转？"], framed["open_questions"])
 
-    def test_critique_uses_original_scope_and_recorded_decisions(self):
+    def test_framing_allows_no_questions_when_requirements_are_clear(self):
+        client = OpenAICompatibleClient(LLMConfig(api_key="secret", enabled=True))
+        gateway = LocalAgentGateway(client)
+        response = {"open_questions": [], "needs_more_context": False}
+        with patch.object(client, "complete_json", return_value=response):
+            framed = gateway.frame("离线方块小游戏", "规则已说明", run_id="RUN-GAME")
+            self.assertEqual([], framed["open_questions"])
+            self.assertFalse(framed["needs_more_context"])
+            response["needs_more_context"] = True
+            with self.assertRaisesRegex(AgentExecutionError, "未给出澄清问题"):
+                gateway.frame("离线方块小游戏", "规则待确认", run_id="RUN-GAME")
+
+    def test_critique_and_proposal_review_use_original_scope_and_recorded_decisions(self):
         client = OpenAICompatibleClient(LLMConfig(api_key="secret", enabled=True))
         gateway = LocalAgentGateway(client)
         board = {
@@ -142,10 +154,11 @@ class LlmAdapterTests(unittest.TestCase):
             "decisions": [{"decision_id": "D001", "kind": "scope_adopted", "content": "支持同局暂停"}],
         }
         with patch.object(client, "complete_json", return_value={
-            "objections": [], "stance": {"stance": "Agree", "reason": "键盘流程明确"},
+            "objections": [], "stance": "Agree", "reason": "键盘流程明确",
         }) as complete:
             gateway.critique(board, 2, "normal", ["P 键切换暂停"])
-        self.assertEqual(4, complete.call_count)
+            gateway.review_proposal(board, ["P 键切换暂停"])
+        self.assertEqual(8, complete.call_count)
         for call in complete.call_args_list:
             payload = json.loads(call.kwargs["user"])
             for field in ("idea", "constraints", "decisions"):
@@ -170,6 +183,25 @@ class LlmAdapterTests(unittest.TestCase):
         self.assertEqual(board["constraints"], json.loads(retry["user"])["constraints"])
         self.assertTrue(drafted.startswith(proposal))
         self.assertEqual("llm", board["generation_sources"]["proposal_draft"])
+
+    def test_proposal_retries_wrong_json_shape_and_stops_after_second_bad_response(self):
+        client = OpenAICompatibleClient(LLMConfig(api_key="secret", enabled=True))
+        gateway = LocalAgentGateway(client)
+        board = {"run_id": "RUN-GAME", "idea": "离线方块小游戏"}
+        body = (
+            "背景与目标为交付可运行的离线方块小游戏。MVP 提供键盘移动、旋转、落块和消行计分，"
+            "保留暂停与重开。风险是叠块与边界碰撞处理，验证计划覆盖顶线结束、计分、暂停和离线启动。"
+        )
+        wrong_shape = {"proposal": {"summary": body}}
+        with patch.object(client, "complete_json", side_effect=[wrong_shape, {"proposal": body}]) as complete:
+            self.assertTrue(gateway.draft_proposal(board).startswith(body))
+        self.assertEqual(2, complete.call_count)
+        self.assertIn("proposal", json.loads(complete.call_args.kwargs["user"])["output_budget_recovery"])
+
+        with patch.object(client, "complete_json", return_value={"proposal": "过短"}) as complete:
+            with self.assertRaisesRegex(AgentExecutionError, "Proposal"):
+                gateway.draft_proposal(board)
+        self.assertEqual(2, complete.call_count)
 
     def test_local_fallback_changes_requirements_by_idea(self):
         gateway = RequirementGateway(OpenAICompatibleClient(LLMConfig(enabled=False)))

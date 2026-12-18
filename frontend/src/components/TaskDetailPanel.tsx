@@ -6,13 +6,19 @@
  */
 
 import { useState, type ReactNode } from 'react';
-import { statusColors, statusLabels } from '../constants/status';
+import { statusColors } from '../constants/status';
+import type { StageKey } from '../constants/stages';
+import { executing, formatElapsed, problemRoot, progressLabel } from '../utils/executionProgress';
+import { Elapsed, PhaseList, ProblemAdvice } from './ExecutionProgress';
 import type { DataSource, Task } from '../types/task';
 import type { TaskContent } from '../utils/taskPlanFields';
 import { TaskNodeEditor } from './TaskNodeEditor';
 
 interface Props {
   task: Task | null;
+  tasks: Task[];
+  onNavigate: (stage: StageKey) => void;
+  onRecover?: (taskId: string) => void;
   dataSource?: DataSource;
   onClose?: () => void;
   /** 点击任务编号 / 依赖任务时联动定位（与 DAG、时间线共用）。 */
@@ -72,6 +78,9 @@ function Chips({
 
 export function TaskDetailPanel({
   task,
+  tasks,
+  onNavigate,
+  onRecover,
   dataSource = 'simulation',
   onClose,
   onSelectTask,
@@ -94,13 +103,17 @@ export function TaskDetailPanel({
   const findings = (task.review?.findings ?? []).filter((item) => item.severity === 'blocking');
   const isReal = dataSource === 'real';
   const needsAttention = task.status === 'FAILED' || task.status === 'BLOCKED';
+  const root = needsAttention ? problemRoot(task, tasks) : undefined;
+  const waiting = task.depends_on.filter((id) => tasks.find((t) => t.task_id === id)?.status !== 'SUCCEEDED');
+  const lastFailure = task.attempts.filter((attempt) => attempt.result === 'failure').at(-1);
+  const live = isReal && executing(task);
 
   return (
     <aside className="detail-panel" aria-label={`任务 ${task.task_id} 详情`}>
       <header className="detail-header">
         <strong>{task.task_id}</strong>
         <span className="status-pill" style={{ background: color }}>
-          {statusLabels[task.status]}
+          {progressLabel(task)}
         </span>
         <span className={`source-tag ${isReal ? 'real' : 'sim'}`} title="数据来源：真实后端或本地模拟">
           {isReal ? '真实接口' : '模拟数据'}
@@ -129,27 +142,43 @@ export function TaskDetailPanel({
         </>
       )}
 
-      <Section title="人工介入">
-        {needsAttention ? (
-          <div className={`alert ${task.status === 'BLOCKED' ? 'blocked' : 'error'}`}>
-            <strong>{task.status === 'BLOCKED' ? '任务被阻断' : '任务失败'}</strong>
-            <div>{task.error || task.blocked_reason || '后端未提供具体原因，请结合事件流排查。'}</div>
-            <div className="hint">
-              重试预算由后端状态机控制（retry {task.retry_count}）；前端只发起控制指令，不直接改写状态。
-            </div>
+      {(task.attempt_id > 0 || task.started_at || Boolean(task.progress?.length)) && <Section title="执行过程">
+        {task.attempt_id > 0 && <div>
+          第 {task.attempt_id} 次尝试 · 已重试 {task.retry_count}/{task.retry_budget ?? 0} 次
+          {live && task.started_at && <> · <Elapsed start={task.started_at} /></>}
+        </div>}
+        {task.progress?.length ? <PhaseList phases={task.progress} active={live} finished={task.finished_at} />
+          : task.started_at && <div className="hint">本次记录没有分步计时，可查看尝试历史和事件流。</div>}
+        {(live || task.status === 'READY') && lastFailure?.note &&
+          <div className="hint">上次未通过 · {lastFailure.note.replace(/^technical_recovery:/, '')}</div>}
+        {task.status === 'SUCCEEDED' && <div className="hint">
+          {task.review?.decision === 'ACCEPT' ? '质量门已通过' : '此节点已完成'} · {task.outputs.length} 个产物
+        </div>}
+      </Section>}
+
+      <Section title="下一步与人工介入">
+        {root && root.task_id !== task.task_id ? (
+          <div className="alert blocked">
+            先解决上游 <button className="text-link" onClick={() => onSelectTask?.(root.task_id)}>{root.task_id}</button>
+            的问题。此节点无需重复执行。
           </div>
-        ) : task.status === 'REVIEWING' ? (
-          <div className="alert info">
-            <strong>等待质量门验收</strong>
-            <div>质量门结论：{task.review?.decision || '待返回'}</div>
-            {findings.map((item) => (
-              <div key={`${item.code}-${item.message}`} className="hint">
-                {item.code}: {item.message}
-              </div>
-            ))}
-          </div>
+        ) : root ? (
+          <>
+            <ProblemAdvice task={root} onNavigate={onNavigate} onRecover={onRecover} />
+            <div className="danger-text">{findings[0]?.message || task.error || task.blocked_reason}</div>
+            {onRecover && task.can_recover && <small>重新排队会保留已通过的节点。之后点击「运行至完成」继续。</small>}
+          </>
+        ) : needsAttention ? (
+          <div className="hint">{task.removed ? '对应需求已移除。' : '请核对依赖关系与判定节点选择的分支。'}</div>
+        ) : waiting.length > 0 && task.status !== 'SUCCEEDED' ? (
+          <><div className="hint">等待以下上游完成验收</div><Chips items={waiting} empty="" onItemClick={onSelectTask} /></>
         ) : (
-          <div className="hint">当前状态无需人工介入；可单步推进观察状态迁移。</div>
+          <div className="hint">
+            {task.status === 'SUCCEEDED' ? '可查看下方文件、测试和验收记录。'
+              : task.status === 'REVIEWING' ? '质量门正在核对候选提交、规定测试与历史缺陷。'
+              : task.status === 'RUNNING' ? '执行完成后自动送验。若要调整目标，请先暂停后续派发。'
+              : '等待调度器派发。单步会按依赖顺序推进一个就绪任务。'}
+          </div>
         )}
         {canControl ? (
           <div className="control-grid detail-controls">
@@ -160,9 +189,7 @@ export function TaskDetailPanel({
               运行至完成
             </button>
           </div>
-        ) : (
-          <div className="hint">模拟数据不发送控制指令；切到「真实接口」后可操作。</div>
-        )}
+        ) : !isReal && <div className="hint">切到「真实接口」后可操作。</div>}
       </Section>
 
       <Section title="负责与追踪">
@@ -280,8 +307,12 @@ export function TaskDetailPanel({
           <ul className="plain-list">
             {task.attempts.map((attempt) => (
               <li key={`${attempt.attempt_id}-${attempt.started_at}`}>
-                #{attempt.attempt_id} · {attempt.result} · retry {attempt.retry_count}
+                第 {attempt.attempt_id} 次 · {attempt.result === 'success' ? '通过' : attempt.result === 'failure' ? '未通过' : '进行中'}
+                {attempt.finished_at && ` · ${formatElapsed(Date.parse(attempt.finished_at) - Date.parse(attempt.started_at))}`}
                 {attempt.note ? ` · ${attempt.note}` : ''}
+                {attempt.progress?.length && (attempt.attempt_id !== task.attempt_id || !task.progress?.length)
+                  ? <details><summary>查看分步耗时</summary>
+                    <PhaseList phases={attempt.progress} finished={attempt.finished_at} /></details> : null}
               </li>
             ))}
           </ul>

@@ -40,8 +40,8 @@ def run_case(command, *, cwd, log_file, timeout_seconds, max_output_bytes=104857
         return {"status": "ERROR", "exit_code": None, "duration_seconds": time.monotonic() - started}
     def drain():
         count = 0
-        with Path(log_file).open("wb") as log:
-            while chunk := process.stdout.read(4096):
+        with process.stdout as output, Path(log_file).open("wb") as log:
+            while chunk := output.read(4096):
                 remaining = max_output_bytes - count
                 if remaining > 0: log.write(chunk[:remaining])
                 count += len(chunk)

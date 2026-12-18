@@ -13,7 +13,7 @@
 在「项目总览」的「自定义模型设置」中可以填写模型接口、名称与凭据。
 
 布局为「顶栏品牌 / 项目切换 / 数据源」+ 左侧按阶段分组的侧栏 + 内容区。
-全程无人工审批门：需求确认由 agent 角色互相确认完成，用户只通过圆桌插话参与，流程不因等待而暂停。
+新讨论默认自动推进，也可在项目总览选择手动模式。必要澄清、高影响价值取舍、方案评审及定稿前会请求用户确认。用户同意继续后仍须通过四角色评审。暂停自动推进时正在执行的步骤会正常结束。刷新或重新打开历史项目后可在「当前进度与待办」恢复，浏览历史不会发起新的模型调用。
 
 数据源严格区分「模拟推演」与「真实接口」，界面会明确标注当前来源，
 连接失败时不会把模拟数据当作真实数据展示。
@@ -40,7 +40,7 @@ B02 会优先提供该目录；如果尚未构建，B02 仍会回退到自己的
 
 ### 独立开发（可选，保留 Vite 热更新）
 
-`vite.config.ts` 会把 `/api` 和 `/ws` 转发到 7100，因此仍然只把 B02 作为后端服务：
+`vite.config.ts` 会把 API、WebSocket、成果预览和归档请求转发到 7100，因此仍然只把 B02 作为后端服务：
 
 ```bash
 # 终端一
@@ -59,15 +59,15 @@ npm run dev
 | 页面 | 展示内容 | 数据来源 |
 | --- | --- | --- |
 | 01 项目总览 | 项目名称、目标、阶段、完成进度；提交想法创建项目 | `GET /api/runs`、`GET /api/task-runs`、`POST /api/runs` |
-| 02 项目主理人 | 提交想法 → 推进讨论 → agent 共识确认 R1 → 进入第二阶段 | `POST /api/runs`、`POST /api/runs/{id}/until-control-point`、`POST /api/runs/{id}/confirm`、`POST /api/task-runs/from-discussion` |
-| 03 需求讨论 | A—H 八阶段进度看板；圆桌（四席位、发言记录、插话输入）。圆桌交互为阶段三占位，暂不发送请求 | 讨论运行黑板 |
+| 02 项目主理人 | 提交想法 → 自动讨论 → 确认是否评审定稿 → 进入第二阶段 | `POST /api/runs`、`POST /api/runs/{id}/step`、`POST /api/runs/{id}/recover`、`POST /api/task-runs/from-discussion` |
+| 03 需求讨论 | A—H 阶段进度、待处理事项、圆桌插话与历史对话 | `GET /api/runs/{id}`、`GET/POST /api/runs/{id}/messages`、`POST /api/runs/{id}/roundtable` |
 | 04 需求与方案 | 需求分析、PRD（需求草案/R1）、候选方案、异议、agent 角色表态 | `GET /api/runs/{id}`、`GET /api/runs/{id}/design-spec` |
-| 05 规格与计划 | 设计规格基线卡（baseline_id / sha256 / 父链占位）、版本链、模型 API 配置、设计规格查看、从设计规格启动 | `GET/POST /api/llm/config`、`GET /api/runs/{id}/design-spec`、`POST /api/task-runs/from-spec` |
-| 06 编排与执行 | DAG / 甘特排期 / 时间线 / 事件流四种视图、运行控制、回放与断点恢复 | `GET /api/task-runs/{id}`、`/dag`、`/events?after=`、`POST .../step`、`/run`、`/replay`、`GET .../restore` |
+| 05 规格与计划 | 设计规格基线、版本链、设计审查与规格导入 | `GET /api/runs/{id}/specification-review`、`POST /api/task-runs/from-spec` |
+| 06 编排与执行 | 任务分解、DAG、甘特排期、时间线、事件流、运行控制与回放 | `GET /api/task-runs/{id}`、`/events?after=`、`POST .../step`、`/run`、`/replay`、`GET .../restore` |
 | 07 Agent 执行 | 按角色聚合当前任务、真实事件日志、测试证据与异常 | 由任务快照与事件流推导 |
-| 08 成果交付 | 生成文件、测试报告、运行导出 | 任务快照 `artifacts`/`evidence`/`logs` |
-| 09 观测与回溯 | 跨阶段时间轴、模型调用工件表、三级回溯入口（均为阶段三占位） | 任务快照与事件流；模型调用记录待后端接入 |
-| 10 历史项目 | 查看需求讨论与任务运行。可勾选多条后确认删除，同步清理工作台保存的本地文件 | `GET /api/runs`、`GET /api/task-runs`、`POST /api/history/delete` |
+| 08 成果交付 | 生成文件、测试报告、已验收的 Windows EXE 下载与归档演示 | 任务快照、`GET /api/task-runs/{id}/download`、成果归档 |
+| 09 观测与回溯 | 跨阶段时间轴、模型调用及事件回溯 | 讨论与任务观测接口、`GET /api/task-runs/{id}/model-calls` |
+| 10 历史项目 | 查看本机讨论、关联任务运行和只读归档。本机记录支持批量确认删除 | `GET /api/runs`、`GET /api/task-runs`、`GET /api/history/archives`、`POST /api/history/delete` |
 
 > 尚未产生的内容（例如没有 R1 时的设计规格、没有运行时的交付物）会明确标注"未产生 / 暂无"，
 > 不会用模拟数据冒充真实执行结果。占位功能均以「占位 / 待接入」徽标明示。
@@ -77,11 +77,11 @@ npm run dev
 | 模式 | 数据来源 | 说明 |
 | --- | --- | --- |
 | 模拟推演 | `src/data/taskRunFixture.json` | 由**真实编排器**（B02+B03+B04+B06）跑出的历史运行快照，不是手工编造。可在下拉框切换「全部通过」「失败/阻断」两个场景 |
-| 真实接口 | `GET /api/task-runs/{run_id}`、`/dag`、`/events?after=` | 每 3 秒轮询；事件用序号游标增量拉取并去重；首次加载失败清空任务，之后失败保留最近成功快照并标注「重连中/已离线」，不回退成模拟数据 |
+| 真实接口 | `GET /api/task-runs/{run_id}`、`/events?after=` | 在任务监控页面每 3 秒读取快照和增量事件。DAG 使用快照中的任务依赖，同一运行暂时断线时保留最近一次成功快照 |
 
 `taskRunFixture.json` 由 `workflow_runtime/make_frontend_fixture.py` 生成，可随时重新生成。
 
-## 05 编排与执行：四种任务视图
+## 06 编排与执行的四种监控视图
 
 同一个任务数组支持四种观察角度，切换不改变任何状态：
 
@@ -103,7 +103,7 @@ npm run dev
 | 点击任务展示输入、输出、依赖、验收、测试、日志、提交、缺陷 | `src/components/TaskDetailPanel.tsx` |
 | 真实接口接入与来源区分 | `src/api/taskRunApi.ts`、`src/hooks/useTaskRun.ts` |
 | 模拟/真实数据源切换 | `src/App.tsx` |
-| 阶段化工作台（八个页面） | `src/components/StageNav.tsx`、`src/App.tsx` |
+| 阶段化工作台（十个页面） | `src/components/StageNav.tsx`、`src/App.tsx` |
 | 项目总览 / 创建项目 | `src/components/ProjectOverview.tsx`、`src/api/workbenchApi.ts` |
 | 需求与方案（PRD / 候选方案 / 确认结果） | `src/components/RequirementsView.tsx` |
 | Agent 执行中心（角色 / 日志 / 测试 / 异常） | `src/components/AgentExecutionView.tsx` |
@@ -122,7 +122,7 @@ npm run dev
 ```bash
 npm run build     # tsc -b && vite build
 npm run lint      # oxlint
-npm run test      # vitest run（20 个纯函数/接口适配单测）
+npm run test      # vitest 纯函数与接口适配单测
 ```
 
 单测覆盖：任务映射与事件状态推导、时间轴与关键路径、自然语言提示、
@@ -138,12 +138,13 @@ python -m backend.app --host 127.0.0.1 --port 7100
 # 另开终端
 cd ../frontend
 node tests/ui_smoke.mjs http://127.0.0.1:7100    # 功能冒烟（导航 / DAG / 视图 / 表单 / 错误隔离）
+node tests/ui_workbench_regression.mjs http://127.0.0.1:7100  # 项目关联、长指令与轮询
 node tests/ui_layout.mjs http://127.0.0.1:7100   # 布局断言（侧栏/顶栏/内容区、无横向溢出、窄屏断点）
 ```
 
 覆盖内容：十页面导航逐页渲染与四组分组、DAG 节点与九态图例、四种任务视图切换、
 失败场景阻塞节点、任务详情面板、项目主理人的想法输入与 agent 共识确认入口、
-圆桌 / 观测 / 基线占位页、模型 API 配置与设计规格入口、
+圆桌插话 / 观测空态 / 规格基线、模型 API 配置与设计规格入口、
 真实接口未连接时的错误提示且不渲染模拟节点；界面不再出现人工审批措辞。
 
 如只验证前端静态产物，也可以用 `vite preview` 临时占用 4321；这不属于正式集成运行。
@@ -168,10 +169,10 @@ frontend/
 │   ├── components/
 │   │   ├── StageNav.tsx            # 分组侧边栏导航（定义在 constants/stages.ts）
 │   │   ├── ProjectOverview.tsx     # 项目总览与创建
-│   │   ├── RoundTableView.tsx      # 需求讨论：八阶段看板 + 圆桌（占位）
+│   │   ├── RoundTableView.tsx      # 需求讨论：八阶段看板、圆桌与历史对话
 │   │   ├── RequirementsView.tsx    # 需求分析与 agent 共识表态
 │   │   ├── BaselineCard.tsx        # 设计规格基线卡（hash / 父链占位）
-│   │   ├── ObservationView.tsx     # 观测与回溯（阶段三占位）
+│   │   ├── ObservationView.tsx     # 事件、模型调用与回溯
 │   │   ├── AgentExecutionView.tsx  # Agent 执行中心
 │   │   ├── HistoryView.tsx         # 历史项目
 │   │   ├── TaskGraph.tsx           # React Flow 画布

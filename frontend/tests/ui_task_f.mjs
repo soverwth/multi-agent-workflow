@@ -49,6 +49,9 @@ function mockDiscussion() {
     const { run, messages } = item;
     if (pathname.endsWith('/messages') && method === 'GET') return Response.json({ messages: [...messages].reverse() });
     if (pathname.endsWith('/messages') || pathname.endsWith('/roundtable')) {
+      if (run.status === 'RUNNING') {
+        await new Promise((resolve) => { window.acceptFeedback = resolve; });
+      }
       const { text, content, action, target_role, opponent_role, ref_id } = JSON.parse(options.body);
       const id = `MSG-${run.run_id}-${messages.length + 1}`;
       const message = {
@@ -57,6 +60,19 @@ function mockDiscussion() {
       };
       messages.push(message);
       return Response.json({ queued: true, message_id: id, pending_count: messages.filter((item) => !item.consumed_at).length, message }, { status: 202 });
+    }
+    if (pathname.endsWith('/step') && window.delayEvaluation && !window.finishEvaluation) {
+      run.stage = 'EVALUATE';
+      run.status = 'RUNNING';
+      run.blackboard.open_questions = ['首版支持哪些平台？', '是否需要联网？'];
+      run.blackboard.objections = [{
+        objection_id: 'O001', status: 'open', content: '发布范围需要确认',
+        guidance: { proposal: '首版仅在本地运行', check: '验证离线启动' },
+      }];
+      await new Promise((resolve) => { window.finishEvaluation = resolve; });
+      run.status = 'READY';
+      run.stage = 'CRITIQUE';
+      return Response.json({ run });
     }
     if (pathname.endsWith('/step')) {
       item.messages = messages.map((message) => {
@@ -106,9 +122,14 @@ async function verifyRoundtable({ cdp, base, openPage, openStage, check, integra
   await click(page, '.source-switch button', '真实接口');
   await openStage(page, '项目总览');
   await fill(page, '#project-idea', '为学校设计失物招领工具，支持认领审核');
+  await fill(page, 'select[aria-label="讨论推进方式"]', 'manual');
   await click(page, '.project-create-card button', '提交想法，创建项目');
   const input = 'textarea[aria-label="圆桌插话"]';
   await waitFor(page, `Boolean(document.querySelector('${input}'))`);
+  if (integration) {
+    await click(page, '.page-head-actions button', '推进一阶段');
+    await waitFor(page, contains('.discussion-checkpoint', '提出想法'));
+  }
   await fill(page, input, '插话测试：请纳入隐私限制');
   await click(page, '.roundtable-composer button', '发送');
   await waitFor(page, contains('.roundtable-composer [role="alert"]', '暂时无法发送'));
@@ -122,10 +143,6 @@ async function verifyRoundtable({ cdp, base, openPage, openStage, check, integra
   const plainPostEntries = await evaluate(page, () => [...document.querySelectorAll('.chat-log > div')]
     .find((item) => item.textContent.includes('插话测试：请纳入隐私限制'))?.querySelectorAll(':scope > .chat-msg').length ?? 0);
   check(plainPostEntries === 1, '普通插话作为用户约束消费，不自动向质疑者提问');
-  if (integration) {
-    await click(page, '.page-head-actions button', '推进一阶段');
-    await waitFor(page, `Boolean(document.querySelectorAll('.chat-log .chat-msg').length > 3)`);
-  }
   const actions = [
     ['点名发言', '技术架构师'], ['追问观点', '产品经理'],
     ['要求举证', '产品经理'], ['让两位 Agent 辩论', '技术架构师'],
@@ -158,12 +175,77 @@ async function verifyRoundtable({ cdp, base, openPage, openStage, check, integra
   await waitFor(page, 'Boolean(window.releaseRoundtableReceipt)');
   await openStage(page, '项目总览');
   await fill(page, '#project-idea', '创建第二场讨论以验证草稿隔离');
+  await fill(page, 'select[aria-label="讨论推进方式"]', 'manual');
   await click(page, '.project-create-card button', '提交想法，创建项目');
   await waitFor(page, `document.querySelector('${input}')?.disabled === false`);
   await fill(page, input, '第二场讨论的新草稿');
   await page.evaluate('window.releaseRoundtableReceipt()');
   await sleep(200);
   check(await page.evaluate(`document.querySelector('${input}').value === '第二场讨论的新草稿'`), '上一场讨论的迟到回执保留当前草稿');
+}
+
+async function verifyInFlightFeedback({ cdp, base, openPage, openStage, check }) {
+  console.log('\n[讨论推进中补充说明]');
+  const page = await openPage(cdp, base, `(${mockDiscussion})(); (${rejectFirstMessage})();`);
+  await click(page, '.source-switch button', '真实接口');
+  await openStage(page, '项目总览');
+  await fill(page, '#project-idea', '离线笔记工具');
+  await page.evaluate('window.delayEvaluation = true');
+  await click(page, '.project-create-card button', '提交想法，创建项目');
+  const form = '.discussion-feedback';
+  await waitFor(page, `document.querySelector('.discussion-checkpoint[data-status="RUNNING"] ${form}') !== null`);
+  await page.evaluate(`document.querySelectorAll('.discussion-prompt').forEach(item => { item.open = true; })`);
+  const position = await page.evaluate(`(() => {
+    const field = document.querySelector('${form} textarea');
+    field.scrollIntoView({ block: 'center' });
+    const rect = field.getBoundingClientRect();
+    return { x: rect.x + 12, y: rect.y + 12 };
+  })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await page.send('Input.dispatchMouseEvent', { type, ...position, button: 'left', clickCount: 1 });
+  }
+  await page.send('Input.insertText', { text: '只支持桌面浏览器' });
+  const hasDraft = `document.querySelector('${form} textarea').value === '只支持桌面浏览器'`;
+  check(await page.evaluate(hasDraft), '收敛分歧期间可以点击输入补充说明');
+  check(await page.evaluate(`!document.querySelector('.discussion-option input').matches(':disabled')`), '同时可以选择异议处理方案');
+  await click(page, form + ' button', '提交给评审');
+  await waitFor(page, contains(form + ' [role="alert"]', '暂时无法发送'));
+  check(await page.evaluate(hasDraft), '提交出错后可直接重试原回答');
+  await click(page, form + ' button', '提交给评审');
+  await waitFor(page, 'Boolean(window.acceptFeedback)');
+  check(await page.evaluate(`document.querySelector('${form} button').disabled
+    && !document.querySelectorAll('${form} textarea')[1].disabled`), '提交时只锁定当前问题，其他问题仍可填写');
+  await page.evaluate('window.acceptFeedback()');
+  await waitFor(page, contains('.discussion-pending', '1 条'));
+  check(await page.evaluate(contains('.chat-log', '澄清问题：首版支持哪些平台？\n我的补充：只支持桌面浏览器')), '回答带上对应问题，在运行中入队');
+  await click(page, '.page-head-actions button', '暂停自动推进');
+  await page.evaluate('window.finishEvaluation()');
+  await click(page, '.page-head-actions button', '推进一阶段');
+  await waitFor(page, contains('.chat-log', '已应用'));
+  check(await page.evaluate(contains(form, '已读取')), '应用后更新原问题的回执');
+}
+
+async function verifyAutomaticDiscussion({ cdp, base, openPage, openStage, check }) {
+  const page = await openPage(cdp, base);
+  await click(page, '.source-switch button', '真实接口');
+  await openStage(page, '项目总览');
+  await fill(page, '#project-idea', '离线笔记工具');
+  await click(page, '.project-create-card button', '提交想法，创建项目');
+  await waitFor(page, contains('.discussion-decision', '是否进入方案评审'));
+  const id = await page.evaluate("document.querySelector('.page-head-actions .badge').title");
+  const read = async () => (await (await fetch(base + '/api/runs/' + id)).json()).run;
+  await sleep(500);
+  const before = await read();
+  check(before.stage === 'PROPOSAL_REVIEW' && !before.blackboard.r1, '创建后自动完成普通步骤，未经同意不会定稿');
+  await click(page, '.discussion-decision button', '暂不推进');
+  await waitFor(page, contains('.discussion-checkpoint', '讨论已暂停'));
+  await click(page, '.page-head-actions button', '恢复讨论');
+  await waitFor(page, contains('.discussion-decision', '是否进入方案评审'));
+  await click(page, '.discussion-decision button', '同意，评审并定稿');
+  await waitFor(page, contains('.discussion-checkpoint', '需求讨论已完成'));
+  const after = await read();
+  check(after.events.filter(e => e.type === 'USER_CONTINUED').length === 1
+    && after.events.filter(e => e.type === 'R1_PUBLISHED').length === 1, '恢复后仍需确认，只发布一次定稿');
 }
 
 async function verifyObjectionGuidance({ cdp, base, openPage, openStage, check }) {
@@ -187,6 +269,11 @@ async function verifyObjectionGuidance({ cdp, base, openPage, openStage, check }
   const row = `[...document.querySelectorAll('tbody tr')].find(el => el.textContent.includes(${JSON.stringify(runId)}))`;
   await waitFor(page, `Boolean(${row})`);
   await page.evaluate(`${row}.querySelector('button').click()`);
+  await waitFor(page, contains('.discussion-history', '完整讨论记录'));
+  await waitFor(page, contains('.discussion-history', '年龄校验是否会长期保存身份证原件'));
+  check(await page.evaluate(contains('.discussion-history', '完成本轮互相质疑')), '历史记录包含各轮事件与用户对话');
+  await click(page, '.discussion-view-switch button', '当前进度与待办');
+  await waitFor(page, contains('.discussion-checkpoint', '待复核异议'));
   await waitFor(page, contains('.objection-guidance-list', '演示时无需上传身份证'));
   check(await page.evaluate(contains('.objection-guidance-list', '上线前要核实')), '显示通俗解释、可试方案和待核实条件');
   await click(page, '.page-head-actions button', '让 Agent 拟方案并复议');
@@ -194,6 +281,19 @@ async function verifyObjectionGuidance({ cdp, base, openPage, openStage, check }
   const { run } = await (await fetch(base + runPath)).json();
   check(run.status === 'STOPPED' && !run.blackboard.r1 && run.blackboard.objections[0]?.status === 'open',
     '无需填写技术答案即可复议，缺证据仍保持开放');
+  const response = '.discussion-checkpoint .discussion-prompt';
+  const choice = `[...document.querySelectorAll('${response} .discussion-option')].find(el => el.textContent.includes('演示时无需上传身份证'))`;
+  await waitFor(page, `Boolean(${choice})`);
+  await page.evaluate(`(() => {
+    const option = ${choice};
+    option.closest('details').open = true;
+    option.querySelector('input').click();
+  })()`);
+  await waitFor(page, `!${choice}.closest('form').querySelector('button[type="submit"]').disabled`);
+  await page.evaluate(`${choice}.closest('form').querySelector('button[type="submit"]').click()`);
+  await waitFor(page, contains('.discussion-checkpoint', '评审会在下一次推进时读取'));
+  const { messages } = await (await fetch(base + runPath + '/messages')).json();
+  check(messages.some((item) => item.content.includes('希望评审复核的做法') && !item.consumed_at), '选择现有做法会写入对应异议的待处理消息');
 }
 
 async function verifySpecificationDocuments({ cdp, base, openPage, openStage, check }) {
@@ -401,7 +501,9 @@ export async function verifyPlan({ cdp, base, openPage, openStage, dragPointer, 
 
 export async function verifyTaskF(options) {
   await verifyRoundtable(options);
+  await verifyInFlightFeedback(options);
   if (options.integration) {
+    await verifyAutomaticDiscussion(options);
     await verifyObjectionGuidance(options);
     await verifySpecificationDocuments(options);
   }

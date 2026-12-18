@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fetchPlanDocument } from '../api/taskRunApi';
 import type { Task } from '../types/task';
+import { progressLabel } from '../utils/executionProgress';
 
 type Plan = Awaited<ReturnType<typeof fetchPlanDocument>>;
 
@@ -87,7 +88,7 @@ export function TaskDecompositionView({ apiBase, planId, planVersion, tasks, sel
           <ul className="decomposition-list">
             {visibleTasks.map((task) => <li key={task.task_id} className={selectedId === task.task_id ? 'selected' : undefined}>
               <button type="button" className="decomposition-task" aria-pressed={selectedId === task.task_id} onClick={() => onSelectTask(task.task_id)}>
-                <code>{task.task_id}</code>
+                <code>{task.task_id} · {progressLabel(task)}</code>
                 <strong>{task.goal}</strong>
               </button>
               {Boolean(task.design_refs?.length || task.req_refs?.length) && <small>来源 {[...(task.req_refs ?? []), ...(task.design_refs ?? [])].join('、')}</small>}

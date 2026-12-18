@@ -188,14 +188,13 @@ export function RequirementsView({
     const controller = new AbortController();
     void listDiscussionRuns(apiBase, controller.signal)
       .then((data) => {
-        setRuns(data.runs ?? []);
-        if (!selectedRunId && data.runs?.length) onSelectRun(data.runs[0].run_id);
+        if (!controller.signal.aborted) setRuns(data.runs ?? []);
       })
       .catch((caught: unknown) => {
         if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : String(caught));
       });
     return () => controller.abort();
-  }, [apiBase, isReal, onSelectRun, selectedRunId]);
+  }, [apiBase, isReal]);
 
   useEffect(() => {
     if (!isReal || !selectedRunId) return undefined;

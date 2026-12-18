@@ -52,6 +52,17 @@ export interface AttemptRecord {
   finished_at?: string | null;
   result: 'success' | 'failure' | 'running';
   note?: string;
+  progress?: TaskPhase[];
+}
+
+export interface TaskPhase {
+  phase: string;
+  started_at: string;
+  model?: string;
+  token_limit?: number;
+  timeout_seconds?: number;
+  artifact_count?: number;
+  check_count?: number;
 }
 
 /** 日志引用（用于展示与哈希核对） */
@@ -78,6 +89,10 @@ export interface Task {
   evidence: TestEvidence[];     // 验收证据清单
   objections: Objection[];      // 关联的异议/缺陷
   attempts: AttemptRecord[];    // 尝试历史
+  progress?: TaskPhase[];
+  retry_budget?: number;
+  can_recover?: boolean;
+  can_retry_program?: boolean;
   blocked_reason?: string | null;
   error?: string | null;
   source?: DataSource;          // 单条任务的数据来源（缺省时取全局）

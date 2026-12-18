@@ -229,7 +229,7 @@ async function verifyStages(cdp) {
   const labels = [
     ['项目总览', '项目总览'],
     ['项目主理人', '项目主理人'],
-    ['需求讨论', '需求讨论 · 见证想法变成需求'],
+    ['需求讨论', '需求讨论'],
     ['需求与方案', '需求与方案'],
     ['规格与计划', '规格与计划'],
     ['Agent 执行', 'Agent'],
@@ -239,8 +239,8 @@ async function verifyStages(cdp) {
   ];
   for (const [label, heading] of labels) {
     const clicked = await openStage(page, label);
-    const text = await page.evaluate('document.body.innerText');
-    check(clicked && text.includes(heading), `「${label}」页渲染出「${heading}」`);
+    const content = await page.evaluate('document.querySelector(".app-content")?.innerText ?? ""');
+    check(clicked && content.includes(heading), `「${label}」页渲染出「${heading}」`);
   }
 
   // 侧栏按阶段分组

@@ -1,22 +1,23 @@
 /**
- * B05-D24/D26：从 B02 真实接口加载任务运行（快照 + DAG + 事件）。
+ * B05-D24/D26：从 B02 真实接口加载任务快照和事件。
  *
  * 设计约束：
  * - 真实接口失败时**不得**把模拟数据当作真实数据展示；
- * - 首次加载失败会清空数据；之后轮询失败只标记「降级」，保留最近一次
- *   成功快照，并在界面上明确提示，避免把旧数据误认为当前状态；
+ * - 同一运行轮询失败时保留最近一次成功快照，切换运行时隔离旧快照和指令结果；
  * - 事件流用后端 `/events?after=<sequence>` 做增量游标，按 sequence 去重；
  * - 轮询间隔可配置，卸载时清理定时器与在途请求。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   changeTaskRunControl,
   controlTaskRun,
   fetchTaskRun,
+  recoverTask,
   replayTaskRun,
   restoreTaskRun,
   type RunEvent,
+  type TaskApiConfig,
   type TaskApiResult,
   type TaskRunControlAction,
 } from '../api/taskRunApi';
@@ -27,6 +28,7 @@ export interface UseTaskRunOptions {
   runId: string;
   /** 轮询间隔（毫秒）；0 表示只加载一次。 */
   pollIntervalMs?: number;
+  maxParallel?: 1 | 2;
   enabled?: boolean;
 }
 
@@ -44,9 +46,9 @@ export interface TaskRunState {
   tasks: Task[];
   meta: TaskApiResult['meta'] | null;
   events: RunEvent[];
-  dag: TaskApiResult['dag'] | null;
   loading: boolean;
   error: string | null;
+  commandError: string | null;
   lastUpdated: string | null;
   /** 连接状态，用于界面显示「断线重连中 / 最近一次快照」。 */
   connection: RunConnection;
@@ -57,6 +59,8 @@ export interface TaskRunState {
   reload: () => void;
   step: () => Promise<void>;
   runToCompletion: (maxSteps?: number) => Promise<void>;
+  recover: (taskId: string) => Promise<void>;
+  commandPending: boolean;
   controlPending: boolean;
   changeControl: (action: TaskRunControlAction) => Promise<void>;
   replay: () => Promise<void>;
@@ -66,176 +70,163 @@ export interface TaskRunState {
 const MAX_EVENTS = 5000;
 
 function mergeEvents(previous: RunEvent[], incoming: RunEvent[]): RunEvent[] {
+  if (incoming.length === 0) return previous;
   const byKey = new Map<string, RunEvent>();
   for (const event of previous) byKey.set(event.event_id || `seq-${event.sequence}`, event);
   for (const event of incoming) byKey.set(event.event_id || `seq-${event.sequence}`, event);
   return [...byKey.values()].sort((a, b) => a.sequence - b.sequence).slice(-MAX_EVENTS);
 }
 
+interface RunRead {
+  target: TaskApiConfig;
+  loading: boolean;
+  connection: RunConnection;
+  error: string | null;
+  snapshot?: TaskApiResult & { cursor: number; sampledAt: string };
+}
+
+interface RunCommand {
+  target: TaskApiConfig;
+  pending: boolean;
+  error?: string;
+  replay?: ReplayResult;
+}
+
 export function useTaskRun(options: UseTaskRunOptions): TaskRunState {
   const { baseUrl, runId, pollIntervalMs = 0, enabled = true } = options;
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [meta, setMeta] = useState<TaskApiResult['meta'] | null>(null);
-  const [events, setEvents] = useState<RunEvent[]>([]);
-  const [dag, setDag] = useState<TaskApiResult['dag'] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
-  const [connection, setConnection] = useState<RunConnection>('idle');
-  const [eventCursor, setEventCursor] = useState(0);
-  const [replayResult, setReplayResult] = useState<ReplayResult | null>(null);
+  const target = useMemo(() => enabled && baseUrl && runId ? { baseUrl, runId } : null, [baseUrl, enabled, runId]);
+  const [read, setRead] = useState<RunRead>();
+  const [command, setCommand] = useState<RunCommand>();
+  const [control, setControl] = useState<RunCommand>();
   const [reloadToken, setReloadToken] = useState(0);
-
-  const [controlPending, setControlPending] = useState(false);
-  const controllerRef = useRef<AbortController | null>(null);
+  const readRef = useRef<AbortController | null>(null);
+  const commandRef = useRef<AbortController | null>(null);
   const controlRef = useRef<AbortController | null>(null);
-  const cursorRef = useRef(0);
-  const failuresRef = useRef(0);
 
-  const reload = useCallback(() => setReloadToken((value) => value + 1), []);
-
-  const applyResult = useCallback((result: TaskApiResult, incremental: boolean) => {
-    setTasks(result.tasks);
-    setMeta(result.meta);
-    setDag(result.dag);
-    setEvents((prev) => mergeEvents(incremental ? prev : [], result.events));
-    const nextCursor = result.events.reduce((max, event) => Math.max(max, event.sequence), cursorRef.current);
-    cursorRef.current = nextCursor;
-    setEventCursor(nextCursor);
-    failuresRef.current = 0;
-    setConnection('online');
-    setError(null);
-    setLastUpdated(new Date().toISOString());
+  const reload = useCallback(() => {
+    readRef.current?.abort();
+    setReloadToken((value) => value + 1);
   }, []);
 
-  const load = useCallback(
-    async (incremental: boolean) => {
-      if (!enabled || !baseUrl || !runId || (controllerRef.current && !controllerRef.current.signal.aborted)) return;
-      const controller = new AbortController();
-      controllerRef.current = controller;
-      setLoading(true);
-      setConnection((prev) => (prev === 'offline' ? 'syncing' : prev));
+  useEffect(() => {
+    if (!target) return undefined;
+    const controller = new AbortController();
+    readRef.current = controller;
+    let inFlight = false;
+    let cursor: number | undefined;
+    let failures = 0;
+    const load = async () => {
+      if (inFlight || controller.signal.aborted) return;
+      inFlight = true;
+      setRead((current) => current?.target === target
+        ? { ...current, loading: true, connection: current.connection === 'offline' ? 'syncing' : current.connection }
+        : { target, loading: true, connection: 'syncing', error: null });
       try {
-        const result = await fetchTaskRun(
-          { baseUrl, runId },
-          controller.signal,
-          incremental ? Math.max(cursorRef.current, 0) : undefined,
-        );
+        const incremental = cursor !== undefined;
+        const result = await fetchTaskRun(target, controller.signal, cursor);
         if (controller.signal.aborted) return;
-        applyResult(result, incremental);
+        const nextCursor = result.events.reduce((max, event) => Math.max(max, event.sequence), cursor ?? 0);
+        const sampledAt = new Date().toISOString();
+        cursor = nextCursor;
+        failures = 0;
+        setRead((current) => {
+          const previousEvents = incremental && current?.target === target ? current.snapshot?.events ?? [] : [];
+          return {
+            target, loading: false, connection: 'online', error: null,
+            snapshot: { ...result, events: mergeEvents(previousEvents, result.events), cursor: nextCursor, sampledAt },
+          };
+        });
       } catch (caught) {
         if (controller.signal.aborted) return;
-        failuresRef.current += 1;
-        setConnection(failuresRef.current >= 3 ? 'offline' : 'degraded');
-        setError(caught instanceof Error ? caught.message : String(caught));
-        // 首次加载失败必须清空：不能让旧运行的数据冒充当前运行。
-        // 后续轮询失败保留最近一次成功快照，由 connection 状态负责标注降级。
-        if (!incremental) {
-          setTasks([]);
-          setMeta(null);
-          setDag(null);
-          setEvents([]);
-          cursorRef.current = 0;
-          setEventCursor(0);
-        }
+        failures += 1;
+        const connection = failures >= 3 ? 'offline' : 'degraded';
+        const error = caught instanceof Error ? caught.message : String(caught);
+        setRead((current) => ({
+          target, connection, error, loading: false, snapshot: current?.target === target ? current.snapshot : undefined,
+        }));
       } finally {
-        if (controllerRef.current === controller) {
-          controllerRef.current = null;
-          if (!controller.signal.aborted) setLoading(false);
-        }
+        inFlight = false;
       }
-    },
-    [applyResult, baseUrl, enabled, runId],
-  );
-
-  useEffect(() => {
-    // 未启用时无需清空：调用方在模拟数据源下不会读取这里的真实数据。
-    if (!enabled || !baseUrl || !runId) return undefined;
-
-    controllerRef.current?.abort();
-    cursorRef.current = 0;
-    failuresRef.current = 0;
-    // 不在这里同步 setState：全量加载完成后 applyResult 会用新事件整体替换旧列表，
-    // 同时重置游标与连接状态，避免 effect 触发级联渲染。
-    void load(false);
-
-    let timer: ReturnType<typeof setInterval> | null = null;
-    if (pollIntervalMs > 0) {
-      timer = setInterval(() => void load(true), pollIntervalMs);
-    }
-    return () => {
-      if (timer) clearInterval(timer);
-      controllerRef.current?.abort();
     };
-  }, [baseUrl, runId, pollIntervalMs, enabled, reloadToken, load]);
+    void load();
+    const timer = pollIntervalMs > 0 ? setInterval(() => void load(), pollIntervalMs) : null;
+    return () => {
+      if (timer !== null) clearInterval(timer);
+      controller.abort();
+    };
+  }, [pollIntervalMs, reloadToken, target]);
 
-  const command = useCallback(
-    async (invoke: () => Promise<void>) => {
-      if (!enabled || !baseUrl || !runId) return;
-      setLoading(true);
+  useEffect(() => () => {
+    commandRef.current?.abort();
+    controlRef.current?.abort();
+  }, [target]);
+
+  const sendCommand = useCallback(
+    async (invoke: (config: TaskApiConfig, signal: AbortSignal) => Promise<ReplayResult | void>) => {
+      if (!target || (commandRef.current && !commandRef.current.signal.aborted)) return;
+      const controller = new AbortController();
+      commandRef.current = controller;
+      setCommand({ target, pending: true });
+      setControl((current) => current?.target === target && !current.pending ? undefined : current);
       try {
-        await invoke();
-        setError(null);
+        const replay = await invoke(target, controller.signal);
+        if (controller.signal.aborted) return;
+        setCommand({ target, pending: false, replay: replay ?? undefined });
         reload();
       } catch (caught) {
-        setError(caught instanceof Error ? caught.message : String(caught));
+        if (controller.signal.aborted) return;
+        setCommand({ target, pending: false, error: caught instanceof Error ? caught.message : String(caught) });
       } finally {
-        setLoading(false);
+        if (commandRef.current === controller) commandRef.current = null;
       }
     },
-    [baseUrl, enabled, reload, runId],
+    [reload, target],
   );
 
   const step = useCallback(
-    () => {
-      setReplayResult(null);
-      return command(() => controlTaskRun({ baseUrl, runId }, 'step'));
-    },
-    [baseUrl, command, runId],
+    () => sendCommand((config, signal) => controlTaskRun(config, 'step', undefined, signal)),
+    [sendCommand],
   );
   const runToCompletion = useCallback(
-    (maxSteps = 200) => {
-      setReplayResult(null);
-      return command(() => controlTaskRun({ baseUrl, runId }, 'run', maxSteps));
-    },
-    [baseUrl, command, runId],
+    (maxSteps = 200) => sendCommand((config, signal) => controlTaskRun(config, 'run', maxSteps, signal, options.maxParallel)),
+    [sendCommand, options.maxParallel],
   );
-  useEffect(() => () => controlRef.current?.abort(), [baseUrl, enabled, runId]);
+  const recover = useCallback(
+    (taskId: string) => sendCommand((config, signal) => recoverTask(config, taskId, signal)),
+    [sendCommand],
+  );
 
   const changeControl = useCallback(async (action: TaskRunControlAction) => {
-    if (!enabled || !baseUrl || !runId || (controlRef.current && !controlRef.current.signal.aborted)) return;
+    if (!target || (controlRef.current && !controlRef.current.signal.aborted)) return;
     const controller = new AbortController();
     controlRef.current = controller;
-    setControlPending(true);
+    setControl({ target, pending: true });
+    setCommand((current) => current?.target === target && !current.pending ? undefined : current);
     try {
-      const { run } = await changeTaskRunControl({ baseUrl, runId }, action, controller.signal);
+      const { run } = await changeTaskRunControl(target, action, controller.signal);
       if (controller.signal.aborted) return;
-      controllerRef.current?.abort();
-      setMeta((current) => current?.run_id === run.run_id ? { ...current, status: run.status } : current);
-      setError(null);
       reload();
+      setRead((current) => {
+        const snapshot = current?.target === target ? current.snapshot : undefined;
+        if (!current || !snapshot || snapshot.meta.run_id !== run.run_id) return current;
+        return { ...current, snapshot: { ...snapshot, meta: { ...snapshot.meta, status: run.status } } };
+      });
+      setControl({ target, pending: false });
     } catch (caught) {
-      if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : String(caught));
+      if (controller.signal.aborted) return;
+      setControl({ target, pending: false, error: caught instanceof Error ? caught.message : String(caught) });
     } finally {
-      if (controlRef.current === controller) {
-        controlRef.current = null;
-        setControlPending(false);
-      }
+      if (controlRef.current === controller) controlRef.current = null;
     }
-  }, [baseUrl, enabled, reload, runId]);
+  }, [reload, target]);
 
   const restore = useCallback(
-    () => {
-      setReplayResult(null);
-      return command(async () => {
-        await restoreTaskRun({ baseUrl, runId });
-      });
-    },
-    [baseUrl, command, runId],
+    () => sendCommand(async (config, signal) => { await restoreTaskRun(config, signal); }),
+    [sendCommand],
   );
   const replay = useCallback(
-    () => command(async () => {
-      const result = await replayTaskRun({ baseUrl, runId });
+    () => sendCommand(async (config, signal) => {
+      const result = await replayTaskRun(config, signal);
       const mismatches = Array.isArray(result.mismatches)
         ? (result.mismatches as { task_id?: unknown; snapshot?: unknown; replayed?: unknown }[]).map((item) => ({
             task_id: String(item.task_id ?? ''),
@@ -243,31 +234,38 @@ export function useTaskRun(options: UseTaskRunOptions): TaskRunState {
             replayed: String(item.replayed ?? ''),
           }))
         : [];
-      setReplayResult({
+      return {
         consistent: result.consistent === true,
         mismatches,
         eventCount: typeof result.event_count === 'number' ? result.event_count : 0,
         lastSequence: typeof result.last_sequence === 'number' ? result.last_sequence : 0,
-      });
+      };
     }),
-    [baseUrl, command, runId],
+    [sendCommand],
   );
 
+  const currentRead = read?.target === target ? read : undefined;
+  const snapshot = currentRead?.snapshot;
+  const currentCommand = command?.target === target ? command : undefined;
+  const currentControl = control?.target === target ? control : undefined;
+
   return {
-    tasks,
-    meta,
-    events,
-    dag,
-    loading,
-    error,
-    lastUpdated,
-    connection,
-    eventCursor,
-    replayResult,
+    tasks: snapshot?.tasks ?? [],
+    meta: snapshot?.meta ?? null,
+    events: snapshot?.events ?? [],
+    loading: Boolean(target && (!currentRead || currentRead.loading || currentCommand?.pending)),
+    error: currentRead?.error ?? null,
+    commandError: currentControl?.error ?? currentCommand?.error ?? null,
+    lastUpdated: snapshot?.sampledAt ?? null,
+    connection: currentRead?.connection ?? (target ? 'syncing' : 'idle'),
+    eventCursor: snapshot?.cursor ?? 0,
+    replayResult: currentCommand?.replay ?? null,
     reload,
     step,
     runToCompletion,
-    controlPending,
+    recover,
+    commandPending: currentCommand?.pending ?? false,
+    controlPending: currentControl?.pending ?? false,
     changeControl,
     replay,
     restore,

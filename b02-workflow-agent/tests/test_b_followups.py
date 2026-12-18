@@ -537,6 +537,45 @@ class BFollowUpTests(unittest.TestCase):
 
         return response
 
+    def test_discussion_ignores_closed_objection_repeats_and_keeps_new_evidence(self):
+        original = self.llm.complete_json
+        objection = {
+            "target_id": "C001", "category": "fact", "severity": "high", "status": "open",
+            "content": "终局需要明确重开入口。", "evidence": "旧验收稿没有写明入口。",
+        }
+        for label, repeated, expected in (
+            ("引用原编号", {"same_issue_as": "O001"}, "COMPLETED"),
+            ("原样重复", objection, "COMPLETED"),
+            ("有新证据", {**objection, "same_issue_as": "O001", "evidence": "最新实现的终局界面缺少重开按钮。"}, "STOPPED"),
+        ):
+            with self.subTest(case=label):
+                def response(**kwargs):
+                    result = original(**kwargs)
+                    node = kwargs["context"]["node_id"]
+                    if node == "DISCUSSION_SCOPE":
+                        for decision in result["decisions"]:
+                            decision["disposition"] = "adopt"
+                    if node == "CRITIQUE" and kwargs["context"]["role"] == "质疑者":
+                        round_number = json.loads(kwargs["user"])["round"]
+                        new_by_round = {
+                            1: objection,
+                            2: {**objection, "content": "暂停计时规则待确定。"},
+                            3: repeated,
+                        }
+                        result["objections"] = [new_by_round[round_number]]
+                    return result
+
+                run_id = self.controller.create_run("构建离线方块小游戏", "通过按钮重开", max_rounds=3)["run_id"]
+                with patch.object(self.llm, "complete_json", side_effect=response):
+                    run = self.controller.run_until_control_point(run_id)
+                self.assertEqual(expected, run["status"], run.get("failure"))
+                statuses = [objection["status"] for objection in run["blackboard"]["objections"]]
+                if expected == "COMPLETED":
+                    self.assertEqual(["resolved", "resolved"], statuses)
+                else:
+                    self.assertEqual(["resolved", "resolved", "open"], statuses)
+                    self.assertIsNone(run["blackboard"]["r1"])
+
     def test_conditional_convergence_defers_remaining_objections_and_proceeds(self):
         """开放数持续下降 + 全员 Conditional + 无 high → 带条件收敛，剩余异议转为待验证。"""
         run_id = self.controller.create_run("构建校园失物招领平台", max_rounds=5)["run_id"]

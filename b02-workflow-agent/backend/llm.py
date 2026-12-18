@@ -110,13 +110,16 @@ class OpenAICompatibleClient:
     ):
         self.config = config or LLMConfig.from_env()
         self.model_call_recorder = model_call_recorder
+        self.on_response_headers: Callable[[dict[str, Any]], None] | None = None
 
     def set_model_call_recorder(self, recorder: Callable[[dict[str, Any]], Any] | None) -> None:
         """由 E-2 装配持久化钩子，不改变模型客户端的调用签名与返回契约。"""
         self.model_call_recorder = recorder
 
     @staticmethod
-    def _request_with_deadline(request: Request, timeout_seconds: float) -> dict[str, Any]:
+    def _request_with_deadline(
+        request: Request, timeout_seconds: float, on_headers: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
         """在线程中执行请求，主线程最多等待 ``timeout_seconds`` 秒。
 
         超时后无法真正中止底层 socket，但调用方会被立即释放并得到明确错误；
@@ -128,6 +131,11 @@ class OpenAICompatibleClient:
         def run() -> None:
             try:
                 with urlopen(request, timeout=timeout_seconds) as response:
+                    if on_headers is not None:
+                        try:
+                            on_headers()
+                        except Exception:
+                            pass  # 进度通知失败不影响模型响应。
                     outcome["body"] = json.loads(response.read().decode("utf-8"))
             except BaseException as error:  # 把异常原样交给调用线程
                 outcome["error"] = error
@@ -286,7 +294,9 @@ class OpenAICompatibleClient:
                 # ``urlopen(timeout=)`` 只是 socket 级超时：服务端若持续缓慢地发送数据
                 # （思考模型的心跳、慢速流式响应），它永远不会触发。实测整合调用曾挂起
                 # 两小时才失败。因此用线程 + join 施加端到端的硬性总时长上限。
-                body = self._request_with_deadline(request, self.config.timeout_seconds)
+                notify = self.on_response_headers
+                on_headers = (lambda: notify(call_context)) if notify and call_context.get("runner_progress") else None
+                body = self._request_with_deadline(request, self.config.timeout_seconds, on_headers)
             except HTTPError as error:
                 detail = error.read().decode("utf-8", errors="replace")[:500]
                 raise AgentExecutionError(f"大模型 API 返回 HTTP {error.code}: {detail}") from error

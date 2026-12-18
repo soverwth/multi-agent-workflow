@@ -17,7 +17,7 @@ import time
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 from .evidence_bridge import SIGNED_LOG_DIR, build_evidence, evidence_context
 from .windows_package import WINDOWS_EXECUTABLE, WINDOWS_EXECUTABLE_KIND, build_windows_executable
@@ -60,7 +60,8 @@ def assert_in_scope(path: str, write_scope: list[str]) -> bool:
         except ValueError:
             continue
         if any(token in scope for token in "*?["):
-            if candidate.match(scope):
+            # 范围从交付根目录算起。PurePath.match 单独使用会额外匹配任意后缀。
+            if len(candidate.parts) == len(PurePosixPath(scope).parts) and candidate.match(scope):
                 return True
             continue
         if normalized == scope:
@@ -93,16 +94,23 @@ class ModelFileRunner:
         *,
         deliverables_root: str | Path,
         max_output_chars: int = 60_000,
+        on_progress: Callable[[dict[str, Any], str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.deliverables_root = Path(deliverables_root).resolve()
         self.deliverables_root.mkdir(parents=True, exist_ok=True)
         self.max_output_chars = int(max_output_chars)
+        self.on_progress = on_progress
 
     def __call__(self, request: dict[str, Any]) -> dict[str, Any]:
         started_at = _now()
         started = time.perf_counter()
         test_results: list[dict[str, Any]] = []
+
+        def progress(phase: str, **details: Any) -> None:
+            if self.on_progress is not None:
+                self.on_progress(request, phase, details)
+
         try:
             run_id = str(request.get("run_id") or "")
             if not _RUN_ID.fullmatch(run_id):
@@ -112,13 +120,30 @@ class ModelFileRunner:
             run_root = (self.deliverables_root / run_id).resolve()
             run_root.relative_to(self.deliverables_root)
             initial_limit = 16_384 if "index.html" in (request.get("write_scope") or []) else 8_192
+            config = getattr(self.llm_client, "config", None)
+            # 用户为思考模型预留了较高预算时，普通节点首轮也可用到 16K。
+            configured = min(16_384, int(getattr(config, "max_output_tokens", 0) or 0))
             truncations = int(request.get("previous_output_truncations") or 0)
-            token_limit = min(65_536, initial_limit * 2 ** max(0, min(3, truncations)))
+            token_limit = min(65_536, max(
+                configured,
+                initial_limit * 2 ** max(0, min(3, truncations)),
+                int(request.get("learned_output_limit") or 0),
+                int(request.get("last_truncated_limit") or 0) * 2,
+            ))
+            # 在发起模型请求前固定可读产物。并行节点的临时文件和新输出不参与本次检查。
+            upstream = self._read_inputs(run_root, request.get("input_artifact_paths"))
+            payload = self._user_payload(request, upstream)
+            extra = getattr(config, "extra_body", None) or {}
+            actual_limit = min(token_limit, int(extra.get("max_completion_tokens", extra.get("max_tokens", token_limit))))
+            progress("model", model=getattr(config, "model", None),
+                     timeout_seconds=getattr(config, "timeout_seconds", None),
+                     token_limit=actual_limit, artifact_count=len(payload["existing_artifacts"]))
             result = self.llm_client.complete_json(
                 system=self._system_prompt(request),
-                user=json.dumps(self._user_payload(request, run_root), ensure_ascii=False),
+                user=json.dumps(payload, ensure_ascii=False),
                 context={
                     "run_id": run_id,
+                    "runner_progress": True,
                     "attempt_id": request.get("attempt_id"),
                     "node_id": request["task_id"],
                     "input_snapshot": request.get("input_snapshot"),
@@ -127,8 +152,10 @@ class ModelFileRunner:
                     "output_token_limit": token_limit,
                 },
             )
+            progress("validate")
             files = self._validate_files(result, request)
-            available = self._available_contents(files, run_root)
+            progress("checks", artifact_count=len(files), check_count=len(request.get("required_test_ids") or []))
+            available = {**upstream, **files}
             test_results = self._run_checks(result.get("checks"), request, available)
             if any(item["status"] != "PASS" for item in test_results):
                 detail = "；".join(
@@ -138,7 +165,9 @@ class ModelFileRunner:
                 raise RuntimeError(f"CHECKS_FAILED: 本地声明式检查未通过: {detail[:2000]}")
             delivery_files: dict[str, str | bytes] = dict(files)
             if WINDOWS_EXECUTABLE in (request.get("write_scope") or []):
+                progress("package")
                 delivery_files[WINDOWS_EXECUTABLE] = build_windows_executable(files["index.html"])
+            progress("write", artifact_count=len(delivery_files))
             artifacts = self._write_atomically(delivery_files, request, run_root)
             digest_source = "|".join(f"{item['path']}:{item['sha256']}" for item in artifacts)
             candidate_commit = _sha256(f"{run_id}:{request['task_id']}:{request['attempt_id']}:{digest_source}")[:12]
@@ -148,6 +177,7 @@ class ModelFileRunner:
             )
             suite_path = os.environ.get("B06_EVIDENCE_SUITE", "").strip()
             if suite_path and request.get("required_test_ids"):
+                progress("evidence")
                 try:
                     envelope = build_evidence(
                         artifact_root=run_root, deliverables_root=self.deliverables_root, suite_path=suite_path,
@@ -227,23 +257,19 @@ class ModelFileRunner:
             "其他实现任务优先生成独立可打开的 .html 功能页；契约任务生成准确 JSON/Markdown 契约。"
         ) + checks
 
-    def _user_payload(self, request: dict[str, Any], run_root: Path) -> dict[str, Any]:
+    @staticmethod
+    def _user_payload(request: dict[str, Any], upstream: dict[str, str]) -> dict[str, Any]:
         existing: list[dict[str, str]] = []
-        if run_root.is_dir():
-            for path in sorted(item for item in run_root.rglob("*") if item.is_file()):
-                relative_path = path.relative_to(run_root)
-                if relative_path.parts[0].casefold() == SIGNED_LOG_DIR:
-                    continue
-                relative = relative_path.as_posix()
-                try:
-                    content = path.read_text(encoding="utf-8")
-                except UnicodeDecodeError:
-                    continue
-                existing.append({"path": relative, "content": content[:12_000]})
-                if sum(len(item["content"]) for item in existing) >= 45_000:
-                    break
+        remaining = 45_000
+        for relative, content in upstream.items():
+            excerpt = content[:min(12_000, remaining)]
+            existing.append({"path": relative, "content": excerpt})
+            remaining -= len(excerpt)
+            if not remaining:
+                break
         return {
-            "task": request,
+            "task": {k: v for k, v in request.items()
+                     if k not in ("input_artifact_paths", "learned_output_limit", "last_truncated_limit")},
             "existing_artifacts": existing,
             "instruction": "生成完整文件与可本地执行的 checks；不得修改 task_id 或写入范围。",
         }
@@ -310,17 +336,19 @@ class ModelFileRunner:
             raise ValueError(f"MODEL_OUTPUT_INVALID: {path} 语法无效: {error}") from error
 
     @staticmethod
-    def _available_contents(files: dict[str, str], run_root: Path) -> dict[str, str]:
-        available = dict(files)
-        if run_root.is_dir():
-            for path in run_root.rglob("*"):
-                if path.is_file():
-                    relative = path.relative_to(run_root).as_posix()
-                    if relative not in available:
-                        try:
-                            available[relative] = path.read_text(encoding="utf-8")
-                        except UnicodeDecodeError:
-                            pass
+    def _read_inputs(run_root: Path, paths: list[str] | None) -> dict[str, str]:
+        available: dict[str, str] = {}
+        if paths is None:  # 兼容未声明依赖产物的独立网关调用。
+            paths = sorted(p.relative_to(run_root).as_posix() for p in run_root.rglob("*") if p.is_file())
+        for relative in paths:
+            path = run_root / _safe_relative(relative)
+            if (PurePosixPath(relative).parts[0].casefold() == SIGNED_LOG_DIR
+                    or not path.resolve().is_relative_to(run_root) or not path.is_file()):
+                continue
+            try:
+                available[relative] = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
         return available
 
     def _run_checks(

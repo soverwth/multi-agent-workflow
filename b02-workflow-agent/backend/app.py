@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .adapters import ROLES, LocalAgentGateway, RequirementGateway
+from .archived_history import archived_member, list_archived_runs
 from .controller import DiscussionController
 from .errors import PlanValidationError, RevisionConflict, WorkflowError
 from .exporter import export_run
@@ -59,6 +60,10 @@ class ApplicationService:
         )
         self.observation_store = self.task_api.observation
         self.llm_client.set_model_call_recorder(self.observation_store.record_model_call)
+        self.llm_client.on_response_headers = lambda context: self.task_api.orchestrator.record_progress(
+            {"run_id": context["run_id"], "task_id": context["node_id"], "attempt_id": context["attempt_id"]},
+            "receive", {},
+        )
         # 服务刚启动，旧进程留下的 RUNNING/REVIEWING 已没有执行者；只在此处
         # 回收，避免正常 step 把正在同步执行的任务误判为孤儿。
         for persisted_run in self.task_api.store.list_runs():
@@ -118,6 +123,8 @@ class ApplicationService:
 
 
 class B02HTTPServer(ThreadingHTTPServer):
+    # 静态资源、快照和增量事件可能同时建立连接，给并发打开的工作台留出排队空间。
+    request_queue_size = 64
     # ``HTTPServer.allow_reuse_address = 1`` 在 Windows 上等于 ``SO_REUSEADDR``，
     # 允许多个进程同时绑定同一端口而不报错；旧进程会继续接走请求，
     # 导致"重启后代码未生效"的假象。这里显式关闭，端口被占时直接失败。
@@ -163,8 +170,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self._send_cors_headers()
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            # The browser can cancel a pending read when switching histories.
+            self.close_connection = True
 
     def do_OPTIONS(self) -> None:
         """预检请求：只回 CORS 头，不做任何业务处理。"""
@@ -221,6 +232,12 @@ class RequestHandler(BaseHTTPRequestHandler):
             if path == "/api/runs":
                 self._json({"runs": service.controller.store.list()})
                 return
+            if path == "/api/history/archives":
+                self._json({"archives": list_archived_runs(service.root.parent)})
+                return
+            if path.startswith("/history-archives/"):
+                self._archived_file(path)
+                return
             if path.startswith("/preview/"):
                 self._preview(path)
                 return
@@ -229,7 +246,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._websocket(parts[2])
                 return
             if len(parts) == 3 and parts[:2] == ["api", "runs"]:
-                self._json({"run": service.controller.get(parts[2])})
+                self._json({"run": service.controller.get(parts[2]), "supports_resume_only": True})
                 return
             if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "prd":
                 self._json({"prd": build_prd_document(service.controller.get(parts[2]))})
@@ -397,7 +414,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     self._json({"design_spec": controller.semantic_review(run_id)})
                     return
                 if action == "step":
-                    run = controller.step(run_id)
+                    run = controller.step(run_id, expected_event_id=payload.get("expected_event_id"), decision=payload.get("decision"))
                 elif action == "until-control-point":
                     run = controller.run_until_control_point(run_id)
                 elif action == "pause":
@@ -405,7 +422,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 elif action == "resume":
                     run = controller.resume(run_id)
                 elif action == "recover":
-                    run = controller.recover(run_id, str(payload.get("expected_event_id") or ""))
+                    run = controller.recover(run_id, str(payload.get("expected_event_id") or ""), resume_only=payload.get("resume_only") is True)
                 elif action == "human-decision":
                     run = controller.resolve_human_decision(run_id, str(payload.get("decision") or ""))
                 elif action == "confirm":
@@ -513,6 +530,29 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._json(api.recover(run_id, payload))
                 return True
         return False
+
+    def _archived_file(self, path: str) -> None:
+        parts = path.split("/", 3)
+        if len(parts) != 4:
+            raise WorkflowError("归档文件不存在。", 404)
+        _, _, archive_name, member = parts
+        body, content_type = archived_member(self.service.root.parent, unquote(archive_name), unquote(member))
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", (
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+            "style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+        ))
+        self._send_cors_headers()
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            self.close_connection = True
 
     def _preview(self, path: str) -> None:
         """在同一端口提供真实 runner 产物；拒绝伪造 run_id 与目录穿越。"""
