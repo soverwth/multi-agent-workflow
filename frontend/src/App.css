@@ -1468,3 +1468,52 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
 .delivery-paths { margin-top: 12px; font-size: 12px; }
 .delivery-paths dt { color: var(--muted); }
 .delivery-paths dd code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 11.5px; color: var(--text-2); word-break: break-all; }
+
+/* 顶部栏紧凑布局：避免控件换行挤压 */
+.app-header { gap: 12px; }
+.brand { flex-shrink: 0; }
+.header-crumb { min-width: 0; overflow: hidden; flex-shrink: 1; }
+.header-crumb span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+.header-right { gap: 8px; flex-wrap: nowrap; flex-shrink: 0; }
+.header-right .badge { flex-shrink: 0; }
+.header-version { height: 24px; padding: 0 8px; font-size: 10.5px; font-weight: 600; }
+.header-inputs { gap: 6px; flex-wrap: nowrap; }
+.header-inputs input { height: 30px; font-size: 11.5px; }
+.header-inputs input[aria-label="后端地址"] { width: 142px; }
+.header-inputs input[aria-label="任务运行编号"] { width: 132px; }
+.header-inputs button { height: 30px; padding: 0 10px; font-size: 11.5px; white-space: nowrap; flex-shrink: 0; }
+.source-switch { flex-shrink: 0; }
+.source-switch button { padding: 4px 10px; font-size: 11.5px; white-space: nowrap; }
+@media (max-width: 1420px) { .header-inputs input[aria-label="后端地址"] { display: none; } }
+@media (max-width: 1180px) { .header-version { display: none; } .header-crumb { display: none; } }
+
+/* 成果交付页重排 */
+.delivery-page .page-head-text p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+.delivery-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; max-width: 1180px; align-items: start; }
+.delivery-grid > .delivery-card { max-width: none; padding: 16px 18px; }
+.delivery-grid .delivery-card:first-child,
+.delivery-grid .delivery-card:nth-child(2) { grid-column: 1 / -1; }
+.delivery-card .card-head { margin-bottom: 12px; align-items: flex-start; }
+.delivery-card .card-head p { max-width: 720px; }
+.delivery-card .requirement-section h3, .delivery-card h3 { font-size: 14px; }
+.delivery-release { border-left: 3px solid var(--primary); }
+.delivery-exe { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--line-soft); border-radius: var(--radius-sm); background: var(--surface-muted); }
+.delivery-exe-info { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.delivery-exe-info strong { font-size: 13px; color: var(--text); }
+.delivery-exe-info span { font-size: 11.5px; }
+.delivery-hash { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.delivery-action-grid { display: grid; gap: 10px; }
+.delivery-action-group { display: grid; gap: 6px; }
+.delivery-group-label { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; color: var(--muted); }
+.delivery-action-group .btn-row { gap: 8px; }
+.delivery-action-group .btn { height: 32px; padding: 0 12px; font-size: 12px; text-decoration: none; display: inline-flex; align-items: center; }
+.delivery-runtime { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 9px 11px; border: 1px solid var(--success-border); border-radius: var(--radius-sm); background: var(--success-bg); font-size: 12px; color: var(--text-2); }
+.delivery-runtime code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.delivery-files { display: grid; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.delivery-file-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 8px; border: 1px solid var(--line-soft); border-radius: var(--radius-sm); background: var(--surface-muted); }
+.delivery-file-row > span { font-size: 11.5px; font-weight: 650; color: var(--text-2); }
+.delivery-file-row code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.delivery-file-row .btn { height: 26px; padding: 0 8px; font-size: 11px; flex-shrink: 0; }
+.delivery-notice { margin-top: 10px; }
+.delivery-paths { display: none; }
+@media (max-width: 980px) { .delivery-grid { grid-template-columns: 1fr; } .delivery-grid > .delivery-card { grid-column: auto; } }

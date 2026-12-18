@@ -176,6 +176,7 @@ function App() {
   const [frontendVersion, setFrontendVersion] = useState<FrontendVersion | null>(null);
   const [deliveryBusy, setDeliveryBusy] = useState('');
   const [deliveryNotice, setDeliveryNotice] = useState('');
+  const [copiedPath, setCopiedPath] = useState('');
   const [ownerToken, setOwnerToken] = useState('');
 
   // 第一阶段：用户想法 → 讨论 → R1
@@ -574,25 +575,12 @@ function App() {
         const result = await generateDeliveryScaffold(apiBase, activeRunId);
         const written = result.written ?? [];
         const fileList = result.files ?? written;
-        setDeliveryNotice([
-          `已生成完整项目脚手架：${fileList.length} 个文件，写入交付目录：`,
-          result.delivery_root || deliveryRoot || 'work/deliverables/' + activeRunId,
-          ...fileList.slice(0, 8).map((file) => `  · ${file}`),
-          fileList.length > 8 ? `  · 其余 ${fileList.length - 8} 个文件已写入同目录` : '',
-          result.notes_path ? `交付说明：${result.notes_path}` : '',
-        ].filter(Boolean).join('\n'));
+        setDeliveryNotice(`已生成完整项目脚手架（${fileList.length} 个文件），文件位置见下方“本地文件位置”。`);
         reloadTaskRun();
       } else if (action === 'package') {
         const result = await packageDelivery(apiBase, activeRunId);
         const sizeKb = typeof result.bytes === 'number' ? (result.bytes / 1024).toFixed(1) + ' KB' : '';
-        setDeliveryNotice([
-          `源码包与清单已生成${result.file_count ? `（${result.file_count} 个文件${sizeKb ? '，约 ' + sizeKb : ''}）` : ''}：`,
-          result.package_path ? `源码包：${result.package_path}` : '',
-          result.manifest_path ? `打包清单：${result.manifest_path}` : '',
-          result.notes_path ? `交付说明：${result.notes_path}` : '',
-          result.delivery_root ? `交付目录：${result.delivery_root}` : '',
-          '可在下方“下载源码包 / 交付清单 / 交付说明”直接打开或下载。',
-        ].filter(Boolean).join('\n'));
+        setDeliveryNotice(`源码包与打包清单已生成${result.file_count ? `（${result.file_count} 个文件${sizeKb ? '，约 ' + sizeKb : ''}）` : ''}，可在“下载与查看”中直接打开或下载。`);
         reloadTaskRun();
       } else if (action === 'start') {
         const result = await startRuntime(apiBase, activeRunId);
@@ -618,7 +606,17 @@ function App() {
     } finally {
       setDeliveryBusy('');
     }
-  }, [apiBase, activeRunId, deliveryRoot, ownerToken, reloadTaskRun, runtimeMeta]);
+  }, [apiBase, activeRunId, ownerToken, reloadTaskRun, runtimeMeta]);
+
+  const copyDeliveryPath = useCallback((path: string) => {
+    const mark = () => {
+      setCopiedPath(path);
+      window.setTimeout(() => setCopiedPath((current) => current === path ? '' : current), 1500);
+    };
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(path).then(mark).catch(() => {});
+    }
+  }, []);
 
   const handleOpenDeliveryRun = useCallback((runId: string) => {
     setRunIdInput(runId);
@@ -1064,10 +1062,10 @@ function App() {
         <div className="header-right">
           {frontendVersion?.version ? (
             <span
-              className="badge sim"
+              className="badge neutral header-version"
               title={`构建于 ${frontendVersion.built_at || '未知'}；入口 ${frontendVersion.entry || 'index.html'}`}
             >
-              前端版本 {frontendVersion.version}
+              前端 v{frontendVersion.version}
             </span>
           ) : null}
           {isReal ? (
@@ -1626,15 +1624,16 @@ function App() {
           )}
 
           {stage === 'delivery' && (
-            <div className="stage-panel">
+            <div className="stage-panel delivery-page">
               <div className="page-head">
                 <div className="page-head-text">
                   <h2>成果交付</h2>
+                  <p>查看在线预览、Windows 程序、交付源码包与测试证据，并管理生成项目的本地运行。</p>
                 </div>
                 <div className="page-head-actions">
                   <span className={`badge ${isReal ? 'real' : 'sim'}`}><i />{isReal ? '真实数据' : '演示数据'}</span>
-                  {meta && 'deliverable_url' in meta && meta.deliverable_url && (
-                    <a className="btn" href={meta.deliverable_url} target="_blank" rel="noopener noreferrer">
+                  {previewUrl && (
+                    <a className="btn primary" href={previewUrl} target="_blank" rel="noopener noreferrer">
                       打开预览 ↗
                     </a>
                   )}
@@ -1674,22 +1673,32 @@ function App() {
                     </>
                   )}
                 </div>
-
               ) : (
                 <div className="delivery-grid">
-                  <section className="requirement-section delivery-release">
-                    <h3>项目程序</h3>
+                  <section className="requirement-section delivery-card delivery-release">
+                    <div className="card-head">
+                      <div>
+                        <h3>项目程序</h3>
+                        <p>Windows x64 可执行文件，随交付任务登记并完成验收校验。</p>
+                      </div>
+                      {deliveryPackage && <span className="badge ready">已验收</span>}
+                    </div>
                     {deliveryPackage ? (
-                      <>
-                        <p>{deliveryPackage.filename} · {(deliveryPackage.bytes / 1024).toFixed(0)} KB · Windows x64</p>
-                        {deliveryPackage.verification && <p className="muted">{deliveryPackage.verification === 'signed'
-                          ? '已验收 · 独立签名测试已校验'
-                          : '已验收 · 依据本地声明式检查'}</p>}
-                        <p className="mono muted">SHA-256 {deliveryPackage.sha256}</p>
-                        <div className="btn-row delivery-actions">
-                          <a className="btn primary" href={deliveryPackage.url} download={deliveryPackage.filename}>下载 Windows EXE</a>
+                      <div className="delivery-exe">
+                        <div className="delivery-exe-info">
+                          <strong>{deliveryPackage.filename}</strong>
+                          <span className="muted">
+                            {(deliveryPackage.bytes / 1024).toFixed(0)} KB · Windows x64
+                            {deliveryPackage.verification
+                              ? deliveryPackage.verification === 'signed'
+                                ? ' · 独立签名测试已校验'
+                                : ' · 依据本地声明式检查'
+                              : ''}
+                          </span>
+                          <code className="delivery-hash">SHA-256 {deliveryPackage.sha256}</code>
                         </div>
-                      </>
+                        <a className="btn primary" href={deliveryPackage.url} download={deliveryPackage.filename}>下载 Windows EXE</a>
+                      </div>
                     ) : !isReal ? (
                       <>
                         <p className="muted">加载项目运行后可生成 Windows EXE。</p>
@@ -1745,62 +1754,100 @@ function App() {
                       </>
                     )}
                   </section>
-                  <section className="requirement-section">
-                    <h3>交付类型与受控运行</h3>
-                    <p className="muted">当前交付类型：<b>{resolvedDeliveryType}</b></p>
-                    <div className="toolbar">
-                      {previewUrl ? (
-                        <a className="btn" href={previewUrl} target="_blank" rel="noopener noreferrer">打开预览 ↗</a>
-                      ) : null}
-                      {packageUrl ? (
-                        <a className="btn" href={deliveryPackageUrl(apiBase, activeRunId)}>下载源码包</a>
-                      ) : null}
-                      {manifestUrl ? (
-                        <a className="btn" href={manifestUrl} target="_blank" rel="noopener noreferrer">查看打包清单</a>
-                      ) : null}
-                      {notesUrl ? (
-                        <a className="btn" href={notesUrl} target="_blank" rel="noopener noreferrer">交付说明</a>
-                      ) : null}
+
+                  <section className="requirement-section delivery-card">
+                    <div className="card-head">
+                      <div>
+                        <h3>交付类型与受控运行</h3>
+                        <p>按交付类型生成脚手架、源码包与清单，并管理本地生成的项目后端进程。</p>
+                      </div>
+                      <div className="btn-row">
+                        <span className="badge neutral">
+                          交付类型 · {resolvedDeliveryType === 'full-web-project' ? '完整前后端项目' : resolvedDeliveryType === 'exe' ? 'Windows EXE' : '单页网页'}
+                        </span>
+                        {runtimeMeta
+                          ? <span className="badge ready"><i />运行中</span>
+                          : resolvedDeliveryType === 'full-web-project'
+                            ? <span className="badge neutral">未启动</span>
+                            : null}
+                      </div>
                     </div>
-                    <div className="toolbar">
-                      {resolvedDeliveryType === 'full-web-project' ? (
-                        <button type="button" onClick={() => void handleDeliveryAction('scaffold')} disabled={Boolean(deliveryBusy)}>
-                          生成完整项目脚手架
-                        </button>
-                      ) : null}
-                      <button type="button" onClick={() => void handleDeliveryAction('package')} disabled={Boolean(deliveryBusy)}>
-                        打包源码与清单
-                      </button>
-                      {resolvedDeliveryType === 'full-web-project' ? (
-                        <>
-                          <button type="button" onClick={() => void handleDeliveryAction('start')} disabled={Boolean(deliveryBusy || runtimeMeta)}>
-                            启动后端
+                    <div className="delivery-action-grid">
+                      <div className="delivery-action-group">
+                        <span className="delivery-group-label">交付操作</span>
+                        <div className="btn-row">
+                          {resolvedDeliveryType === 'full-web-project' && (
+                            <button type="button" className="btn" onClick={() => void handleDeliveryAction('scaffold')} disabled={Boolean(deliveryBusy)}>
+                              生成完整项目脚手架
+                            </button>
+                          )}
+                          <button type="button" className="btn" onClick={() => void handleDeliveryAction('package')} disabled={Boolean(deliveryBusy)}>
+                            打包源码与清单
                           </button>
-                          <button type="button" onClick={() => void handleDeliveryAction('stop')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
-                            停止后端
-                          </button>
-                          <button type="button" onClick={() => void handleDeliveryAction('restart')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
-                            受控重启
-                          </button>
-                        </>
-                      ) : null}
+                          {resolvedDeliveryType === 'full-web-project' && (
+                            <>
+                              <button type="button" className="btn primary" onClick={() => void handleDeliveryAction('start')} disabled={Boolean(deliveryBusy || runtimeMeta)}>
+                                启动后端
+                              </button>
+                              <button type="button" className="btn" onClick={() => void handleDeliveryAction('stop')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
+                                停止后端
+                              </button>
+                              <button type="button" className="btn" onClick={() => void handleDeliveryAction('restart')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
+                                受控重启
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {(packageUrl || manifestUrl || notesUrl) && (
+                        <div className="delivery-action-group">
+                          <span className="delivery-group-label">下载与查看</span>
+                          <div className="btn-row">
+                            {packageUrl && <a className="btn" href={deliveryPackageUrl(apiBase, activeRunId)}>下载源码包</a>}
+                            {manifestUrl && <a className="btn" href={manifestUrl} target="_blank" rel="noopener noreferrer">查看打包清单</a>}
+                            {notesUrl && <a className="btn" href={notesUrl} target="_blank" rel="noopener noreferrer">交付说明</a>}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    {runtimeMeta ? (
-                      <p className="muted">后端进程：PID {runtimeMeta.pid} · {runtimeMeta.host}:{runtimeMeta.port} · 日志 {runtimeMeta.log_path}</p>
-                    ) : null}
-                    {(deliveryRoot || packagePath || manifestPath || notesPath) && (
-                      <dl className="kv delivery-paths">
-                        {deliveryRoot && <><dt>交付目录</dt><dd><code>{deliveryRoot}</code></dd></>}
-                        {packagePath && <><dt>源码包</dt><dd><code>{packagePath}</code></dd></>}
-                        {manifestPath && <><dt>打包清单</dt><dd><code>{manifestPath}</code></dd></>}
-                        {notesPath && <><dt>交付说明</dt><dd><code>{notesPath}</code></dd></>}
-                      </dl>
+                    {runtimeMeta && (
+                      <div className="delivery-runtime">
+                        <span className="badge ready"><i />后端运行中</span>
+                        <span>PID {runtimeMeta.pid}</span>
+                        <span>{runtimeMeta.host}:{runtimeMeta.port}</span>
+                        <code>{runtimeMeta.log_path}</code>
+                      </div>
                     )}
-                    {deliveryNotice ? <div className="alert delivery-notice" role="status">{deliveryNotice}</div> : null}
+                    {(deliveryRoot || packagePath || manifestPath || notesPath) && (
+                      <div className="delivery-files">
+                        <span className="delivery-group-label">本地文件位置</span>
+                        {[
+                          deliveryRoot ? { label: '交付目录', path: deliveryRoot } : null,
+                          packagePath ? { label: '源码包', path: packagePath } : null,
+                          manifestPath ? { label: '打包清单', path: manifestPath } : null,
+                          notesPath ? { label: '交付说明', path: notesPath } : null,
+                        ].filter((item): item is { label: string; path: string } => Boolean(item)).map((item) => (
+                          <div className="delivery-file-row" key={item.label}>
+                            <span>{item.label}</span>
+                            <code title={item.path}>{item.path}</code>
+                            <button type="button" className="btn sm" onClick={() => copyDeliveryPath(item.path)}>
+                              {copiedPath === item.path ? '已复制' : '复制路径'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {deliveryNotice && <div className="alert success-alert delivery-notice" role="status">{deliveryNotice}</div>}
                   </section>
 
-                  <section className="requirement-section">
-                    <h3>过程产物（{deliverables.length}）</h3>
+                  <section className="requirement-section delivery-card">
+                    <div className="card-head">
+                      <div>
+                        <h3>过程产物</h3>
+                        <p>本次运行登记的文件、版本与内容哈希。</p>
+                      </div>
+                      <span className="badge neutral">{deliverables.length} 项</span>
+                    </div>
                     {deliverables.length === 0 ? (
                       <p className="empty-state">当前运行还没有登记产物</p>
                     ) : (
@@ -1826,8 +1873,14 @@ function App() {
                     )}
                   </section>
 
-                  <section className="requirement-section">
-                    <h3>测试报告（{deliveryEvidences.length} 项证据）</h3>
+                  <section className="requirement-section delivery-card">
+                    <div className="card-head">
+                      <div>
+                        <h3>测试报告</h3>
+                        <p>任务验收证据与检查结果。</p>
+                      </div>
+                      <span className="badge neutral">{deliveryEvidences.length} 项证据</span>
+                    </div>
                     {deliveryEvidences.length === 0 ? (
                       <p className="empty-state">当前运行还没有登记测试证据</p>
                     ) : (
@@ -1844,8 +1897,13 @@ function App() {
                     )}
                   </section>
 
-                  <section className="requirement-section">
-                    <h3>运行导出</h3>
+                  <section className="requirement-section delivery-card">
+                    <div className="card-head">
+                      <div>
+                        <h3>运行导出</h3>
+                        <p>导出当前任务运行、观测或追溯数据。</p>
+                      </div>
+                    </div>
                     {exportButtons(true)}
                   </section>
                 </div>
