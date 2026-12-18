@@ -7,6 +7,8 @@
 >
 > 事实来源：`README.md`、`docs/PROJECT_REQUIREMENTS.md`、`docs/PROJECT_WORKFLOW.md`、`docs/HOMEWORK_SCOPE.md`、`docs/TASK_ORCHESTRATION.md`、`docs/LLM_INTEGRATION.md`。
 >
+> 同名 `.docx` 为历史导出；如与本文不一致，以本 Markdown 为准。
+>
 > 修订记录：2026-11-27 在实跑其他三组项目（SE-DPA / SE-lib / SE-TeamPrjoect）并对比后，
 > 吸收其工程规范与机制设计，修订了阶段一→二衔接（基线带 hash 与父链）、计划版本并发控制（CAS + 输入哈希）、
 > 观测数据（模型调用即工件）、验收口径（三类证据分离）、真实执行闭环、任务图节点语义六个部分。
@@ -136,24 +138,7 @@ N8 的附加含义：演示基线只能用于演练，不得作为真实运行�
 
 **案例成熟度口径**
 
-通用框架必须用案例验证，但案例本身也分成熟度，只有达到最高级别才能证明端到端可用：
-
-| 级别 | 定义 | 判定标准 |
-|---|---|---|
-| C0 | 手写规格 | 有人工编写的 spec，但没有第一阶段的讨论来源 |
-| C1 | 单块可用 | 能驱动阶段二的分解与编排，但不代表端到端 |
-| C2 | 讨论产出 | 规格由多智能体讨论生成，带 `generation_source=llm` 的基线对象，R1 已确认发布 |
-| C3 | 端到端完整 | 在 C2 基础上叠加真实执行产物与可运行网页，且核心交互经浏览器实际操作验证 |
-
-**当前案例记录**
-
-| 案例 | 已核验证据 | 级别 |
-|---|---|---|
-| 校园二手教材交换平台 | 真实 DeepSeek `deepseek-chat` 四角色讨论运行 `RUN-71011FF33D`；R1 `R1-9a279b38511a` 已确认；最新可复核细化基线 `BL-RUN-71011FF33D-r6`（父基线 `BL-RUN-71011FF33D-r5`，SHA-256 `fbe3ef91b386266aa8f8b1ca5060e3820417548dcf071da1f716e7bdf3d58c15`）；两条插话分别在 INTAKE、DIVERGE 边界写入过程记录；r6 mock 计划 `PLAN-project-730252bd-v1.0`；编排运行 `TASK-RUN-94710369`，44/44 任务成功、345 个事件且回放一致 | C2 |
-
-教材交换案例的规格和过程证据保存在 `b01-spec-planner/docs/fixtures/`。已归档 r6 结构评审通过，语义状态为 `PENDING_AGENT_REVIEW`。完整风险与候选复审步骤见 [真实验收报告](testing/REAL_ACCEPTANCE_REPORT.md)。
-
-C3 案例仍待验收。手写规格用于阶段二回归。
+案例成熟度定义与当前案例记录统一维护在 [CASES.md](CASES.md)，本文不再复制。
 
 **通用性口径**
 
@@ -629,8 +614,9 @@ C3 案例仍待验收。手写规格用于阶段二回归。
 
 | 内容 | 所在文档 |
 |---|---|
-| 每个阶段的详细需求与教师原话 | `docs/PROJECT_REQUIREMENTS.md` |
-| 流程设计的完整推导与差距分析 | `docs/PROJECT_WORKFLOW.md` |
+| 每个阶段的详细需求 | `docs/PROJECT_REQUIREMENTS.md` |
+| 需求澄清的历史问答与决策记录 | `docs/OPEN_QUESTIONS.md` |
+| 详细流程设计 | `docs/PROJECT_WORKFLOW.md` |
 | 三组分工、估时与两段式排期 | `docs/TEAM_DIVISION.md` |
 | 跨块字段与接口契约 | `docs/TASK_ORCHESTRATION.md` |
 | 已完成项、设计决定与遗留项 | `docs/STAGE2_STATUS.md` |
