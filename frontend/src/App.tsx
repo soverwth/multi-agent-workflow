@@ -43,12 +43,10 @@ import {
   createDiscussionRun,
   deliveryPackageUrl,
   generateDeliveryScaffold,
-  getFrontendVersion,
   packageDelivery,
   restartRuntime,
   startRuntime,
   stopRuntime,
-  type FrontendVersion,
   getDesignSpec,
   getDiscussionRun,
   getSpecificationReview,
@@ -173,7 +171,6 @@ function App() {
   const [launching, setLaunching] = useState(false);
 
   // DEL-02/03：前端构建版本与交付动作状态
-  const [frontendVersion, setFrontendVersion] = useState<FrontendVersion | null>(null);
   const [deliveryBusy, setDeliveryBusy] = useState('');
   const [deliveryNotice, setDeliveryNotice] = useState('');
   const [copiedPath, setCopiedPath] = useState('');
@@ -287,14 +284,6 @@ function App() {
     });
     return () => { cancelled = true; };
   }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    void getFrontendVersion(apiBase)
-      .then((version) => { if (!cancelled) setFrontendVersion(version); })
-      .catch(() => { if (!cancelled) setFrontendVersion(null); });
-    return () => { cancelled = true; };
-  }, [apiBase]);
 
   useEffect(() => {
     void fetchLlmConfig(apiBase)
@@ -1056,18 +1045,9 @@ function App() {
         <div className="header-crumb" aria-current="page">
           <i>／</i>
           <b>{STAGE_TITLES[stage]}</b>
-          {meta ? <><i>·</i><span className="mono" style={{ fontSize: 11 }}>{meta.plan_version}</span></> : null}
         </div>
 
         <div className="header-right">
-          {frontendVersion?.version ? (
-            <span
-              className="badge neutral header-version"
-              title={`构建于 ${frontendVersion.built_at || '未知'}；入口 ${frontendVersion.entry || 'index.html'}`}
-            >
-              前端 v{frontendVersion.version}
-            </span>
-          ) : null}
           {isReal ? (
             <div className="header-inputs">
               <input
