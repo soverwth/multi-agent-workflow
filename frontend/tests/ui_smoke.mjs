@@ -177,6 +177,13 @@ async function main() {
 
   try {
     const cdp = await connect();
+    const demoIndex = process.argv.indexOf('--review-demo');
+    if (demoIndex !== -1) {
+      const { verifyReviewDemo } = await import('./ui_review_demo.mjs');
+      await verifyReviewDemo({base:BASE, cdp, openPage, sleep}, process.argv[demoIndex+1]);
+      cdp.socket.close();
+      return;
+    }
     if (!TASK_F_ONLY && LAYOUT_ONLY) {
       await verifyPlanEditing(cdp);
     } else if (!TASK_F_ONLY) {

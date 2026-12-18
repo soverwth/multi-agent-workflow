@@ -20,6 +20,7 @@ interface Props {
   onNavigate: (stage: StageKey) => void;
   onRecover?: (taskId: string) => void;
   dataSource?: DataSource;
+  onFeedback?: (taskId: string) => void;
   onClose?: () => void;
   /** 点击任务编号 / 依赖任务时联动定位（与 DAG、时间线共用）。 */
   onSelectTask?: (taskId: string) => void;
@@ -82,6 +83,7 @@ export function TaskDetailPanel({
   onNavigate,
   onRecover,
   dataSource = 'simulation',
+  onFeedback,
   onClose,
   onSelectTask,
   onStep,
@@ -125,6 +127,8 @@ export function TaskDetailPanel({
         )}
       </header>
 
+      {onFeedback && !task.removed && (task.node_type ?? 'task') === 'task' &&
+        <button type="button" className="btn" onClick={() => onFeedback(task.task_id)}>反馈问题与定向返工</button>}
       {onEditTask && editingId === task.task_id ? (
         <TaskNodeEditor
           key={task.task_id}

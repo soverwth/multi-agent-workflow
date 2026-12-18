@@ -1,0 +1,46 @@
+.dr-panel { background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:20px; display:grid; gap:14px; grid-template-columns:minmax(0,1fr); line-height:1.6; font-size:13px; color:var(--text-2); overflow-wrap:anywhere }
+.dr-panel h3,.dr-panel p { margin:0 }
+.dr-panel h3 {color:var(--text); font-size:17px}
+.dr-panel button, .dr-panel input, .dr-panel textarea, .dr-panel select {background:var(--surface); font:inherit; color:inherit; border-radius:8px; border:1px solid var(--border); min-width:0; max-width:100%; padding:7px 11px; margin:0}
+.dr-panel button {cursor:pointer; font-weight:600; line-height:1.45}
+.dr-panel button:hover:not(:disabled), .dr-list button[aria-pressed=true] {background:var(--primary-soft);border-color:var(--primary-border);color:var(--primary-ink)}
+.dr-panel button.primary {background:var(--primary);color:white;border-color:var(--primary)}
+.dr-panel button.primary:hover:not(:disabled) {color:white;background:var(--primary-ink)}
+.dr-panel button:disabled {cursor:not-allowed;opacity:.52}
+.dr-panel button:focus-visible,.dr-panel summary:focus-visible {outline:2px solid var(--primary);outline-offset:2px}
+.dr-row {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.dr-row input {flex:1 1 140px}
+.dr-end {margin-left:auto!important}
+.dr-stats {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-radius:10px;background:var(--surface-muted);padding:12px 2px}
+.dr-stats div {display:flex;flex-direction:column;gap:4px;padding:0 16px}
+.dr-stats div+div {border-left:1px solid var(--border)}
+.dr-stats strong {font-size:21px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--navy);line-height:1.25}
+.dr-stats span,.dr-meta {font-size:12px;color:var(--muted)}
+.dr-panel .dr-badge {font-size:12px;line-height:1.6;border-radius:6px;display:inline-block;white-space:nowrap;padding:2px 7px;color:var(--warning);background:var(--warning-bg);font-weight:600}
+.dr-panel .dr-failed,.dr-panel .dr-fail,.dr-error {background:var(--danger-bg);color:var(--danger)}
+.dr-panel .dr-reviewed,.dr-panel .dr-pass,.dr-note {background:var(--success-bg);color:var(--success)}
+.dr-warn,.dr-panel .dr-simulation {background:var(--warning-bg);color:var(--warning)}
+.dr-error,.dr-note,.dr-warn,.dr-inset {padding:10px 13px;border-radius:9px}
+.dr-tabs {display:flex;gap:16px;flex-wrap:wrap;border-bottom:1px solid var(--line-soft)}
+.dr-tabs button {padding:7px 2px;border:0;border-bottom:3px solid transparent;border-radius:0;background:none;color:var(--muted)}
+.dr-tabs button[aria-pressed=true]{color:var(--primary);border-color:var(--primary)}
+.dr-split {display:grid;grid-template-columns:minmax(0,36fr) minmax(0,64fr);gap:20px}
+.dr-list {display:flex; flex-direction:column;gap:6px;max-height:410px;overflow:auto;padding:3px}
+.dr-list button {display:flex;justify-content:space-between;gap:7px;align-items:center;text-align:left;font-weight:500}
+.dr-list button span:first-child {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dr-detail,.dr-card,.dr-inset {display:grid;gap:9px;align-content:start}
+.dr-detail strong {font-size:15px;color:var(--navy)}
+.dr-detail ul {margin:0;padding-left:1.35em}
+.dr-panel details {border-top:1px solid var(--line-soft);padding-top:9px}
+.dr-panel details[open]>:not(summary) {margin-top:8px}
+.dr-panel summary {cursor:pointer;color:var(--primary-ink);font-weight:600}
+.dr-form {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.dr-panel label {display:flex;flex-direction:column;gap:5px;min-width:0}
+.dr-panel textarea {resize:vertical}
+.dr-wide {grid-column:1/-1}
+.dr-inset,.dr-panel pre {background:var(--surface-muted)}
+.dr-panel pre {white-space:pre-wrap;max-height:400px;overflow:auto;padding:12px}
+.dr-card {padding:14px;border:1px solid var(--border);border-radius:10px}
+.dr-table {max-height:340px;overflow:auto}
+.dr-table>div {display:grid;align-items:center;gap:8px;grid-template-columns:minmax(0,1fr) minmax(68px,16%) minmax(68px,16%);padding:9px 0;border-bottom:1px solid var(--line-soft);justify-items:start}
+@media(max-width:900px){.dr-panel {padding:13px}.dr-split,.dr-form{grid-template-columns:minmax(0,1fr)}.dr-list{max-height:175px}.dr-tabs{gap:9px}.dr-stats{grid-template-columns:repeat(2,1fr);row-gap:14px}.dr-stats div:nth-child(3){border:0}}

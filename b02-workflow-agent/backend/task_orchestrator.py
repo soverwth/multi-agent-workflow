@@ -830,6 +830,8 @@ class TaskOrchestrator:
     def _execute(self, run: dict, request: dict) -> dict:
         task_id, attempt_id = request["task_id"], request["attempt_id"]
         try:
+            from .delivery_review import attach_rework
+            attach_rework(self.store, request)
             self._attach_execution_messages(run, request)
             if run.get("execution_mode") == "runner" and self.executor is _default_executor:
                 raise TaskOrchestrationError("真实执行器不可用。", 503)

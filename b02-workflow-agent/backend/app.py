@@ -29,6 +29,7 @@ from .delivery import (
     sanitized_environment,
     write_text_atomic,
 )
+from .delivery_review import DeliveryReview
 from .errors import PlanValidationError, RevisionConflict, WorkflowError
 from .exporter import export_run
 from .phase_bridge import apply_semantic_review
@@ -393,6 +394,9 @@ class RequestHandler(BaseHTTPRequestHandler):
     def _task_get(self, parts: list[str], query: dict[str, list[str]]) -> bool:
         """任务编排只读接口；返回 True 表示已处理。"""
         api = self.service.task_api
+        if len(parts) == 4 and parts[:2] == ["api", "task-runs"] and parts[3] == "acceptance":
+            self._json({"review": DeliveryReview(api).read(parts[2])})
+            return True
         if parts[:2] == ["api", "task-plans"]:
             if len(parts) == 2:
                 self._json(api.list_plans())
@@ -664,6 +668,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             return False
         if len(parts) == 4 and parts[:2] == ["api", "task-runs"]:
             run_id, action = unquote(parts[2]), parts[3]
+            if action == "acceptance":
+                self._json(DeliveryReview(api).change(run_id, payload))
+                return True
             if action == "program-run":
                 self._json(api.create_program_run(run_id), 200)
                 return True

@@ -644,12 +644,21 @@ class TaskApi:
 
         with self._program_run_lock:
             current = self.store.get_run(run_id)
+            from .delivery_review import EVENT
+            def is_rework(identifier):
+                events = self.store.list_run_events(identifier, event_type=EVENT, limit=1)
+                return bool(events and events[0]["payload"].get("action") == "fork")
+            if is_rework(run_id) and current["execution_mode"] != "runner":
+                raise WorkflowError("模拟返工请从编排与执行运行，不能复用模拟结果生成真实交付。", 409)
             if current and current["execution_mode"] == "runner" and current["status"] in {"FAILED", "BLOCKED"}:
                 self._check_program_build_available(delivery_type)
                 return {"run": self.orchestrator.recover_program_failures(run_id)}
+            if is_rework(run_id):
+                self._check_program_build_available(delivery_type)
+                return {"run": current}
             failed_run_id = None
             for listed in self.store.list_runs():
-                if listed["plan_id"] != plan_id or listed["status"] == "ABORTED":
+                if listed["plan_id"] != plan_id or listed["status"] == "ABORTED" or is_rework(listed["run_id"]):
                     continue
                 selected = self.store.get_run(listed["run_id"])
                 if not selected or selected.get("execution_mode") != "runner":

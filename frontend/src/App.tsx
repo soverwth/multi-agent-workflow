@@ -17,6 +17,7 @@ import { DisambiguationPanel } from './components/DisambiguationPanel';
 import { StageNav } from './components/StageNav';
 import { STAGE_TITLES, type StageKey } from './constants/stages';
 import { discussionDecision, shouldAutoStep } from './utils/discussionFlow';
+import { DeliveryReviewPanel } from './components/DeliveryReviewPanel';
 import { TaskDetailPanel } from './components/TaskDetailPanel';
 import { TaskDecompositionView } from './components/TaskDecompositionView';
 import { TaskTimeline } from './components/TaskTimeline';
@@ -142,10 +143,15 @@ function StatCard({ label, value, tone }: { label: string; value: number | strin
 }
 
 function App() {
-  const [source, setSource] = useState<DataSource>('simulation');
+  const [reviewLink] = useState(() => {
+    const value = new URLSearchParams(location.search).get('review') || '';
+    return /^TASK-RUN-[A-Z0-9-]+$/.test(value) ? value : '';
+  });
+  const [source, setSource] = useState<DataSource>(reviewLink ? 'real' : 'simulation');
+  const [feedbackTarget, setFeedbackTarget] = useState<{run:string; task:string}>();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
-  const [stage, setStage] = useState<StageKey>('overview');
+  const [stage, setStage] = useState<StageKey>(reviewLink ? 'delivery' : 'overview');
   const [archivedProject, setArchivedProject] = useState<ArchivedRun | null>(null);
   const archiveStage = archivedProject && stage !== 'history' ? stage : null;
   const localStage = archiveStage ? null : stage;
@@ -168,8 +174,8 @@ function App() {
 
   // 真实数据源：连接 B02 的任务运行
   const [apiBase, setApiBase] = useState(DEFAULT_API_BASE);
-  const [runIdInput, setRunIdInput] = useState('TASK-RUN-DEMO');
-  const [submittedRunId, setSubmittedRunId] = useState('');
+  const [runIdInput, setRunIdInput] = useState(reviewLink || 'TASK-RUN-DEMO');
+  const [submittedRunId, setSubmittedRunId] = useState(reviewLink);
   const [deliveryRuns, setDeliveryRuns] = useState<TaskRunSummary[]>([]);
   const [programBusy, setProgramBusy] = useState(false);
   const [programError, setProgramError] = useState<{ runId: string; message: string } | null>(null);
@@ -677,6 +683,7 @@ function App() {
   }, [apiBase, activeRunId, ownerToken, runtimeMeta, reloadRun, setDeliveryNotice]);
 
   const handleOpenDeliveryRun = useCallback((runId: string) => {
+    setFeedbackTarget(undefined);
     setRunIdInput(runId);
     setSubmittedRunId(runId);
     setSource('real');
@@ -1816,7 +1823,7 @@ function App() {
                   <h2>成果交付</h2>
                 </div>
                 <div className="page-head-actions">
-                  <span className={`badge ${isReal ? 'real' : 'sim'}`}><i />{isReal ? '真实数据' : '演示数据'}</span>
+                  <span className={`badge ${isReal ? 'real' : 'sim'}`}><i />{isReal ? (executionMode === 'mock' ? '模拟运行' : '真实接口') : '演示数据'}</span>
                   {meta && 'deliverable_url' in meta && meta.deliverable_url && (
                     <a className="btn" href={meta.deliverable_url} target="_blank" rel="noopener noreferrer">
                       打开预览 ↗
@@ -1862,14 +1869,19 @@ function App() {
               ) : (
                 <div className="delivery-grid">
                   {executionMode === 'runner' && !deliveryPackage && executionMonitor}
+                  {isReal && hasCurrentRun && <DeliveryReviewPanel
+                    key={apiBase+submittedRunId} base={apiBase} runId={submittedRunId} runStatus={taskRunStatus}
+                    taskId={feedbackTarget?.run===submittedRunId ? feedbackTarget.task : undefined}
+                    onVersion={handleOpenDeliveryRun} onExecute={handleOpenRun}
+                    onRequirements={()=>setStage('requirements')} />}
                   <section className="requirement-section delivery-release">
                     <h3>项目程序</h3>
                     {deliveryPackage ? (
                       <>
                         <p>{deliveryPackage.filename} · {(deliveryPackage.bytes / 1024).toFixed(0)} KB · Windows x64</p>
                         {deliveryPackage.verification && <p className="muted">{deliveryPackage.verification === 'signed'
-                          ? '已验收 · 独立签名测试已校验'
-                          : '已验收 · 依据本地声明式检查'}</p>}
+                          ? '打包节点通过 · 签名测试已校验'
+                          : '打包节点通过 · 本地声明式检查'}</p>}
                         <p className="mono muted">SHA-256 {deliveryPackage.sha256}</p>
                         <div className="btn-row delivery-actions">
                           <a className="btn primary" href={deliveryPackage.url} download={deliveryPackage.filename}>下载 Windows EXE</a>
@@ -2071,6 +2083,11 @@ function App() {
           <TaskDetailPanel
             key={`${source}:${meta?.run_id ?? ''}`}
             task={selectedTask}
+            onFeedback={isReal && hasCurrentRun ? task => {
+              setFeedbackTarget({run:submittedRunId,task});
+              setPanelOpen(false);
+              setStage('delivery');
+            } : undefined}
             tasks={tasks}
             onNavigate={goToResolution}
             onRecover={recoverNode}
