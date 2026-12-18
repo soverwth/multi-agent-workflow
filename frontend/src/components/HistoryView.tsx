@@ -219,12 +219,6 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRun, onDe
         <h2>历史项目</h2>
       </div>
 
-      <div className={`source-note ${isReal ? 'real' : 'sim'}`}>
-        {isReal
-          ? '真实数据：来自 B02 /api/runs 与 /api/task-runs 的持久化记录。'
-          : '演示数据：历史记录保存在后端数据库中，请切换到「真实接口」查看。'}
-      </div>
-
       {error && <div className="alert error" role="alert">读取历史记录失败：{error}</div>}
       {notice && <div className="alert success-alert" role="status">{notice}</div>}
       {pending.length > 0 && (

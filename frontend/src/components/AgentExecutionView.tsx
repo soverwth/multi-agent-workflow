@@ -70,7 +70,7 @@ function groupByAgent(tasks: Task[], events: ActivityEvent[]): AgentGroup[] {
   return [...byName.values()].sort((left, right) => right.tasks.length - left.tasks.length);
 }
 
-export function AgentExecutionView({ tasks, events, source, onSelectTask }: Props) {
+export function AgentExecutionView({ tasks, events, onSelectTask }: Props) {
   const groups = useMemo(() => groupByAgent(tasks, events), [tasks, events]);
   const totalLogs = events.length;
 
@@ -80,15 +80,8 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
         <h2>06 · Agent 执行中心</h2>
         <p>
           按执行角色汇总任务：当前任务、真实事件日志、测试结果与异常信息都来自后端快照。
-          点击任务可回到「编排与执行」查看完整详情。
+          点击任务可回到「编排与执行」查看完整详情。共 {totalLogs} 条事件、{groups.length} 个执行角色。
         </p>
-      </div>
-
-      <div className={`source-note ${source === 'real' ? 'real' : 'sim'}`}>
-        {source === 'real'
-          ? '真实数据：角色由 role_id 得出，日志由 /events 事件流得出。'
-          : '演示数据：来自真实编排器生成的本地快照，不是实时执行。'}
-        <span>共 {totalLogs} 条事件、{groups.length} 个执行角色。</span>
       </div>
 
       {tasks.length === 0 ? (

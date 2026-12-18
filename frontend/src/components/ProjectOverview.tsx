@@ -168,12 +168,6 @@ export function ProjectOverview({
         </div>
       </div>
 
-      <div className={`source-note ${isReal ? 'real' : 'sim'}`}>
-        {isReal
-          ? '真实数据：正在读取 B02 的 /api/runs 与 /api/task-runs。'
-          : '演示数据：来自真实编排器生成的本地快照，不写入后端，也不标记为真实执行结果。'}
-      </div>
-
       {modelSettings}
 
       {error && <div className="alert error" role="alert">读取项目列表失败：{error}</div>}

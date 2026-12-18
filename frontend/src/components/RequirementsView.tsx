@@ -519,7 +519,6 @@ export function RequirementsView({
           <h2>需求与方案</h2>
           <p>把讨论结果整理成可阅读、可修改、可下载的产品需求文档。</p>
         </div>
-        <div className="source-note sim">当前是演示快照，不包含真实讨论。切换到「真实接口」即可查看项目需求文档。</div>
         <div className="prd-empty-guide">
           <h3>三步得到你的需求文档</h3>
           <ol>
