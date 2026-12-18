@@ -212,6 +212,10 @@ class TaskApi:
             "manifest_url": f"/api/delivery/{run_id}/manifest" if manifest.is_file() else None,
             "package_url": f"/api/delivery/{run_id}/package" if package.is_file() else None,
             "notes_url": f"/preview/{run_id}/DELIVERY.md" if notes.is_file() else None,
+            "delivery_root": str(run_root),
+            "package_path": str(package) if package.is_file() else None,
+            "manifest_path": str(manifest) if manifest.is_file() else None,
+            "notes_path": str(notes) if notes.is_file() else None,
             "runtime": self.process_registry.get(run_id),
         }
 
@@ -242,7 +246,13 @@ class TaskApi:
             "scaffold_files": sorted(files),
             "app_port": int(port),
         })
-        return {"written": written, "files": sorted(files), "delivery_type": FULL_WEB}
+        return {
+            "written": written,
+            "files": sorted(files),
+            "delivery_type": FULL_WEB,
+            "delivery_root": str(descriptor["run_root"]),
+            "notes_path": str(descriptor["run_root"] / "DELIVERY.md"),
+        }
 
     def _render_notes(self, descriptor: dict[str, Any], *, port: int = 5000) -> str:
         meta = descriptor["meta"]
@@ -284,10 +294,19 @@ class TaskApi:
             json.dumps(manifest, ensure_ascii=False, indent=2),
         )
         self._save_delivery_meta(run_id, {"version": str(manifest.get("version") or "")})
+        package_path = package_dir / "source.zip"
+        manifest_path = package_dir / "MANIFEST.json"
         return {
             "manifest": manifest,
             "package_url": f"/api/delivery/{run_id}/package",
+            "manifest_url": f"/api/delivery/{run_id}/manifest",
             "notes_url": f"/preview/{run_id}/DELIVERY.md",
+            "package_path": str(package_path),
+            "manifest_path": str(manifest_path),
+            "notes_path": str(notes_path),
+            "delivery_root": str(root),
+            "file_count": int(manifest.get("file_count") or 0),
+            "bytes": package_path.stat().st_size if package_path.is_file() else 0,
         }
 
     def notes_document(self, run_id: str) -> str:
@@ -787,8 +806,11 @@ class TaskApi:
             run["deliverable_url"] = descriptor["deliverable_url"]
             run["delivery_entry"] = descriptor["entry"]
         run["delivery_type"] = descriptor["delivery_type"]
-        for key in ("manifest_url", "package_url", "notes_url", "runtime"):
-            if descriptor[key]:
+        for key in (
+            "manifest_url", "package_url", "notes_url", "runtime",
+            "delivery_root", "package_path", "manifest_path", "notes_path",
+        ):
+            if descriptor.get(key):
                 run[key] = descriptor[key]
         package = self._accepted_package(run)
         if package:
