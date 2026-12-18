@@ -42,11 +42,7 @@ import {
   continueDiscussionWithIssues,
   createDiscussionRun,
   deliveryPackageUrl,
-  generateDeliveryScaffold,
   packageDelivery,
-  restartRuntime,
-  startRuntime,
-  stopRuntime,
   getDesignSpec,
   getDiscussionRun,
   getSpecificationReview,
@@ -61,6 +57,7 @@ import {
   type ContinueWithIssuesPayload,
   type ConversationMessage,
   type DiscussionMessageRequest,
+  type DeliveryPackageResult,
   type DiscussionRun,
   type HistoryRecordRef,
   type SpecificationReview,
@@ -69,7 +66,8 @@ import {
 import { useTaskRun } from './hooks/useTaskRun';
 import { useObservation } from './hooks/useObservation';
 import type { DataSource, Task } from './types/task';
-import { narrativeForStatus } from './constants/naturalLanguage';
+import { blockName } from './constants/agentLabels';
+import { formatDateTime, narrativeForDiscussionStage, narrativeForDiscussionStatus, narrativeForStatus } from './constants/naturalLanguage';
 import { reapplyPlanDraft } from './utils/reapplyPlanDraft';
 import { taskDraftShape, type TaskContent } from './utils/taskPlanFields';
 import {
@@ -162,19 +160,21 @@ function App() {
   const [deliveryRuns, setDeliveryRuns] = useState<TaskRunSummary[]>([]);
   const [programBusy, setProgramBusy] = useState(false);
   const [programError, setProgramError] = useState<{ runId: string; message: string } | null>(null);
+  const [drivePending, setDrivePending] = useState<'step' | 'run' | null>(null);
 
   // 第二阶段入口：设计规格 → PM Agent → 编排器
   const [specPath, setSpecPath] = useState('b01-spec-planner/docs/fixtures/campus-lost-found.spec.json');
   const [decompositionMode, setDecompositionMode] = useState<'base' | 'enhanced' | 'hybrid'>('base');
   const [decompositionNotice, setDecompositionNotice] = useState<DecompositionMeta | null>(null);
   const [deliveryType, setDeliveryType] = useState<'single-page' | 'full-web-project'>('single-page');
+  const [bridgeDeliveryType, setBridgeDeliveryType] = useState<'single-page' | 'full-web-project'>('single-page');
   const [launching, setLaunching] = useState(false);
 
   // DEL-02/03：前端构建版本与交付动作状态
   const [deliveryBusy, setDeliveryBusy] = useState('');
-  const [deliveryNotice, setDeliveryNotice] = useState('');
+  const [deliveryError, setDeliveryError] = useState('');
+  const [packageInfo, setPackageInfo] = useState<{ runId: string; result: DeliveryPackageResult } | null>(null);
   const [copiedPath, setCopiedPath] = useState('');
-  const [ownerToken, setOwnerToken] = useState('');
 
   // 第一阶段：用户想法 → 讨论 → R1
   const [discussionIdea, setDiscussionIdea] = useState('');
@@ -257,7 +257,9 @@ function App() {
   const programTaskSeconds = activeProgramTask?.started_at && real.lastUpdated
     ? Math.max(0, Math.floor((Date.parse(real.lastUpdated) - Date.parse(activeProgramTask.started_at)) / 1000)) : null;
   const hasProgramTask = tasks.some((task) => !task.removed && (task.node_type ?? 'task') === 'task'
-    && task.write_scope.includes('index.html') && task.write_scope.includes('application.exe'));
+    && (task.write_scope.includes('index.html') || task.write_scope.includes('application.exe')
+      || (task.write_scope.some((item) => item.startsWith('frontend/'))
+        && task.write_scope.some((item) => item.startsWith('backend/')))));
   const planTasks = draftTasks ?? tasks;
   const selectedTask = planTasks.find((task) => task.task_id === selectedId) ?? null;
   const savedToOpen = pendingPlan && pendingPlan.fromPlanId === meta?.plan_id ? pendingPlan : null;
@@ -268,7 +270,17 @@ function App() {
     return changed + tasks.filter((task) => !draftTasks.some((draft) => draft.task_id === task.task_id)).length;
   }, [draftTasks, tasks]);
   const canDriveTaskRun = isReal && taskRunActive && !real.loading && !real.controlPending
-    && !programBusy && !savingPlan && dirtyCount === 0;
+    && !programBusy && !savingPlan && dirtyCount === 0 && !drivePending;
+  const handleDriveStep = async () => {
+    if (!canDriveTaskRun) return;
+    setDrivePending('step');
+    try { await real.step(); } finally { setDrivePending(null); }
+  };
+  const handleDriveRun = async () => {
+    if (!canDriveTaskRun) return;
+    setDrivePending('run');
+    try { await real.runToCompletion(); } finally { setDrivePending(null); }
+  };
 
 
   const reportLogs = eventLogs(isReal ? real.events : simulation?.events ?? []);
@@ -505,7 +517,7 @@ function App() {
       setSelectedId(null);
       setDraftTasks(reapplied);
       setPlanConflict(null);
-      setPlanNotice(`已切换到 v${latest.revision}，请检查草稿后保存。`);
+      setPlanNotice(`计划已更新到 v${latest.revision}，请检查修改后保存。`);
     } catch (caught) {
       setRebaseError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -535,67 +547,34 @@ function App() {
   }, [apiBase, specPath, decompositionMode, deliveryType]);
 
   const activeRunId = submittedRunId || meta?.run_id || '';
-  // meta 可能是演示数据（字段更少），用类型守卫收窄到真实运行元数据。
-  const deliveryMeta = meta && 'delivery_type' in meta ? meta : null;
-  const runtimeMeta = deliveryMeta?.runtime ?? null;
   const previewUrl = meta && 'deliverable_url' in meta ? meta.deliverable_url : null;
-  const packageUrl = deliveryMeta?.package_url ?? null;
-  const notesUrl = deliveryMeta?.notes_url ?? null;
-  const manifestUrl = deliveryMeta?.manifest_url ?? null;
-  const deliveryRoot = deliveryMeta?.delivery_root ?? null;
-  const packagePath = deliveryMeta?.package_path ?? null;
-  const manifestPath = deliveryMeta?.manifest_path ?? null;
-  const notesPath = deliveryMeta?.notes_path ?? null;
-  const resolvedDeliveryType = deliveryMeta?.delivery_type || deliveryType;
+  const packageUrl = meta && 'package_url' in meta ? meta.package_url ?? null : null;
+  const packagePath = meta && 'package_path' in meta ? meta.package_path ?? null : null;
+  const currentPackage = packageInfo?.runId === activeRunId ? packageInfo.result : null;
+  const packageReady = Boolean(currentPackage?.package_url || packageUrl);
+  const packagePathValue = currentPackage?.package_path || packagePath;
+  const packageDetail = [
+    currentPackage?.file_count ? `${currentPackage.file_count} 个文件` : '',
+    typeof currentPackage?.bytes === 'number' ? `${(currentPackage.bytes / 1024).toFixed(1)} KB` : '',
+  ].filter(Boolean).join('，');
 
-  /** DEL-01/03：交付脚手架、打包与受控进程操作，全部经后端 owner_token 校验。 */
-  const handleDeliveryAction = useCallback(async (
-    action: 'scaffold' | 'package' | 'start' | 'stop' | 'restart',
-  ) => {
+  const handlePackageDelivery = useCallback(async () => {
     if (!activeRunId) {
-      setDeliveryNotice('请先加载或创建一个任务运行。');
+      setDeliveryError('请先加载或创建一个任务运行。');
       return;
     }
-    const token = ownerToken || runtimeMeta?.owner_token || '';
-    setDeliveryBusy(action);
-    setDeliveryNotice('');
+    setDeliveryBusy('package');
+    setDeliveryError('');
     try {
-      if (action === 'scaffold') {
-        const result = await generateDeliveryScaffold(apiBase, activeRunId);
-        const written = result.written ?? [];
-        const fileList = result.files ?? written;
-        setDeliveryNotice(`已生成完整项目脚手架（${fileList.length} 个文件），文件位置见下方“本地文件位置”。`);
-        reloadTaskRun();
-      } else if (action === 'package') {
-        const result = await packageDelivery(apiBase, activeRunId);
-        const sizeKb = typeof result.bytes === 'number' ? (result.bytes / 1024).toFixed(1) + ' KB' : '';
-        setDeliveryNotice(`源码包与打包清单已生成${result.file_count ? `（${result.file_count} 个文件${sizeKb ? '，约 ' + sizeKb : ''}）` : ''}，可在“下载与查看”中直接打开或下载。`);
-        reloadTaskRun();
-      } else if (action === 'start') {
-        const result = await startRuntime(apiBase, activeRunId);
-        setOwnerToken(result.process?.owner_token || '');
-        setDeliveryNotice(`后端已启动：PID ${result.process?.pid}，端口 ${result.process?.port}。`);
-        reloadTaskRun();
-      } else if (action === 'stop') {
-        if (!token) throw new Error('缺少 owner_token，无法停止进程。');
-        const result = await stopRuntime(apiBase, activeRunId, token);
-        setOwnerToken('');
-        setDeliveryNotice(`停止结果：${String(result.status || 'unknown')}。`);
-        reloadTaskRun();
-      } else if (action === 'restart') {
-        if (!token) throw new Error('缺少 owner_token，无法重启进程。');
-        const result = await restartRuntime(apiBase, activeRunId, token);
-        const next = (result as { process?: { owner_token?: string; pid?: number } }).process;
-        setOwnerToken(next?.owner_token || token);
-        setDeliveryNotice(`已受控重启：PID ${next?.pid ?? '?'}。`);
-        reloadTaskRun();
-      }
+      const result = await packageDelivery(apiBase, activeRunId);
+      setPackageInfo({ runId: activeRunId, result });
+      reloadTaskRun();
     } catch (caught) {
-      setDeliveryNotice(caught instanceof Error ? caught.message : String(caught));
+      setDeliveryError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setDeliveryBusy('');
     }
-  }, [apiBase, activeRunId, ownerToken, reloadTaskRun, runtimeMeta]);
+  }, [apiBase, activeRunId, reloadTaskRun]);
 
   const copyDeliveryPath = useCallback((path: string) => {
     const mark = () => {
@@ -798,7 +777,7 @@ function App() {
     setDiscussionBusy(true);
     setWorkbenchError('');
     try {
-      const created = await createTaskRunFromDiscussion(apiBase, target);
+      const created = await createTaskRunFromDiscussion(apiBase, target, bridgeDeliveryType);
       setDesignSpec(created.source);
       setSourceRunId(target);
       setRunIdInput(created.run.run_id);
@@ -813,7 +792,7 @@ function App() {
     } finally {
       setDiscussionBusy(false);
     }
-  }, [apiBase, discussion?.run_id, discussionRunId]);
+  }, [apiBase, bridgeDeliveryType, discussion?.run_id, discussionRunId]);
 
   const handleLoadDesignSpec = useCallback(async () => {
     const runId = sourceRunId.trim();
@@ -844,7 +823,7 @@ function App() {
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) extraBody = parsed;
         else throw new Error('不是对象');
       } catch {
-        throw new Error('扩展请求参数必须是 JSON 对象。');
+        throw new Error('高级参数格式不正确，请填写合法的 JSON 对象。');
       }
       const timeout = Number(llmTimeout);
       if (!Number.isFinite(timeout) || timeout < 5 || timeout > 300) {
@@ -852,7 +831,7 @@ function App() {
       }
       const maxOutput = Number(llmMaxOutput);
       if (!Number.isInteger(maxOutput) || maxOutput < 256 || maxOutput > 131072) {
-        throw new Error('最大输出 token 必须在 256—131072 之间');
+        throw new Error('最大回复长度必须在 256—131072 之间');
       }
       const updated = await updateLlmConfig(apiBase, {
         base_url: llmBaseUrl,
@@ -901,27 +880,27 @@ function App() {
     ? real.error
       ? '真实接口 · 连接失败'
       : real.connection === 'offline'
-        ? '真实接口 · 已离线（最近快照）'
+        ? '真实接口 · 已离线（显示最近数据）'
         : real.connection === 'degraded'
           ? '真实接口 · 重连中'
           : real.connection === 'syncing'
             ? '真实接口 · 同步中…'
             : '真实接口 · 已同步'
-    : simRunKey === 'large' ? '模拟数据 · 大图基准' : '模拟数据 · 真实编排器产物';
+    : simRunKey === 'large' ? '模拟数据 · 大型任务图' : '模拟数据 · 本地计划样本';
 
   const exportButtons = (withWorkflow: boolean) => (
     <div className="exports">
-      <span className="exports-label">成果导出</span>
-      <button onClick={() => exportSnapshot(tasks, buildExportContext())}>快照 JSON</button>
+      <span className="exports-label">导出</span>
+      <button onClick={() => exportSnapshot(tasks, buildExportContext())}>导出数据</button>
       {withWorkflow && (
         <>
-          <button onClick={() => exportWorkflow(tasks, buildExportContext())}>workflow.json</button>
-          <button onClick={() => exportTaskMarkdown(tasks, buildExportContext())}>task.md</button>
+          <button onClick={() => exportWorkflow(tasks, buildExportContext())}>流程文件 workflow.json</button>
+          <button onClick={() => exportTaskMarkdown(tasks, buildExportContext())}>任务清单 task.md</button>
         </>
       )}
-      <button onClick={() => exportTraceability(tasks, buildExportContext())}>追溯表 CSV</button>
-      <button onClick={() => exportDefects(tasks, buildExportContext())}>缺陷清单</button>
-      <button onClick={() => exportRunReport(tasks, reportLogs, reportAcks, buildExportContext())}>运行报告</button>
+      <button onClick={() => exportTraceability(tasks, buildExportContext())}>导出追溯表</button>
+      <button onClick={() => exportDefects(tasks, buildExportContext())}>导出缺陷清单</button>
+      <button onClick={() => exportRunReport(tasks, reportLogs, reportAcks, buildExportContext())}>导出运行报告</button>
     </div>
   );
 
@@ -941,7 +920,7 @@ function App() {
   const modelSettings = (
     <details className="card card-pad model-settings" open>
       <summary className="config-summary">自定义模型设置</summary>
-      <p className="muted">可接入兼容 OpenAI 的模型服务。未启用模型时，需求讨论使用本地规则。</p>
+      <p className="muted">接入你自己的模型服务；不启用时使用本地规则演示。</p>
       <div className="btn-row model-settings-toolbar">
         <button type="button" className="btn" onClick={() => {
           setLlmBaseUrl('https://api.deepseek.com');
@@ -958,7 +937,7 @@ function App() {
       </div>
       <form className="config-grid" onSubmit={(event) => { event.preventDefault(); void handleSaveLlmConfig(); }}>
         <label>
-          模型 API 地址
+          模型服务地址
           <input
             aria-label="模型 API 地址"
             value={llmBaseUrl}
@@ -978,17 +957,17 @@ function App() {
           />
         </label>
         <label>
-          API Key
+          访问密钥（API Key）
           <input
             aria-label="模型 API Key"
             type="password"
             value={llmApiKey}
             onChange={(event) => setLlmApiKey(event.target.value)}
-            placeholder={llmConfig?.key_configured ? '已配置，输入新 Key 可替换' : '输入 API Key'}
+            placeholder={llmConfig?.key_configured ? '已配置，输入新的密钥可替换' : '输入 API Key'}
           />
         </label>
         <label>
-          超时（秒）
+          超时时间（秒）
           <input
             aria-label="超时（秒）"
             type="number"
@@ -1001,7 +980,7 @@ function App() {
           />
         </label>
         <label>
-          最大输出 token
+          最大回复长度（token）
           <input
             aria-label="最大输出 token"
             type="number"
@@ -1009,19 +988,22 @@ function App() {
             max={131072}
             value={llmMaxOutput}
             onChange={(event) => setLlmMaxOutput(event.target.value)}
-            title="每次请求的输出 token 预算下限"
+            title="每次回复最多生成的 token 数"
             required
           />
         </label>
-        <label>
-          扩展请求参数（JSON）
-          <input
-            aria-label="扩展请求参数（JSON）"
-            value={llmExtraBody}
-            onChange={(event) => setLlmExtraBody(event.target.value)}
-            placeholder="{}"
-          />
-        </label>
+        <details className="config-advanced">
+          <summary>高级设置（通常不用填）</summary>
+          <label>
+            扩展请求参数（JSON）
+            <input
+              aria-label="扩展请求参数（JSON）"
+              value={llmExtraBody}
+              onChange={(event) => setLlmExtraBody(event.target.value)}
+              placeholder="{}"
+            />
+          </label>
+        </details>
         {llmConfigError && <div className="alert error config-actions" role="alert">{llmConfigError}</div>}
         <div className="config-actions">
           <button type="submit" disabled={llmSaving || (!llmApiKey.trim() && !llmConfig?.key_configured)}>
@@ -1130,17 +1112,14 @@ function App() {
             <div className="stage-panel">
               <div className="stage-panel-head">
                 <h2>项目主理人</h2>
-                <p>
-                  一句话想法交给四个评审角色讨论。推进会由系统自动完成，分歧由评审们辩论；
-                  需求确认由他们互相确认完成——你不需要逐项审批，随时可补充意见。
-                </p>
+                <p>一句话说出想法，四位评审自动讨论、辩论并确认需求。你不需要逐项审批，随时可以补充意见。</p>
               </div>
 
               <section className="card discussion-stage-card">
                 <div className="card-head">
                   <div>
                     <h3>提交想法</h3>
-                    <p>一句话描述你想做的产品。讨论开始后，你随时可以在「需求讨论」页补充想法，流程不会因为等你而暂停。</p>
+                    <p>描述你想做的产品。讨论开始后，可随时在「需求讨论」页补充，流程不会停下来等你。</p>
                   </div>
                   <span className={`badge ${llmConfig?.enabled ? 'ready' : 'local'}`}>
                     <i />{llmConfig?.enabled ? `模型已连接 · ${llmConfig.model}` : '离线演示'}
@@ -1167,11 +1146,11 @@ function App() {
                         aria-label="第一阶段约束"
                         value={discussionConstraints}
                         onChange={(event) => setDiscussionConstraints(event.target.value)}
-                        placeholder="例如：首期只做 MVP，不接入支付"
+                        placeholder="例如：首期只做核心功能，不接入支付"
                       />
                     </div>
                     <div className="field" style={{ marginTop: 10 }}>
-                      <label htmlFor="discussion-max-rounds">讨论轮数上限（到上限自动停止并生成问题清单）</label>
+                      <label htmlFor="discussion-max-rounds">最多讨论几轮（到上限自动停止并列出待处理问题）</label>
                       <select
                         id="discussion-max-rounds"
                         aria-label="讨论轮数上限"
@@ -1207,12 +1186,26 @@ function App() {
                         <button type="button" className="btn" onClick={() => void handleConfirmDiscussion()} disabled={discussionBusy || !atConfirmPoint}>
                           评审达成一致 → 生成需求定稿
                         </button>
+                        <label className="inline-select">
+                          交付形式
+                          <select
+                            aria-label="交付形式"
+                            value={bridgeDeliveryType}
+                            disabled={discussionBusy}
+                            onChange={(event) => setBridgeDeliveryType(event.target.value as 'single-page' | 'full-web-project')}
+                          >
+                            <option value="single-page">单页网页（预览 + 源码包）</option>
+                            <option value="full-web-project">完整前后端项目</option>
+                          </select>
+                        </label>
                         <button type="button" className="btn primary" onClick={() => void handleBridgeDiscussion()} disabled={discussionBusy || !discussionReady}>
                           进入开发阶段
                         </button>
                       </div>
-                      <span className="composer-hint">
-                        {discussion ? `${discussion.run_id} · ${discussion.stage} · ${discussion.status}` : '尚未创建讨论运行'}
+                      <span className="composer-hint" title={discussion?.run_id}>
+                        {discussion
+                          ? `${narrativeForDiscussionStage(discussion.stage)} · ${narrativeForDiscussionStatus(discussion.status)}`
+                          : '尚未创建讨论'}
                       </span>
                     </div>
                   </div>
@@ -1225,8 +1218,8 @@ function App() {
                       </div>
                       <dl className="kv">
                         <dt>需求定稿</dt><dd>{discussion?.blackboard?.r1 ? '已生成' : '未生成'}</dd>
-                        <dt>阶段</dt><dd>{discussion ? discussion.stage : '—'}</dd>
-                        <dt>轮次</dt><dd>{discussion ? `${discussion.round ?? 0} / ${discussion.max_rounds ?? '—'}` : '—'}</dd>
+                        <dt>当前阶段</dt><dd>{discussion ? narrativeForDiscussionStage(discussion.stage) : '—'}</dd>
+                        <dt>讨论轮次</dt><dd>{discussion ? `${discussion.round ?? 0} / ${discussion.max_rounds ?? '—'}` : '—'}</dd>
                         <dt>观点 / 异议</dt><dd>{discussion ? `${discussion.blackboard?.claims?.length ?? 0} / ${discussion.blackboard?.objections?.length ?? 0}` : '—'}</dd>
                       </dl>
                     </section>
@@ -1243,10 +1236,10 @@ function App() {
                           {messages.slice(-5).reverse().map((message) => (
                             <li key={message.message_id} style={{ marginBottom: 10 }}>
                               <div>{message.content}</div>
-                              <small className="muted">{message.created_at}</small>
+                              <small className="muted">{formatDateTime(message.created_at)}</small>
                               <div>
                                 <span className={`badge ${message.consumed_at ? 'ready' : 'neutral'}`}>
-                                  {message.consumed_at ? `已处理${message.applied_to ? ` · ${message.applied_to}` : ''}` : '待处理'}
+                                  {message.consumed_at ? '已带入后续讨论' : '待处理'}
                                 </span>
                               </div>
                             </li>
@@ -1260,13 +1253,13 @@ function App() {
                       </div>
                       <div className="spec-source-row">
                         <input
-                          aria-label="讨论运行编号"
+                          aria-label="讨论编号"
                           value={discussionRunId}
                           onChange={(event) => setDiscussionRunId(event.target.value)}
-                          placeholder="RUN-XXXXXXXXXX"
+                          placeholder="输入讨论编号，如 RUN-XXXX"
                         />
                         <button type="button" onClick={() => void handleBridgeDiscussion(discussionRunId)} disabled={discussionBusy || !discussionRunId.trim()}>
-                          桥接
+                          载入项目
                         </button>
                       </div>
                       <div className="btn-row" style={{ marginTop: 8 }}>
@@ -1324,7 +1317,7 @@ function App() {
               <div className="page-head">
                 <div className="page-head-text">
                   <h2>规格与计划</h2>
-                  <p>审查设计规格，或从已确认的需求基线生成任务计划。</p>
+                  <p>查看设计规格与版本记录，或从已确认的需求生成任务计划。</p>
                 </div>
                 <div className="page-head-actions">
                   <span className={`badge ${llmConfig?.enabled ? 'ready' : 'local'}`}>
@@ -1339,16 +1332,16 @@ function App() {
                 <div className="card-head">
                   <div>
                     <h3>设计规格查看</h3>
-                    <p>输入讨论运行编号，即可阅读和下载该版本的设计规格。</p>
+                    <p>输入讨论编号，查看或下载该版本的设计规格。</p>
                   </div>
                 </div>
                 <div className="spec-source-row">
                   <input
-                    aria-label="第一阶段运行编号"
+                    aria-label="讨论编号"
                     value={sourceRunId}
                     disabled={specLoading}
                     onChange={(event) => setSourceRunId(event.target.value)}
-                    placeholder="RUN-XXXXXXXXXX"
+                    placeholder="输入讨论编号，如 RUN-XXXX"
                   />
                   <button type="button" onClick={() => void handleLoadDesignSpec()} disabled={specLoading || !sourceRunId.trim()}>
                     {specLoading ? '读取中…' : '查看规格'}
@@ -1356,6 +1349,18 @@ function App() {
                 </div>
                 {specification?.design && (
                   <div className="btn-row specification-actions">
+                    <label className="inline-select">
+                      交付形式
+                      <select
+                        aria-label="交付形式"
+                        value={bridgeDeliveryType}
+                        disabled={discussionBusy}
+                        onChange={(event) => setBridgeDeliveryType(event.target.value as 'single-page' | 'full-web-project')}
+                      >
+                        <option value="single-page">单页网页（预览 + 源码包）</option>
+                        <option value="full-web-project">完整前后端项目</option>
+                      </select>
+                    </label>
                     <button type="button" className="btn primary" disabled={discussionBusy} onClick={() => void handleBridgeDiscussion(specification.run_id)}>
                       为此讨论生成任务计划
                     </button>
@@ -1364,7 +1369,7 @@ function App() {
                     </button>
                   </div>
                 )}
-                {specification && !specification.design && <p className="empty-state">该讨论尚未确认 R1。</p>}
+                {specification && !specification.design && <p className="empty-state">该讨论还没有生成需求定稿。</p>}
               </section>
               {specification?.design && specDesign && (
                 <DisambiguationPanel
@@ -1387,30 +1392,30 @@ function App() {
                 <summary>导入已有规格生成计划</summary>
                 <div className="spec-launch-bar">
                   <div>
-                    <strong>第二阶段入口：设计规格 → PM Agent → 编排器</strong>
-                    <span>输入规格路径后创建真实任务运行，可逐步执行或运行至完成。</span>
+                    <strong>从设计规格直接生成任务计划</strong>
+                    <span>填写规格文件路径，生成后可逐步执行或一次跑完。</span>
                   </div>
                   <input
                     aria-label="设计规格路径"
                     value={specPath}
                     onChange={(event) => setSpecPath(event.target.value)}
-                    placeholder="b01-spec-planner/docs/fixtures/your.spec.json"
+                    placeholder="例如：docs/spec.json"
                   />
                   <select
                     aria-label="任务分解模式"
                     value={decompositionMode}
                     onChange={(event) => setDecompositionMode(event.target.value as 'base' | 'enhanced' | 'hybrid')}
                   >
-                    <option value="base">base（确定性基线）</option>
-                    <option value="enhanced">enhanced（规则增强）</option>
-                    <option value="hybrid">hybrid（模型补充）</option>
+                    <option value="base">标准模式（稳定）</option>
+                    <option value="enhanced">增强模式（规则补充）</option>
+                    <option value="hybrid">混合模式（模型补充）</option>
                   </select>
                   <select
                     aria-label="交付类型"
                     value={deliveryType}
                     onChange={(event) => setDeliveryType(event.target.value as 'single-page' | 'full-web-project')}
                   >
-                    <option value="single-page">单页网页交付</option>
+                    <option value="single-page">单页网页（预览 + 源码包）</option>
                     <option value="full-web-project">完整前后端项目</option>
                   </select>
                   <button type="button" onClick={() => void handleCreateFromSpec()} disabled={launching || !specPath.trim()}>
@@ -1420,8 +1425,7 @@ function App() {
               </details>
               {decompositionNotice && (
                 <div className="muted" style={{ fontSize: 12 }}>
-                  分解模式 {decompositionNotice.mode} · 应用规则：{decompositionNotice.applied_rules.join('、') || '无'}
-                  {decompositionNotice.model ? ` · 模型 ${decompositionNotice.model}` : ''}
+                  已生成任务计划（{decompositionNotice.mode}{decompositionNotice.model ? ` · ${decompositionNotice.model}` : ''}）
                 </div>
               )}
               {workbenchError && <div className="alert error" role="alert">{workbenchError}</div>}
@@ -1440,9 +1444,7 @@ function App() {
                 </div>
                 {meta && (
                   <div className="meta-line">
-                    <span>{meta.run_id}</span>
-                    <span>{meta.spec_version} / {meta.contract_version}</span>
-                    <span className="mono" title="输入快照">snap {meta.input_snapshot.slice(0, 12)}</span>
+                    <span title="运行编号">{meta.run_id}</span>
                     <span>完成 {meta.completed}/{meta.total}</span>
                   </div>
                 )}
@@ -1451,8 +1453,8 @@ function App() {
 
               <div className="run-controls">
                 <strong>运行控制</strong>
-                <button onClick={() => void real.step()} disabled={!canDriveTaskRun}>推进一步</button>
-                <button onClick={() => void real.runToCompletion()} disabled={!canDriveTaskRun}>运行至完成</button>
+                <button onClick={() => void handleDriveStep()} disabled={!canDriveTaskRun}>{drivePending === 'step' ? '推进中…' : '推进一步'}</button>
+                <button onClick={() => void handleDriveRun()} disabled={!canDriveTaskRun}>{drivePending === 'run' ? '运行中…' : '运行至完成'}</button>
                 <button onClick={() => void real.changeControl('pause')} disabled={!canStopTaskRun || !taskRunActive}>暂停</button>
                 <button onClick={() => void real.changeControl('resume')} disabled={!canStopTaskRun || !taskRunPaused}>继续</button>
                 <button onClick={() => void real.changeControl('abort')} disabled={!canStopTaskRun}>中止</button>
@@ -1461,18 +1463,31 @@ function App() {
                 <button onClick={() => void real.replay()} disabled={!isReal || !submittedRunId || real.loading}>回放校验</button>
                 <button onClick={() => void real.restore()} disabled={!isReal || !submittedRunId || real.loading}>断点恢复</button>
                 <span className="hint">
-                  事件游标 #{real.eventCursor} · {isReal && real.lastUpdated
-                    ? `最近同步 ${new Date(real.lastUpdated).toLocaleTimeString()}`
-                    : '模拟数据不发送控制指令'}
+                  {drivePending && (
+                    <span className="run-active-hint">
+                      {drivePending === 'run' ? '正在运行，页面会自动刷新' : '正在推进当前任务'}
+                      {' · '}
+                    </span>
+                  )}
+                  {activeProgramTask && (
+                    <span className="run-active-hint">
+                      正在执行 {activeProgramTask.task_id}（第 {activeProgramTask.attempt_id} 次）
+                      {programTaskSeconds !== null && ` · 已用时 ${programTaskSeconds} 秒`}
+                      {' · '}
+                    </span>
+                  )}
+                  {real.eventCursor} 条事件 · {isReal && real.lastUpdated
+                    ? `最近更新 ${new Date(real.lastUpdated).toLocaleTimeString()}`
+                    : '演示数据不支持控制操作'}
                 </span>
               </div>
 
               {real.replayResult && isReal && (
                 <div className={`alert ${real.replayResult.consistent ? 'success-alert' : 'error'}`}>
                   回放校验：{real.replayResult.consistent
-                    ? '与快照一致'
+                    ? '与记录一致'
                     : `发现 ${real.replayResult.mismatches.length} 处不一致`}
-                  （{real.replayResult.eventCount} 条事件，末序号 #{real.replayResult.lastSequence}）
+                  （共 {real.replayResult.eventCount} 条事件）
                 </div>
               )}
 
@@ -1480,9 +1495,8 @@ function App() {
                 <div className="alert error" role="alert">
                   无法读取真实任务运行：{real.error}
                   <div className="muted detail-hint">
-                    请确认 B02 服务已启动（python -m backend.app），并已通过
-                    <code> POST /api/task-runs</code> 创建该运行编号。
-                    {tasks.length > 0 ? ' 当前显示的是最近一次成功同步的快照。' : ''}
+                    请确认后端服务已启动，并已创建对应的任务运行。
+                    {tasks.length > 0 ? ' 当前显示的是最近一次成功同步的数据。' : ''}
                   </div>
                 </div>
               )}
@@ -1568,18 +1582,18 @@ function App() {
               </div>
 
               <div className="agent-bar">
-                <strong>Block 状态：</strong>
+                <strong>模块进度：</strong>
                 {['B01', 'B02', 'B03', 'B04', 'B05', 'B06'].map((block) => {
                   const owned = tasks.filter((task) => task.block_id === block);
                   const running = owned.filter((task) => task.status === 'RUNNING' || task.status === 'REVIEWING').length;
                   return (
-                    <span key={block} className={`agent-chip ${running > 0 ? 'busy' : ''}`}>
-                      {block}: {owned.length === 0 ? '无任务' : running > 0 ? `进行中 ${running}` : `${owned.length} 个任务`}
+                    <span key={block} className={`agent-chip ${running > 0 ? 'busy' : ''}`} title={block}>
+                      {blockName(block)}：{owned.length === 0 ? '无任务' : running > 0 ? `进行中 ${running}` : `${owned.length} 个任务`}
                     </span>
                   );
                 })}
                 <button type="button" className="text-link" onClick={() => setStage('agents')}>
-                  查看 Agent 执行中心 →
+                  查看智能体执行 →
                 </button>
               </div>
             </div>
@@ -1608,15 +1622,10 @@ function App() {
               <div className="page-head">
                 <div className="page-head-text">
                   <h2>成果交付</h2>
-                  <p>查看在线预览、Windows 程序、交付源码包与测试证据，并管理生成项目的本地运行。</p>
+                  <p>查看网页预览、下载源码压缩包，并查看测试结果与运行记录。</p>
                 </div>
                 <div className="page-head-actions">
                   <span className={`badge ${isReal ? 'real' : 'sim'}`}><i />{isReal ? '真实数据' : '演示数据'}</span>
-                  {previewUrl && (
-                    <a className="btn primary" href={previewUrl} target="_blank" rel="noopener noreferrer">
-                      打开预览 ↗
-                    </a>
-                  )}
                 </div>
               </div>
 
@@ -1657,174 +1666,92 @@ function App() {
                 <div className="delivery-grid">
                   <section className="requirement-section delivery-card delivery-release">
                     <div className="card-head">
-                      <div>
-                        <h3>项目程序</h3>
-                        <p>Windows x64 可执行文件，随交付任务登记并完成验收校验。</p>
-                      </div>
-                      {deliveryPackage && <span className="badge ready">已验收</span>}
+                      <h3>预览与下载</h3>
                     </div>
-                    {deliveryPackage ? (
-                      <div className="delivery-exe">
-                        <div className="delivery-exe-info">
-                          <strong>{deliveryPackage.filename}</strong>
-                          <span className="muted">
-                            {(deliveryPackage.bytes / 1024).toFixed(0)} KB · Windows x64
-                            {deliveryPackage.verification
-                              ? deliveryPackage.verification === 'signed'
-                                ? ' · 独立签名测试已校验'
-                                : ' · 依据本地声明式检查'
-                              : ''}
-                          </span>
-                          <code className="delivery-hash">SHA-256 {deliveryPackage.sha256}</code>
-                        </div>
-                        <a className="btn primary" href={deliveryPackage.url} download={deliveryPackage.filename}>下载 Windows EXE</a>
-                      </div>
-                    ) : !isReal ? (
-                      <>
-                        <p className="muted">加载项目运行后可生成 Windows EXE。</p>
-                        <div className="btn-row delivery-actions">
-                          <button type="button" className="btn" onClick={() => setStage('orchestrate')}>打开编排与执行</button>
-                        </div>
-                      </>
-                    ) : !hasProgramTask ? (
-                      <>
-                        <p className="muted">此计划缺少 Windows EXE 交付节点。可从设计规格创建新版计划。</p>
-                        <div className="btn-row delivery-actions">
-                          <button type="button" className="btn" onClick={() => {
-                            if (sourceDiscussionId) setSourceRunId(sourceDiscussionId);
-                            setStage(sourceDiscussionId ? 'spec' : 'orchestrate');
-                          }}>前往生成新版计划</button>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        {programInProgress ? (
-                          <div className="program-progress" role="status">
-                            <p>{taskRunPaused ? '已暂停派发，当前任务正在收尾'
-                              : taskRunStatus === 'ABORTED' ? '已停止派发，当前任务正在收尾' : '正在生成 Windows EXE'}
-                              {executionMode === 'runner' && meta ? ` · 已完成 ${meta.completed}/${meta.total} 个任务` : '…'}</p>
-                            {executionMode === 'runner' && meta && <progress aria-label="生成进度" value={meta.completed} max={meta.total} />}
-                            {activeProgramTask && <p className="muted">
-                              当前任务 {activeProgramTask.task_id} · {activeProgramTask.status === 'REVIEWING' ? '验收中' : '执行中'}
-                              {activeProgramTask.attempt_id > 1 && ` · 第 ${activeProgramTask.attempt_id} 次尝试`}
-                              {programTaskSeconds !== null && Number.isFinite(programTaskSeconds) && ` · 已用时 ${programTaskSeconds} 秒`}
-                            </p>}
-                          </div>
-                        ) : (
-                          <p className="muted">{taskRunPaused && executionMode === 'runner'
-                            ? '生成已暂停。可在「编排与执行」恢复运行。'
-                            : executionMode === 'mock'
-                              ? `当前为模拟运行。生成时会根据同一版计划新建真实运行并调用${llmConfig?.enabled ? ` ${llmConfig.model}` : '已配置的模型'}。`
-                              : taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED'
-                                ? '本次生成被失败任务阻断。可以重试失败任务，已完成的节点会保留。'
-                                : '使用已配置的模型执行任务，验收通过后可下载 Windows EXE。'}</p>
-                        )}
-                        {dirtyCount > 0 && <p className="muted">请先在「编排与执行」保存节点修改。</p>}
-                        {programError && programError.runId === meta?.run_id && <p role="alert" className="danger-text">{programError.message}</p>}
-                        <div className="btn-row delivery-actions">
-                          <button type="button" className="btn primary"
-                            disabled={programInProgress || savingPlan || dirtyCount > 0 || (executionMode === 'runner' && taskRunPaused)}
-                            onClick={() => void startProgram()}>
-                            {programInProgress ? '生成中…' : executionMode === 'runner' && (taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED')
-                              ? '重试失败任务' : executionMode === 'runner' && taskRunActive ? '继续生成项目程序' : '生成项目程序'}
-                          </button>
-                          {llmConfig?.enabled === false && <button type="button" className="btn" onClick={() => setStage('overview')}>打开模型设置</button>}
-                          {(executionMode === 'runner' || dirtyCount > 0) && <button type="button" className="btn" onClick={() => setStage('orchestrate')}>查看编排进度</button>}
-                        </div>
-                      </>
-                    )}
-                  </section>
 
-                  <section className="requirement-section delivery-card">
-                    <div className="card-head">
-                      <div>
-                        <h3>交付类型与受控运行</h3>
-                        <p>按交付类型生成脚手架、源码包与清单，并管理本地生成的项目后端进程。</p>
-                      </div>
-                      <div className="btn-row">
-                        <span className="badge neutral">
-                          交付类型 · {resolvedDeliveryType === 'full-web-project' ? '完整前后端项目' : resolvedDeliveryType === 'exe' ? 'Windows EXE' : '单页网页'}
-                        </span>
-                        {runtimeMeta
-                          ? <span className="badge ready"><i />运行中</span>
-                          : resolvedDeliveryType === 'full-web-project'
-                            ? <span className="badge neutral">未启动</span>
-                            : null}
-                      </div>
-                    </div>
-                    <div className="delivery-action-grid">
-                      <div className="delivery-action-group">
-                        <span className="delivery-group-label">交付操作</span>
-                        <div className="btn-row">
-                          {resolvedDeliveryType === 'full-web-project' && (
-                            <button type="button" className="btn" onClick={() => void handleDeliveryAction('scaffold')} disabled={Boolean(deliveryBusy)}>
-                              生成完整项目脚手架
-                            </button>
-                          )}
-                          <button type="button" className="btn" onClick={() => void handleDeliveryAction('package')} disabled={Boolean(deliveryBusy)}>
-                            打包源码与清单
+                    {!previewUrl && !packageReady && !programInProgress && (
+                      <p className="muted delivery-empty-hint">
+                        {executionMode === 'runner' ? '还没有可预览的内容。' : '还没有生成真实内容，点击下方按钮开始生成。'}
+                      </p>
+                    )}
+
+                    {(previewUrl || packageReady) && (
+                      <div className="delivery-primary-actions">
+                        {previewUrl && (
+                          <a className="btn primary" href={previewUrl} target="_blank" rel="noopener noreferrer">打开预览 ↗</a>
+                        )}
+                        {packageReady ? (
+                          <a
+                            className="btn primary"
+                            href={deliveryPackageUrl(apiBase, activeRunId)}
+                            download={`${activeRunId}-source.zip`}
+                            title="保存到浏览器默认下载文件夹"
+                          >
+                            下载源码压缩包
+                          </a>
+                        ) : (
+                          <button type="button" className="btn primary" onClick={() => void handlePackageDelivery()} disabled={Boolean(deliveryBusy)}>
+                            {deliveryBusy === 'package' ? '正在打包…' : '生成源码压缩包'}
                           </button>
-                          {resolvedDeliveryType === 'full-web-project' && (
-                            <>
-                              <button type="button" className="btn primary" onClick={() => void handleDeliveryAction('start')} disabled={Boolean(deliveryBusy || runtimeMeta)}>
-                                启动后端
-                              </button>
-                              <button type="button" className="btn" onClick={() => void handleDeliveryAction('stop')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
-                                停止后端
-                              </button>
-                              <button type="button" className="btn" onClick={() => void handleDeliveryAction('restart')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
-                                受控重启
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                      {(packageUrl || manifestUrl || notesUrl) && (
-                        <div className="delivery-action-group">
-                          <span className="delivery-group-label">下载与查看</span>
-                          <div className="btn-row">
-                            {packageUrl && <a className="btn" href={deliveryPackageUrl(apiBase, activeRunId)}>下载源码包</a>}
-                            {manifestUrl && <a className="btn" href={manifestUrl} target="_blank" rel="noopener noreferrer">查看打包清单</a>}
-                            {notesUrl && <a className="btn" href={notesUrl} target="_blank" rel="noopener noreferrer">交付说明</a>}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                    {runtimeMeta && (
-                      <div className="delivery-runtime">
-                        <span className="badge ready"><i />后端运行中</span>
-                        <span>PID {runtimeMeta.pid}</span>
-                        <span>{runtimeMeta.host}:{runtimeMeta.port}</span>
-                        <code>{runtimeMeta.log_path}</code>
+                        )}
                       </div>
                     )}
-                    {(deliveryRoot || packagePath || manifestPath || notesPath) && (
-                      <div className="delivery-files">
-                        <span className="delivery-group-label">本地文件位置</span>
-                        {[
-                          deliveryRoot ? { label: '交付目录', path: deliveryRoot } : null,
-                          packagePath ? { label: '源码包', path: packagePath } : null,
-                          manifestPath ? { label: '打包清单', path: manifestPath } : null,
-                          notesPath ? { label: '交付说明', path: notesPath } : null,
-                        ].filter((item): item is { label: string; path: string } => Boolean(item)).map((item) => (
-                          <div className="delivery-file-row" key={item.label}>
-                            <span>{item.label}</span>
-                            <code title={item.path}>{item.path}</code>
-                            <button type="button" className="btn sm" onClick={() => copyDeliveryPath(item.path)}>
-                              {copiedPath === item.path ? '已复制' : '复制路径'}
+
+                    {packageReady && (packageDetail || packagePathValue) && (
+                      <div className="delivery-package-box">
+                        {packageDetail && <span>{packageDetail}</span>}
+                        {packagePathValue && (
+                          <div className="delivery-file-row">
+                            <span>本机位置</span>
+                            <code title={packagePathValue}>{packagePathValue}</code>
+                            <button type="button" className="btn sm" onClick={() => copyDeliveryPath(packagePathValue)}>
+                              {copiedPath === packagePathValue ? '已复制' : '复制路径'}
                             </button>
                           </div>
-                        ))}
+                        )}
                       </div>
                     )}
-                    {deliveryNotice && <div className="alert success-alert delivery-notice" role="status">{deliveryNotice}</div>}
+
+                    {programInProgress && (
+                      <div className="program-progress" role="status">
+                        <p>{taskRunPaused ? '已暂停，当前任务收尾中'
+                          : taskRunStatus === 'ABORTED' ? '已停止，当前任务收尾中' : '正在生成'}
+                          {executionMode === 'runner' && meta ? ` · 已完成 ${meta.completed}/${meta.total}` : '…'}
+                          {activeProgramTask && ` · ${activeProgramTask.task_id} ${activeProgramTask.status === 'REVIEWING' ? '验收中' : '执行中'}`}
+                          {activeProgramTask && activeProgramTask.attempt_id > 1 && `（第 ${activeProgramTask.attempt_id} 次）`}
+                          {programTaskSeconds !== null && Number.isFinite(programTaskSeconds) && ` · ${programTaskSeconds} 秒`}
+                        </p>
+                        {executionMode === 'runner' && meta && <progress aria-label="生成进度" value={meta.completed} max={meta.total} />}
+                      </div>
+                    )}
+
+                    {!programInProgress && isReal && hasProgramTask && (
+                      (executionMode === 'mock' || (executionMode === 'runner' && taskRunActive))
+                        ? (
+                          <div className="btn-row delivery-actions">
+                            <button type="button" className="btn" disabled={programInProgress || savingPlan || dirtyCount > 0 || taskRunPaused} onClick={() => void startProgram()}>
+                              {executionMode === 'mock' ? '用真实模型生成项目内容' : '继续生成项目内容'}
+                            </button>
+                            {llmConfig?.enabled === false && <button type="button" className="btn" onClick={() => setStage('overview')}>打开模型设置</button>}
+                          </div>
+                        ) : executionMode === 'runner' && (taskRunStatus === 'FAILED' || taskRunStatus === 'BLOCKED') ? (
+                          <div className="btn-row delivery-actions">
+                            <button type="button" className="btn" disabled={programInProgress || savingPlan || dirtyCount > 0 || taskRunPaused} onClick={() => void startProgram()}>
+                              重试失败任务
+                            </button>
+                          </div>
+                        ) : null
+                    )}
+                    {dirtyCount > 0 && <p className="muted delivery-empty-hint">请先在「编排与执行」保存节点修改。</p>}
+                    {programError && programError.runId === meta?.run_id && <p role="alert" className="danger-text">{programError.message}</p>}
+                    {deliveryError && <div className="alert error delivery-notice" role="alert">{deliveryError}</div>}
                   </section>
 
                   <section className="requirement-section delivery-card">
                     <div className="card-head">
                       <div>
                         <h3>过程产物</h3>
-                        <p>本次运行登记的文件、版本与内容哈希。</p>
+                        <p>本次运行生成的文件与版本。</p>
                       </div>
                       <span className="badge neutral">{deliverables.length} 项</span>
                     </div>
@@ -1833,7 +1760,7 @@ function App() {
                     ) : (
                       <div className="table-wrap">
                         <table>
-                          <thead><tr><th>任务</th><th>路径</th><th>版本 / 哈希</th><th>说明</th></tr></thead>
+                          <thead><tr><th>任务</th><th>路径</th><th>版本</th><th>说明</th></tr></thead>
                           <tbody>
                             {deliverables.map((item, index) => (
                               <tr key={`${item.task_id}-${item.path}-${index}`}>
@@ -1877,11 +1804,11 @@ function App() {
                     )}
                   </section>
 
-                  <section className="requirement-section delivery-card">
+                  <section className="requirement-section delivery-card delivery-export-card">
                     <div className="card-head">
                       <div>
-                        <h3>运行导出</h3>
-                        <p>导出当前任务运行、观测或追溯数据。</p>
+                        <h3>导出运行数据</h3>
+                        <p>导出运行数据，便于留档或分享。</p>
                       </div>
                     </div>
                     {exportButtons(true)}
@@ -1934,10 +1861,10 @@ function App() {
             dataSource={source}
             onClose={() => setPanelOpen(false)}
             onSelectTask={selectTask}
-            onStep={() => void real.step()}
-            onRun={() => void real.runToCompletion()}
+            onStep={() => void handleDriveStep()}
+            onRun={() => void handleDriveRun()}
             canControl={canDriveTaskRun}
-            busy={real.loading}
+            busy={real.loading || Boolean(drivePending)}
             onEditTask={isReal && meta?.plan_id && !savingPlan && !savedToOpen ? editTask : undefined}
           />
         )}

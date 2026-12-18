@@ -26,13 +26,13 @@ export function BaselineCard({ spec, planVersion, specVersion }: Props) {
   const nonfunctionalCount = Array.isArray(contract.nonfunctional) ? contract.nonfunctional.length : 0;
 
   const sourceLabel = !facts
-    ? '尚未加载基线'
+    ? '尚未加载设计规格'
     : facts.generationSource === 'handwritten'
-      ? '手写示例 · 仅作输入测试'
+      ? '手工示例'
       : facts.generationSource === 'llm'
-        ? '真实模型讨论产出'
+        ? '模型讨论生成'
         : facts.generationSource === 'rules'
-          ? '本地规则产出'
+          ? '规则生成'
           : facts.generationSource;
 
   return (
@@ -40,7 +40,7 @@ export function BaselineCard({ spec, planVersion, specVersion }: Props) {
       <div className="card-head">
         <div>
           <h3>设计规格定稿</h3>
-          <p>这份规格由四位评审确认后生成，带版本记录；开发阶段按编号领取，不按文件路径。</p>
+          <p>这份规格由四位评审确认后生成，每次修改都会保留版本记录。</p>
         </div>
         <span className={`badge ${!facts ? 'neutral' : facts.generationSource === 'handwritten' ? 'sim' : 'ready'}`}>
           <i />
@@ -72,14 +72,14 @@ export function BaselineCard({ spec, planVersion, specVersion }: Props) {
           </div>
 
           <details className="baseline-technical">
-            <summary>技术信息（编号、版本与确认记录）</summary>
+            <summary>版本与确认记录（技术信息）</summary>
             <dl className="kv">
               <dt>规格编号</dt><dd className="mono">{facts.baselineId ?? '待补齐'}</dd>
               <dt>版本</dt><dd className="mono">{facts.revision === undefined ? '待补齐' : `r${facts.revision}`}</dd>
               <dt>上一版</dt><dd className="mono">{facts.revision === 1 ? '首版（无上一版）' : facts.parentId ?? '待补齐'}</dd>
               <dt>需求定稿编号</dt><dd className="mono">{facts.r1Id ?? '未记录'}{facts.r1Revision !== undefined ? ` · r${facts.r1Revision}` : ''}</dd>
-              <dt>需求内容指纹</dt><dd>{facts.r1Sha256 ? <span className="hash-chip" title={facts.r1Sha256}>{facts.r1Sha256.slice(0, 12)}</span> : '未记录'}</dd>
-              <dt>规格内容指纹</dt><dd>{facts.sha256 ? <span className="hash-chip" title={facts.sha256}>{facts.sha256.slice(0, 12)}</span> : '待补齐'}</dd>
+              <dt>需求校验码</dt><dd>{facts.r1Sha256 ? <span className="hash-chip" title={facts.r1Sha256}>{facts.r1Sha256.slice(0, 12)}</span> : '未记录'}</dd>
+              <dt>规格校验码</dt><dd>{facts.sha256 ? <span className="hash-chip" title={facts.sha256}>{facts.sha256.slice(0, 12)}</span> : '待补齐'}</dd>
               <dt>确认人</dt><dd>{facts.confirmedBy.length ? facts.confirmedBy.join('、') : '评审确认后写入'}</dd>
             </dl>
           </details>

@@ -35,34 +35,34 @@ export const STAGE_GROUPS: StageGroup[] = [
     phase: 'project',
     title: '项目',
     items: [
-      { key: 'overview', no: '01', label: '项目总览', hint: '项目 / 阶段 / 进度' },
+      { key: 'overview', no: '01', label: '项目总览', hint: '项目 · 阶段 · 进度' },
     ],
   },
   {
     phase: '1',
     title: '阶段一 · 想法 → 设计规格',
     items: [
-      { key: 'discussion', no: '02', label: '项目主理人', hint: '提交想法 / 推进讨论' },
-      { key: 'roundtable', no: '03', label: '需求讨论', hint: '分阶段讨论 / 随时补充' },
-      { key: 'requirements', no: '04', label: '需求与方案', hint: '需求文档 / 方案 / 一致意见' },
-      { key: 'spec', no: '05', label: '规格与计划', hint: '设计规格 / 版本记录' },
+      { key: 'discussion', no: '02', label: '项目主理人', hint: '提交想法 · 推进讨论' },
+      { key: 'roundtable', no: '03', label: '需求讨论', hint: '实时讨论 · 随时补充' },
+      { key: 'requirements', no: '04', label: '需求与方案', hint: '需求文档 · 方案 · 结论' },
+      { key: 'spec', no: '05', label: '规格与计划', hint: '设计规格 · 版本记录' },
     ],
   },
   {
     phase: '2',
     title: '阶段二 · 编排 → 执行',
     items: [
-      { key: 'orchestrate', no: '06', label: '编排与执行', hint: 'DAG / 甘特 / 事件流' },
-      { key: 'agents', no: '07', label: 'Agent 执行', hint: '角色 / 日志 / 测试' },
-      { key: 'delivery', no: '08', label: '成果交付', hint: '代码 / 文件 / 测试报告' },
+      { key: 'orchestrate', no: '06', label: '编排与执行', hint: '任务图 · 排期 · 记录' },
+      { key: 'agents', no: '07', label: '智能体执行', hint: '分工 · 日志 · 测试' },
+      { key: 'delivery', no: '08', label: '成果交付', hint: '预览 · 源码包 · 测试报告' },
     ],
   },
   {
     phase: '3',
-    title: '阶段三 · 可观测',
+    title: '阶段三 · 观测与复盘',
     items: [
-      { key: 'observation', no: '09', label: '观测与回溯', hint: '跨阶段时间轴 / 模型调用' },
-      { key: 'history', no: '10', label: '历史项目', hint: '需求 / 任务 / 运行记录' },
+      { key: 'observation', no: '09', label: '观测与回溯', hint: '全过程时间轴 · 调用记录' },
+      { key: 'history', no: '10', label: '历史项目', hint: '需求 · 任务 · 运行记录' },
     ],
   },
 ];

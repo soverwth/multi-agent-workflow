@@ -55,7 +55,7 @@ export function TaskNodeEditor({ task, onApply, onCancel }: {
       {error && <p className="danger-text" role="alert">{error}</p>}
       <div className="task-node-editor-actions">
         <button type="button" className="btn" onClick={onCancel}>取消</button>
-        <button type="submit" className="btn primary">应用到草稿</button>
+        <button type="submit" className="btn primary">保存修改</button>
       </div>
     </form>
   );

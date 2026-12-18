@@ -7,7 +7,7 @@ import { waitUntil, withBrowser } from './browserHarness.mjs';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:7100';
 const REPORT_PATH = fileURLToPath(new URL('../../work/ui-perf.json', import.meta.url));
-const STAGES = ['项目总览', '项目主理人', '需求讨论', '需求与方案', '规格与计划', '编排与执行', 'Agent 执行', '成果交付', '观测与回溯', '历史项目'];
+const STAGES = ['项目总览', '项目主理人', '需求讨论', '需求与方案', '规格与计划', '编排与执行', '智能体执行', '成果交付', '观测与回溯', '历史项目'];
 const FRAME_PAIR = 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))';
 const CONTRAST_TARGETS = '.badge, .btn, .stat-value, td, th, .task-node-status';
 const LIMITS = { nodes: 100, initialMs: 2000, fps: 30, contrast: 4.5, focus: 5 };

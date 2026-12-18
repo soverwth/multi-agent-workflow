@@ -40,7 +40,7 @@ const ACTION_LABELS: Record<RoundtableAction, string> = {
   call_on: '点名发言',
   follow_up: '追问观点',
   demand_evidence: '要求举证',
-  debate: '让两位 Agent 辩论',
+  debate: '让两位评审辩论',
 };
 const ACTIONS = Object.keys(ACTION_LABELS) as RoundtableAction[];
 const ACTION_PROMPTS: Record<RoundtableAction, string> = {
@@ -65,7 +65,7 @@ const STOP_REASON_LABEL: Record<string, string> = {
   NO_PROGRESS: '连续两轮没有实质进展',
   SCOPE_STOPPED: '未能整合出统一首版方案',
   REVIEW_STOPPED: '统一方案仍有异议',
-  PROPOSAL_REVISION_LIMIT: 'Proposal 修订次数达到上限',
+  PROPOSAL_REVISION_LIMIT: '方案修订次数达到上限',
   REVISION_REJECTED: '修改方案未通过复核',
   BLOCKING_ISSUES_REMAIN: '仍有阻断本期的暂不处理问题',
   MODEL_CALL_LIMIT: '模型调用次数达到上限',
@@ -340,8 +340,8 @@ export function RoundTableView({
         <div className="page-head-text">
           <h2>需求讨论 · 见证想法变成需求</h2>
           <p>
-            四位评审按 A—H 依次推进：先各自提出观点，再互相质疑、收敛成方案，最后由他们互相确认。
-            你可以随时补充想法或点名追问——讨论不会因为等你而停下。
+            四位评审分阶段推进：先各自提出观点，再互相质疑、收敛成方案，最后确认需求。
+            你随时可以补充想法或点名追问，讨论不会停下来等你。
           </p>
         </div>
         <div className="page-head-actions">
@@ -358,12 +358,12 @@ export function RoundTableView({
             {stepping ? '正在推进…' : '推进一阶段'}
           </button>
           {canContinueWithGuidance && (
-            <button type="button" className="btn primary" disabled={stepping || sending} onClick={onContinue}>让 Agent 拟方案并继续</button>
+            <button type="button" className="btn primary" disabled={stepping || sending} onClick={onContinue}>让智能体拟方案并继续</button>
           )}
           {(canReconsider || canRetry) && (
             <button type="button" className="btn primary" disabled={stepping} onClick={onRecover}>
               {stepping && '处理中…'}
-              {!stepping && (canResumeCritique ? '恢复评审并继续' : canRetry ? '重试并继续' : '让 Agent 拟方案并复议')}
+              {!stepping && (canResumeCritique ? '恢复评审并继续' : canRetry ? '重试并继续' : '让智能体拟方案并复议')}
             </button>
           )}
           <button type="button" className="btn" onClick={onOpenRequirements}>查看需求与方案 →</button>
@@ -428,7 +428,7 @@ export function RoundTableView({
         <p className="alert blocked">
           {scopeStopped ? '未能整合出统一的首版方案，继续批判无法收敛。' : '仍有异议需要处理。'}
           {canReconsider
-            ? (scopeStopped ? '可以请 Agent 重新整合首版方案并复议。' : '可以请 Agent 整合首版方案并复议。')
+            ? (scopeStopped ? '可以请智能体重新整合首版方案并复议。' : '可以请智能体整合首版方案并复议。')
             : '补充首版必须保留的功能、可暂缓的范围或已有证据，发送后可继续复议。'}
         </p>
       )}
@@ -783,7 +783,7 @@ export function RoundTableView({
             <section className="card card-pad budget-card" aria-label="讨论预算与批次">
               <details open={discussion.status === 'STOPPED' && !discussion.blackboard?.r1}>
                 <summary className="budget-summary">
-                  <span className="budget-summary-title">讨论预算</span>
+                  <span className="budget-summary-title">讨论进度</span>
                   <span className="muted">
                     轮次 {budget?.batch_rounds_used ?? 0}/{budget?.batch_round_limit ?? discussion.max_rounds ?? '—'}
                     {' · '}累计 {budget?.cumulative_rounds_used ?? discussion.round ?? 0}/{budget?.cumulative_round_limit ?? '—'}
@@ -796,12 +796,12 @@ export function RoundTableView({
                   </dd>
                   <dt>累计轮次</dt>
                   <dd>{budget?.cumulative_rounds_used ?? discussion.round ?? 0} / {budget?.cumulative_round_limit ?? '—'}</dd>
-                  <dt>Proposal 修订</dt>
+                  <dt>方案修订</dt>
                   <dd>{budget?.proposal_revisions_used ?? 0} / {budget?.proposal_revision_limit ?? 3}</dd>
                   <dt>模型调用</dt>
                   <dd>{budget?.model_calls_used ?? '—'} / {budget?.model_call_limit ?? '—'}</dd>
                   <dt>耗时</dt>
-                  <dd>{budget?.elapsed_seconds ?? 0}s / {budget?.time_limit_seconds ?? '—'}s</dd>
+                  <dd>{budget?.elapsed_seconds ?? 0} 秒 / {budget?.time_limit_seconds ? `${budget.time_limit_seconds} 秒` : '不限'}</dd>
                   <dt>停止原因</dt>
                   <dd>{stopReason ? (STOP_REASON_LABEL[stopReason] ?? stopReason) : '未停止'}</dd>
                 </dl>
@@ -961,7 +961,7 @@ export function RoundTableView({
           <section className="card card-pad">
             <div className="card-head" style={{ marginBottom: 8 }}>
               <h3>规格完成度</h3>
-              <span className="badge neutral">阶段一终点</span>
+              <span className="badge neutral">设计阶段</span>
             </div>
             <dl className="kv">
               <dt>需求条目</dt><dd>{requirementCount} 条</dd>

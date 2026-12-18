@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   listExecutionMessages, sendExecutionMessage, type ConversationMessage, type RoundtableAction,
 } from '../api/workbenchApi';
+import { agentLabel } from '../constants/agentLabels';
 import type { Task } from '../types/task';
 
 interface Props {
@@ -16,11 +17,15 @@ const ACTION_LABELS: Record<RoundtableAction | 'note', string> = {
   call_on: '点名回应',
   follow_up: '追问',
   demand_evidence: '要求举证',
-  debate: '两位 Agent 比较方案',
+  debate: '两位评审比较方案',
 };
 
-function roleOf(task: Task): string {
+function roleIdOf(task: Task): string {
   return task.role_id || task.task_id;
+}
+
+function roleOf(task: Task): string {
+  return agentLabel(roleIdOf(task));
 }
 
 export function ExecutionRoundTable({ baseUrl, runId, tasks, open }: Props) {
@@ -62,7 +67,7 @@ export function ExecutionRoundTable({ baseUrl, runId, tasks, open }: Props) {
   const candidates = open ? tasks.filter((task) => (task.node_type ?? 'task') === 'task'
     && ['PENDING', 'READY', 'WAITING_DEPENDENCY', 'RETRYING'].includes(task.status)) : [];
   const target = candidates.find((task) => task.task_id === taskId) ?? candidates[0];
-  const peers = candidates.filter((task) => target && roleOf(task) !== roleOf(target));
+  const peers = candidates.filter((task) => target && roleIdOf(task) !== roleIdOf(target));
   const peer = peers.find((task) => task.task_id === peerId) ?? peers[0];
   const canSend = !sending && Boolean(target && text.trim() && (action !== 'debate' || peer));
 
@@ -92,7 +97,7 @@ export function ExecutionRoundTable({ baseUrl, runId, tasks, open }: Props) {
       <div className="card-head">
         <div>
           <h3>执行圆桌</h3>
-          <p>给尚未派发的任务留言，对应 Agent 会在下一次派发时收到并回应。</p>
+          <p>给还没开始的任务留言，对应智能体在开始执行时会收到并回应。</p>
         </div>
         <span className={`badge ${target ? 'info' : 'neutral'}`}>
           {target ? `${candidates.length} 个可留言任务` : '暂无可留言任务'}
@@ -115,7 +120,7 @@ export function ExecutionRoundTable({ baseUrl, runId, tasks, open }: Props) {
             </label>
             {action === 'debate' && (
               <label>
-                另一位 Agent 的任务
+                另一位智能体的任务
                 <select value={peer?.task_id ?? ''} onChange={(event) => setPeerId(event.target.value)}>
                   {!peer && <option value="">没有其他可用角色</option>}
                   {peers.map((task) => <option key={task.task_id} value={task.task_id}>{task.task_id} · {roleOf(task)}</option>)}
@@ -134,7 +139,7 @@ export function ExecutionRoundTable({ baseUrl, runId, tasks, open }: Props) {
       ) : (
         <div className="execution-idle">
           <span className="execution-idle-dot" aria-hidden="true" />
-          <span>当前没有处于待派发状态的任务，运行结束后不能再追加执行留言。</span>
+          <span>当前没有等待开始的任务，运行结束后不能再追加留言。</span>
         </div>
       )}
       {(sendError || loadError) && <p className="alert error" role="alert">{sendError || loadError}</p>}
@@ -143,7 +148,7 @@ export function ExecutionRoundTable({ baseUrl, runId, tasks, open }: Props) {
           {[...messages].reverse().map((message) => (
             <li key={message.message_id} className={message.kind === 'agent_reply' ? 'agent' : 'user'}>
               <div className="execution-message-head">
-                <strong>{message.kind === 'agent_reply' ? message.target_role : '用户'}</strong>
+                <strong>{message.kind === 'agent_reply' ? agentLabel(message.target_role) : '用户'}</strong>
                 {message.kind !== 'agent_reply' && (
                   <span className={`badge ${message.applied_to ? 'ready' : 'local'}`}>
                     {message.applied_to ? `已随 ${message.applied_to} 派发` : `${message.ref_id}${open ? ' · 等待派发' : ' · 未派发'}`}

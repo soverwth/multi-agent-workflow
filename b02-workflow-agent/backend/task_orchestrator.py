@@ -222,6 +222,7 @@ class TaskOrchestrator:
         self._dispatch_lock = threading.RLock()
         # 控制命令和短暂的派发边界共用此锁，模型与质量门执行时保持可用。
         self._control_lock = threading.RLock()
+        self._active_counts: dict[str, int] = {}
 
     # ---------- 计划与运行 ----------
 
@@ -276,31 +277,41 @@ class TaskOrchestrator:
             self._observe_run(run, "RUN_CREATED")
             return self.snapshot(identifier)
 
+    def _mark_active(self, run_id: str) -> None:
+        with self._lock:
+            self._active_counts[run_id] = self._active_counts.get(run_id, 0) + 1
+
+    def _unmark_active(self, run_id: str) -> None:
+        with self._lock:
+            count = self._active_counts.get(run_id, 0) - 1
+            if count > 0:
+                self._active_counts[run_id] = count
+            else:
+                self._active_counts.pop(run_id, None)
+
     def delete_run(self, run_id: str, deliverables_root: Path, observation_store) -> dict[str, Any]:
-        if not self._dispatch_lock.acquire(blocking=False):
-            raise TaskOrchestrationError("编排器正在处理任务，请稍后重试删除。", 409)
-        try:
-            with self._lock, self._control_lock:
-                run = self.store.get_run(run_id)
-                if run and any(task["state"] in {"RUNNING", "REVIEWING"} for task in self.store.list_task_states(run_id)):
-                    raise TaskOrchestrationError("此运行仍有任务在执行或验收。", 409)
-                # Only these names can be used by the runner to create a deliverable.
-                local_names = (run_id,) if re.fullmatch(r"TASK-RUN-[A-Z0-9-]*", run_id) else ()
-                delete_history_record(
-                    run_id,
-                    record_exists=run is not None,
-                    root=deliverables_root,
-                    local_names=local_names,
-                    stores=(
-                        (self.store, TASK_RUN_TABLES),
-                        (self.conversation, ("conversation_messages",)),
-                        (observation_store, OBSERVATION_TABLES),
-                    ),
-                    directories=True,
-                )
-                return {"deleted": True, "run_id": run_id}
-        finally:
-            self._dispatch_lock.release()
+        with self._lock, self._control_lock:
+            run = self.store.get_run(run_id)
+            if run and (
+                self._active_counts.get(run_id, 0) > 0
+                or any(task["state"] in {"RUNNING", "REVIEWING"} for task in self.store.list_task_states(run_id))
+            ):
+                raise TaskOrchestrationError("该运行正在执行，请先停止或等待完成后再删除。", 409)
+            # Only these names can be used by the runner to create a deliverable.
+            local_names = (run_id,) if re.fullmatch(r"TASK-RUN-[A-Z0-9-]*", run_id) else ()
+            delete_history_record(
+                run_id,
+                record_exists=run is not None,
+                root=deliverables_root,
+                local_names=local_names,
+                stores=(
+                    (self.store, TASK_RUN_TABLES),
+                    (self.conversation, ("conversation_messages",)),
+                    (observation_store, OBSERVATION_TABLES),
+                ),
+                directories=True,
+            )
+            return {"deleted": True, "run_id": run_id}
 
     def control_run(self, run_id: str, action: str) -> dict[str, str]:
         if action not in RUN_CONTROL_EVENTS:
@@ -1380,6 +1391,13 @@ class TaskOrchestrator:
             }
 
     def step(self, run_id: str) -> dict[str, Any]:
+        self._mark_active(run_id)
+        try:
+            return self._step_inner(run_id)
+        finally:
+            self._unmark_active(run_id)
+
+    def _step_inner(self, run_id: str) -> dict[str, Any]:
         """推进一个调度步：刷新依赖 + 派发一个 READY 任务。"""
         with self._dispatch_lock:
             with self._lock, self._control_lock:
@@ -1415,6 +1433,13 @@ class TaskOrchestrator:
                 return {"run": self.snapshot(run_id), "dispatched": dispatched, "transitions": events}
 
     def run(self, run_id: str, *, max_steps: int = 200) -> dict[str, Any]:
+        self._mark_active(run_id)
+        try:
+            return self._run_inner(run_id, max_steps=max_steps)
+        finally:
+            self._unmark_active(run_id)
+
+    def _run_inner(self, run_id: str, *, max_steps: int = 200) -> dict[str, Any]:
         if not isinstance(max_steps, int) or max_steps < 1:
             raise TaskOrchestrationError("max_steps 必须是正整数。")
         events_before = len(self.store.list_run_events(run_id, limit=1_000_000))

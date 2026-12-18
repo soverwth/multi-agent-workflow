@@ -34,7 +34,7 @@ export function PlanConflictDialog({ conflict, busy, error, onRebase, onDiscard,
       <p id="plan-conflict-message">
         计划已更新到 v{conflict.currentRevision}，你的编辑基于 v{conflict.expectedRevision}。
       </p>
-      <p className="muted">重新编辑会打开基于最新计划的任务运行，并带上当前草稿。</p>
+      <p className="muted">重新编辑会基于最新计划加载任务，并保留你当前的修改。</p>
       {error && <p className="alert error" role="alert">{error}</p>}
       <div className="modal-actions">
         <button type="button" className="btn primary" disabled={busy} onClick={onRebase}>

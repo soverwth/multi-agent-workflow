@@ -2,12 +2,12 @@ import dagre from '@dagrejs/dagre';
 import type { Node, Edge } from '@xyflow/react';
 import type { Task } from '../types/task';
 
-const NODE_WIDTH = 180;
-const NODE_HEIGHT = 60;
+const NODE_WIDTH = 224;
+const NODE_HEIGHT = 96;
 
 export function layoutTasks(tasks: Task[]): { nodes: Node[]; edges: Edge[] } {
   const g = new dagre.graphlib.Graph();
-  g.setGraph({ rankdir: 'LR', nodesep: 40, ranksep: 80 });
+  g.setGraph({ rankdir: 'LR', nodesep: 32, ranksep: 90 });
   g.setDefaultEdgeLabel(() => ({}));
 
    const edges: Edge[] = [];

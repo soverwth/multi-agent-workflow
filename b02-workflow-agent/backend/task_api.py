@@ -189,11 +189,31 @@ class TaskApi:
         write_text_atomic(self._meta_path(run_id), json.dumps(meta, ensure_ascii=False, indent=2))
         return meta
 
+    def _inherit_delivery_meta(self, source_run_id: str, target_run_id: str) -> None:
+        """真实执行运行由同一计划派生，继承来源运行的交付类型与项目信息。"""
+        if source_run_id == target_run_id:
+            return
+        source = self._delivery_meta(source_run_id)
+        if not source:
+            return
+        current = self._delivery_meta(target_run_id)
+        changes = {key: value for key, value in source.items() if key not in current}
+        if changes:
+            self._save_delivery_meta(target_run_id, changes)
+
+    def _plan_delivery_type(self, plan_id: str | None) -> str:
+        if not plan_id:
+            return "single-page"
+        document = self.store.get_plan_document(plan_id) or {}
+        return normalize_delivery_type(document.get("delivery_type"))
+
     def delivery_descriptor(self, run_id: str) -> dict[str, Any]:
         """统一交付视图；run 不存在时沿用编排器的 404 语义。"""
         run = self.orchestrator.snapshot(run_id)
         meta = self._delivery_meta(run_id)
-        delivery_type = normalize_delivery_type(meta.get("delivery_type"))
+        delivery_type = normalize_delivery_type(
+            meta.get("delivery_type") or self._plan_delivery_type(run.get("plan_id"))
+        )
         run_root = (self.deliverables_root / run_id).resolve()
         entry = find_entry(run_root, delivery_type)
         package = run_root / "_package" / "source.zip"
@@ -635,17 +655,14 @@ class TaskApi:
             raise WorkflowError("找不到该项目运行。", 404)
         plan_id = source["plan_id"]
         plan = self.store.get_plan_document(plan_id)
-        if not plan or not any(
-            not task.get("removed") and task.get("node_type", "task") == "task"
-            and {"index.html", "application.exe"} <= set(task.get("write_scope") or [])
-            for task in plan["tasks"]
-        ):
-            raise WorkflowError("此计划没有 Windows EXE 交付任务。请从设计规格生成新版计划。", 409)
+        plan_kind = self._program_plan_kind(plan)
+        if plan_kind is None:
+            raise WorkflowError("此计划没有可生成的交付任务，请从设计规格生成新版计划。", 409)
 
         with self._program_run_lock:
             current = self.store.get_run(run_id)
             if current and current["execution_mode"] == "runner" and current["status"] in {"FAILED", "BLOCKED"}:
-                self._check_program_build_available()
+                self._check_program_build_available(plan_kind)
                 return {"run": self.orchestrator.recover_program_failures(run_id)}
             failed_run_id = None
             for listed in self.store.list_runs():
@@ -657,19 +674,45 @@ class TaskApi:
                 if selected["status"] in {"FAILED", "BLOCKED"}:
                     failed_run_id = failed_run_id or selected["run_id"]
                     continue
-                if selected["status"] == "SUCCEEDED" and not self._accepted_package(self.orchestrator.snapshot(selected["run_id"])):
+                if (
+                    selected["status"] == "SUCCEEDED"
+                    and plan_kind == "exe"
+                    and not self._accepted_package(self.orchestrator.snapshot(selected["run_id"]))
+                ):
                     continue
                 if selected["status"] in {"PAUSED", "SUCCEEDED"}:
+                    self._inherit_delivery_meta(run_id, selected["run_id"])
                     return {"run": selected}
-                self._check_program_build_available()
+                self._check_program_build_available(plan_kind)
+                self._inherit_delivery_meta(run_id, selected["run_id"])
                 return {"run": selected}
 
-            self._check_program_build_available()
+            self._check_program_build_available(plan_kind)
             if failed_run_id:
+                self._inherit_delivery_meta(run_id, failed_run_id)
                 return {"run": self.orchestrator.recover_program_failures(failed_run_id)}
-            return {"run": self.orchestrator.create_run(plan_id, execution_mode="runner")}
+            created = self.orchestrator.create_run(plan_id, execution_mode="runner")
+            self._inherit_delivery_meta(run_id, created["run_id"])
+            return {"run": created}
 
-    def _check_program_build_available(self) -> None:
+    @staticmethod
+    def _program_plan_kind(plan: dict[str, Any] | None) -> str | None:
+        """识别计划可生成的交付形态：exe / full-web / web。"""
+        if not plan:
+            return None
+        for task in plan.get("tasks") or []:
+            if task.get("removed") or task.get("node_type", "task") != "task":
+                continue
+            scope = [str(item) for item in (task.get("write_scope") or [])]
+            if "application.exe" in scope:
+                return "exe"
+            if "index.html" in scope:
+                return "web"
+            if any(item.startswith("frontend/") for item in scope) and any(item.startswith("backend/") for item in scope):
+                return "full-web"
+        return None
+
+    def _check_program_build_available(self, plan_kind: str = "exe") -> None:
         if self._llm_client is None or not self._llm_client.enabled():
             raise WorkflowError("请先在项目总览的「自定义模型设置」保存并启用模型。", 409)
         try:
@@ -679,6 +722,8 @@ class TaskApi:
             from multiagent_quality.task_gate import review_task  # noqa: F401
         except ModuleNotFoundError as error:
             raise WorkflowError("工作台缺少真实执行器或质量门。", 503) from error
+        if plan_kind != "exe":
+            return
         try:
             windows_compiler()
         except RuntimeError as error:
@@ -793,6 +838,12 @@ class TaskApi:
             title = plan.get("title")
             run["source_discussion_run_id"] = source if isinstance(source, str) else None
             run["plan_title"] = title if isinstance(title, str) else None
+            full = self.store.get_run(run["run_id"]) or {}
+            run["execution_mode"] = full.get("execution_mode")
+            states = self.store.list_task_states(run["run_id"])
+            run["active_tasks"] = sum(
+                1 for item in states if item.get("state") in ("RUNNING", "REVIEWING")
+            )
         return {"runs": runs}
 
     def delete_run(self, run_id: str) -> dict[str, Any]:

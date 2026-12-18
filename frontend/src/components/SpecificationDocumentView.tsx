@@ -79,7 +79,7 @@ export function SpecificationDocumentView({ doc, kind }: {
           <p>{doc.summary}</p>
         </div>
         <button type="button" className="btn primary" onClick={() => downloadSpecification(doc.filename, doc.markdown)}>
-          下载{kind} Markdown
+          下载{kind}
         </button>
       </header>
       {doc.sections.map((section) => (

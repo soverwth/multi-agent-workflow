@@ -42,6 +42,23 @@ export interface RunSnapshot {
   tasks: Record<string, unknown>[];
   topological_order: string[];
   deliverable_url?: string;
+  delivery_type?: string;
+  delivery_entry?: string;
+  manifest_url?: string;
+  package_url?: string;
+  notes_url?: string;
+  delivery_root?: string;
+  package_path?: string | null;
+  manifest_path?: string | null;
+  notes_path?: string | null;
+  runtime?: {
+    run_id: string;
+    pid: number;
+    host: string;
+    port: number;
+    log_path: string;
+    owner_token?: string;
+  } | null;
   delivery_package?: DeliveryPackage;
 }
 
@@ -445,9 +462,13 @@ export async function updateLlmConfig(
 export async function createTaskRunFromDiscussion(
   baseUrl: string,
   discussionRunId: string,
+  deliveryType: string = 'single-page',
 ): Promise<{ plan: { plan_id: string; plan_version: string; task_count: number }; run: RunSnapshot; source: Record<string, any> }> {
   const base = baseUrl.replace(/\/+$/, '');
-  return postJson(`${base}/api/task-runs/from-discussion`, { discussion_run_id: discussionRunId });
+  return postJson(`${base}/api/task-runs/from-discussion`, {
+    discussion_run_id: discussionRunId,
+    delivery_type: deliveryType,
+  });
 }
 
 export async function createTaskRunFromSpec(config: CreateRunFromSpecConfig): Promise<{
@@ -592,6 +613,16 @@ export async function fetchTaskRun(
       deliverable_url: run.deliverable_url && /^https?:\/\//i.test(base)
         ? new URL(run.deliverable_url, base).href
         : run.deliverable_url,
+      delivery_type: run.delivery_type,
+      delivery_entry: run.delivery_entry,
+      manifest_url: run.manifest_url,
+      package_url: run.package_url,
+      notes_url: run.notes_url,
+      delivery_root: run.delivery_root,
+      package_path: run.package_path,
+      manifest_path: run.manifest_path,
+      notes_path: run.notes_path,
+      runtime: run.runtime ?? null,
       delivery_package: run.delivery_package && {
         ...run.delivery_package,
         url: /^https?:\/\//i.test(base) ? new URL(run.delivery_package.url, base).href : run.delivery_package.url,

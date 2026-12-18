@@ -9,8 +9,8 @@ import type { TaskStatus } from '../types/task';
 /** 九态的任务进度说明：比状态枚举更容易理解。 */
 export const statusNarrative: Record<TaskStatus, string> = {
   PENDING: '任务已记录，正在等待依赖检查',
-  READY: '前置工作已完成，准备交给 Agent 执行',
-  RUNNING: 'Agent 正在执行这个任务',
+  READY: '前置工作已完成，准备交给智能体执行',
+  RUNNING: '智能体正在执行这个任务',
   WAITING_DEPENDENCY: '还在等前面的任务完成，暂时不能开始',
   REVIEWING: '成果已提交，正在等待质量验收',
   SUCCEEDED: '任务已通过验收，成果可用',
@@ -63,9 +63,9 @@ const eventNarrative: Record<string, string> = {
   RUN_CREATED: '任务运行已创建',
   PLAN_LOADED: '任务计划已载入',
   TASK_READY: '任务已就绪，等待派发',
-  TASK_DISPATCHED: '任务已派发给 Agent',
-  TASK_STARTED: 'Agent 已开始执行任务',
-  TASK_OUTPUT_SUBMITTED: 'Agent 已提交候选成果',
+  TASK_DISPATCHED: '任务已派发给智能体',
+  TASK_STARTED: '智能体已开始执行任务',
+  TASK_OUTPUT_SUBMITTED: '智能体已提交候选成果',
   TASK_REVIEW_REQUESTED: '已请求质量验收',
   TASK_ACCEPTED: '成果通过质量验收',
   TASK_COMPLETED: '任务完成',
@@ -89,6 +89,15 @@ export function formatDuration(seconds: number | null | undefined): string {
   if (minutes < 60) return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`;
   const hours = Math.floor(minutes / 60);
   return `${hours} 小时 ${minutes % 60} 分`;
+}
+
+/** 把 ISO 时间格式化成易读的本地时间。 */
+export function formatDateTime(value?: string | null): string {
+  if (!value) return '—';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  const pad = (num: number) => String(num).padStart(2, '0');
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
 }
 
 /** 把完成度格式化成「已完成 / 总数」与百分比。 */

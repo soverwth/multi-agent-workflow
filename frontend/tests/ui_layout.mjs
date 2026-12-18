@@ -28,7 +28,7 @@ async function main() {
     const page = await cdp.openPage(BASE);
     await waitUntil(() => page.evaluate('document.querySelector(".stage-item") !== null'), '工作台导航');
 
-    for (const label of ['编排与执行', '项目主理人', '需求讨论', '规格与计划', '观测与回溯', '项目总览', '需求与方案', 'Agent 执行', '成果交付', '历史项目']) {
+    for (const label of ['编排与执行', '项目主理人', '需求讨论', '规格与计划', '观测与回溯', '项目总览', '需求与方案', '智能体执行', '成果交付', '历史项目']) {
       await page.evaluate(`[...document.querySelectorAll('.stage-item')].find(x => x.textContent.includes(${JSON.stringify(label)})).click()`);
       await sleep(150);
       const p = await page.evaluate(PROBE);
