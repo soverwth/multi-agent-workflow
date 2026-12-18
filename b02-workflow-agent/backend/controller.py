@@ -749,9 +749,7 @@ class DiscussionController:
 
         if not isinstance(payload, dict):
             raise WorkflowError("接受语义风险的请求体必须是对象。", 400)
-        reason = str(payload.get("reason") or "").strip()
-        if not reason:
-            raise WorkflowError("接受语义风险必须填写理由。", 400)
+        reason = str(payload.get("reason") or "").strip() or "用户确认接受当前语义风险"
         with self._lock:
             run = self.store.get(run_id)
             board = run["blackboard"]

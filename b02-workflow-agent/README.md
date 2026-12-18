@@ -69,7 +69,7 @@ Proposal 修订次数、模型调用数、耗时、追加批次历史、停止�
 R1 确认状态与哈希绑定，前端无法绕过。
 
 语义评审为 `PENDING_AGENT_REVIEW` 时，`completion_check` 会列出未确认风险（`SR-01` 等）；
-用户必须通过 `/semantic-risks/accept` 逐条接受并填写理由，或重新细化/评审，才能满足进入开发条件。
+用户必须通过 `/semantic-risks/accept` 逐条接受（理由可选，未填写时记录默认确认说明），或重新细化/评审，才能满足进入开发条件。
 接受记录绑定当前 `reviewed_sha256` 与 R1 哈希；编辑 PRD、覆盖消歧裁决或重新细化后自动失效。
 
 第一阶段讨论运行在 `COMPLETED` 且已发布 R1 后，可通过
