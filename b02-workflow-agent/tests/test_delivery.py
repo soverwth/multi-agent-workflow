@@ -114,7 +114,14 @@ class DeliveryHttpFixture(unittest.TestCase):
         cls.temporary = tempfile.TemporaryDirectory(dir=ROOT)
         base = Path(cls.temporary.name)
         cls.deliverables = base / "deliverables"
-        cls.frontend = REPO / "frontend" / "dist"
+        cls.frontend = base / "frontend" / "dist"
+        (cls.frontend / "assets").mkdir(parents=True)
+        (cls.frontend / "index.html").write_text(
+            "<script src='/assets/a-12345678.js'></script>", encoding="utf-8"
+        )
+        (cls.frontend / "assets" / "a-12345678.js").write_text(
+            "console.log(1)", encoding="utf-8"
+        )
         RequestHandler.service = ApplicationService(
             base / "b02", base / "task.db", cls.frontend,
             deliverables_root=cls.deliverables,
