@@ -88,14 +88,17 @@ export function ExecutionRoundTable({ baseUrl, runId, tasks, open }: Props) {
   }
 
   return (
-    <section className="stage-card execution-card" aria-label="执行圆桌">
+    <section className="card execution-card" aria-label="执行圆桌">
       <div className="card-head">
         <div>
           <h3>执行圆桌</h3>
-          <p>留言会随下一次任务派发交给对应 Agent。</p>
+          <p>给尚未派发的任务留言，对应 Agent 会在下一次派发时收到并回应。</p>
         </div>
+        <span className={`badge ${target ? 'info' : 'neutral'}`}>
+          {target ? `${candidates.length} 个可留言任务` : '暂无可留言任务'}
+        </span>
       </div>
-      {target && (
+      {target ? (
         <form className="execution-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
           <div className="execution-form-fields">
             <label>
@@ -128,8 +131,12 @@ export function ExecutionRoundTable({ baseUrl, runId, tasks, open }: Props) {
             <button className="btn primary" type="submit" disabled={!canSend}>发送执行留言</button>
           </div>
         </form>
+      ) : (
+        <div className="execution-idle">
+          <span className="execution-idle-dot" aria-hidden="true" />
+          <span>当前没有处于待派发状态的任务，运行结束后不能再追加执行留言。</span>
+        </div>
       )}
-      {!target && <p className="empty-state">当前没有可留言的待派发任务。</p>}
       {(sendError || loadError) && <p className="alert error" role="alert">{sendError || loadError}</p>}
       {messages.length > 0 && (
         <ul className="execution-messages">

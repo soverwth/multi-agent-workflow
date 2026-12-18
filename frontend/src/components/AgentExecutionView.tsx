@@ -75,7 +75,7 @@ export function AgentExecutionView({ tasks, events, source, onSelectTask }: Prop
   const totalLogs = events.length;
 
   return (
-    <div className="stage-panel agents-stage">
+    <div className="agents-stage">
       <div className="stage-panel-head">
         <h2>06 · Agent 执行中心</h2>
         <p>
