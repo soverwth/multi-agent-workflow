@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   acceptSemanticRisks,
   getDiscussionRun,
@@ -121,6 +121,118 @@ function scalarText(value: unknown): string {
   return String(value);
 }
 
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) nodes.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith('**')) {
+      nodes.push(<strong key={`${match.index}-b`}>{token.slice(2, -2)}</strong>);
+    } else {
+      nodes.push(<code key={`${match.index}-c`}>{token.slice(1, -1)}</code>);
+    }
+    last = match.index + token.length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+function joinParagraphLines(lines: string[]): string {
+  return lines.reduce((current, line) => {
+    if (!current) return line.trim();
+    const next = line.trim();
+    if (!next) return current;
+    const needsSpace = /[A-Za-z0-9,.;:!?)]$/.test(current) && /^[A-Za-z0-9(]/.test(next);
+    return current + (needsSpace ? ' ' : '') + next;
+  }, '');
+}
+
+function MarkdownText({ text }: { text: string }) {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const blocks: ReactNode[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) {
+      index += 1;
+      continue;
+    }
+    const fence = line.match(/^\s*```(.*)$/);
+    if (fence) {
+      const code: string[] = [];
+      index += 1;
+      while (index < lines.length && !/^\s*```/.test(lines[index])) {
+        code.push(lines[index]);
+        index += 1;
+      }
+      if (index < lines.length) index += 1;
+      blocks.push(<pre className="proposal-md-code" key={`code-${index}`}><code>{code.join('\n')}</code></pre>);
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+    if (heading) {
+      const level = Math.min(heading[1].length, 4);
+      blocks.push(
+        <h4 className={`proposal-md-heading proposal-md-h${level}`} key={`h-${index}`}>
+          {renderInlineMarkdown(heading[2])}
+        </h4>,
+      );
+      index += 1;
+      continue;
+    }
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items: string[] = [];
+      while (index < lines.length && /^\s*[-*+]\s+/.test(lines[index])) {
+        items.push(lines[index].replace(/^\s*[-*+]\s+/, ''));
+        index += 1;
+      }
+      blocks.push(
+        <ul className="proposal-md-list" key={`ul-${index}`}>
+          {items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>)}
+        </ul>,
+      );
+      continue;
+    }
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      while (index < lines.length && /^\s*\d+[.)]\s+/.test(lines[index])) {
+        items.push(lines[index].replace(/^\s*\d+[.)]\s+/, ''));
+        index += 1;
+      }
+      blocks.push(
+        <ol className="proposal-md-list" key={`ol-${index}`}>
+          {items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>)}
+        </ol>,
+      );
+      continue;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      const quotes: string[] = [];
+      while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+        quotes.push(lines[index].replace(/^\s*>\s?/, ''));
+        index += 1;
+      }
+      blocks.push(
+        <blockquote className="proposal-md-quote" key={`quote-${index}`}>
+          {renderInlineMarkdown(joinParagraphLines(quotes))}
+        </blockquote>,
+      );
+      continue;
+    }
+    const paragraph: string[] = [];
+    while (index < lines.length && lines[index].trim()
+      && !/^\s*(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?|```)/.test(lines[index])) {
+      paragraph.push(lines[index]);
+      index += 1;
+    }
+    blocks.push(<p className="proposal-md-paragraph" key={`p-${index}`}>{renderInlineMarkdown(joinParagraphLines(paragraph))}</p>);
+  }
+  return <div className="prd-proposal-markdown">{blocks}</div>;
+}
+
 function ProposalValue({ value }: { value: unknown }) {
   if (Array.isArray(value)) {
     if (!value.length) return <p className="prd-empty-inline">暂无</p>;
@@ -139,7 +251,7 @@ function ProposalValue({ value }: { value: unknown }) {
                   </div>
                 ))}
               </div>
-            ) : scalarText(item)}
+            ) : renderInlineMarkdown(scalarText(item))}
           </li>
         ))}
       </ul>
@@ -157,7 +269,7 @@ function ProposalValue({ value }: { value: unknown }) {
       </div>
     );
   }
-  return <p className="prd-proposal-text">{scalarText(value)}</p>;
+  return <MarkdownText text={scalarText(value)} />;
 }
 
 function ProposalView({ proposal }: { proposal: Record<string, unknown> }) {
