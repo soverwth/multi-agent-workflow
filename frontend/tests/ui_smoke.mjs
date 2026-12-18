@@ -2,7 +2,7 @@
  * B05 无头浏览器冒烟测试（Chrome DevTools Protocol，无第三方依赖）。
  *
  * 覆盖：
- *  1. 首屏（05 编排与执行）渲染出任务 DAG（react-flow 节点数 >= 20）与九态图例。
+ *  1. 首页提供自定义模型设置，编排与执行页渲染任务 DAG 与九态图例。
  *  2. 任务计划视图四个页签：依赖 DAG / 甘特排期 / 时间线 / 事件流都能渲染。
  *  3. 切换到「失败」模拟运行后出现 BLOCKED 节点与阻塞原因。
  *  4. 点击节点后详情面板展示输入/输出/依赖/验收/测试/日志/提交/缺陷 + 人工介入。
@@ -209,6 +209,20 @@ async function verifyStages(cdp) {
   console.log('\n[侧边栏导航]');
   const page = await openPage(cdp, BASE);
 
+  const home = await page.evaluate(`(() => {
+    const panel = document.querySelector('details.model-settings');
+    return {
+      stage: document.querySelector('.stage-item[aria-current="page"] b')?.textContent,
+      heading: panel?.querySelector('summary')?.textContent,
+      presets: [...(panel?.querySelectorAll('.model-settings-toolbar button') ?? [])].map((button) => button.textContent.trim()),
+    };
+  })()`);
+  check(home.stage === '项目总览' && home.heading === '自定义模型设置', '首页展示自定义模型设置');
+  check(home.presets.join(',') === 'DeepSeek 预设', '主页提供 DeepSeek 预设');
+  await page.evaluate(`document.querySelector('.model-settings-toolbar button')?.click()`);
+  const modelValue = await page.evaluate(`document.querySelector('input[aria-label="模型名称"]')?.value`);
+  check(modelValue === 'deepseek-chat', '预设填入模型名称');
+
   const stageCount = await page.evaluate(`document.querySelectorAll('.stage-item').length`);
   check(stageCount === 10, `导航含 10 个页面（实际 ${stageCount}）`);
 
@@ -243,6 +257,7 @@ async function verifyStages(cdp) {
 async function verifySuccess(cdp) {
   console.log('\n[成功场景：依赖 DAG]');
   const page = await openPage(cdp, BASE);
+  await openStage(page, '编排与执行');
 
   const nodeCount = await page.evaluate(`document.querySelectorAll('.react-flow__node').length`);
   check(nodeCount >= 20, `DAG 节点数量 >= 20（实际 ${nodeCount}）`);
@@ -272,6 +287,7 @@ async function verifySuccess(cdp) {
 async function verifyPlanViews(cdp) {
   console.log('\n[任务计划视图：甘特 / 时间线 / 事件流]');
   const page = await openPage(cdp, BASE);
+  await openStage(page, '编排与执行');
 
   const ganttClicked = await openPlanView(page, '甘特排期');
   const ganttRows = await page.evaluate(`document.querySelectorAll('.gantt-row').length`);
@@ -295,6 +311,7 @@ async function verifyPlanViews(cdp) {
 async function verifyFailure(cdp) {
   console.log('\n[失败/阻断场景]');
   const page = await openPage(cdp, BASE);
+  await openStage(page, '编排与执行');
   // 切换到失败场景的下拉项
   await page.evaluate(`
     (() => {
@@ -323,6 +340,7 @@ async function verifyFailure(cdp) {
 async function verifyDetailPanel(cdp) {
   console.log('\n[任务详情面板]');
   const page = await openPage(cdp, BASE);
+  await openStage(page, '编排与执行');
   const clicked = await page.evaluate(`
     (() => {
       const node = document.querySelector('.react-flow__node');
@@ -398,9 +416,7 @@ async function verifySpecPage(cdp) {
 
   check(text.includes('设计规格定稿'), '规格定稿卡渲染');
   check(text.includes('还没有规格定稿') || text.includes('规格编号'), '规格卡显示空态或已加载内容');
-  check(text.includes('模型设置'), '模型设置入口渲染');
-  const modelValue = await page.evaluate(`document.querySelector('input[aria-label="模型名称"]')?.value ?? ''`);
-  check(modelValue.includes('deepseek'), `默认模型名称已填入（实际 ${modelValue || '空'}）`);
+  check(!text.includes('自定义模型设置'), '规格与计划页只显示规格与计划入口');
   check(text.includes('设计规格查看'), '设计规格查看入口渲染');
   check(text.includes('导入已有规格生成计划'), '已有规格入口默认折叠');
   await page.evaluate(`document.querySelector('.spec-import').open = true`);
@@ -460,6 +476,7 @@ async function dragPointer(page, from, to) {
 async function verifyPlanEditing(cdp) {
   console.log('\n[C-1a 计划编辑]');
   const page = await openPage(cdp, BASE);
+  await openStage(page, '编排与执行');
   // DAG 纵向很长，放大无头视口才能把节点与连接点暴露给鼠标事件。
   await page.send('Emulation.setDeviceMetricsOverride', { width: 3000, height: 3600, deviceScaleFactor: 1, mobile: false });
   await sleep(600);

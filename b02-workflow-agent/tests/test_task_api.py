@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import socket
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -17,6 +18,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -180,6 +182,10 @@ class TaskApiTests(unittest.TestCase):
         self.assertGreater(body["plan"]["task_count"], 0)
         self.assertEqual("TASK-RUN-SPEC-INPUT", body["run"]["run_id"])
         self.assertEqual(body["plan"]["plan_id"], body["run"]["plan_id"])
+        listed = self.call("GET", "/api/task-runs")[1]["runs"]
+        summary = next(run for run in listed if run["run_id"] == "TASK-RUN-SPEC-INPUT")
+        self.assertIsNone(summary["source_discussion_run_id"])
+        self.assertEqual(body["source"]["title"], summary["plan_title"])
         status, second = self.call(
             "POST",
             "/api/task-runs/from-spec",
@@ -204,7 +210,15 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual("TASK-RUN-FROM-R1", phase_two["run"]["run_id"])
         self.assertEqual(discussion["run_id"], phase_two["source"]["phase1_source"]["run_id"])
+        listed = self.call("GET", "/api/task-runs")[1]["runs"]
+        summary = next(run for run in listed if run["run_id"] == "TASK-RUN-FROM-R1")
+        self.assertEqual(discussion["run_id"], summary["source_discussion_run_id"])
+        self.assertEqual(discussion["idea"], summary["plan_title"])
         self.assertRegex(phase_two["plan"]["plan_version"], r"^PLAN-[A-Za-z0-9._-]+-v[0-9]+\.[0-9]+$")
+        plan_id = phase_two["plan"]["plan_id"]
+        status, latest = self.call("GET", f"/api/task-plans/{plan_id}?latest=true")
+        self.assertEqual(200, status, latest)
+        self.assertEqual(plan_id, latest["plan"]["plan_id"])
 
     def test_specification_review_exports_markdown_for_the_same_confirmed_baseline(self):
         controller = RequestHandler.service.controller
@@ -233,9 +247,14 @@ class TaskApiTests(unittest.TestCase):
         self.assertTrue(snapshot["design"]["filename"].endswith("-design.md"))
         for part in ("主流程", "异常与边界场景", "验收条件", "仅使用测试视频", r1["r1_id"]):
             self.assertIn(part, snapshot["requirements"]["markdown"])
-        for part in ("接口定义", "请求字段", "响应字段", "数据模型", "验收用例", "待语义确认", raw["baseline"]["sha256"]):
+        for part in (
+            "系统架构设计", "功能模块设计", "业务流程设计", "接口定义", "请求字段", "响应字段", "数据模型",
+            "设计验证与需求覆盖", "验收用例", "待语义确认", raw["baseline"]["sha256"],
+        ):
             self.assertIn(part, snapshot["design"]["markdown"])
         self.assertIn("video\\_file", snapshot["design"]["markdown"])
+        self.assertNotIn("界面与交互设计", snapshot["design"]["markdown"])
+        self.assertNotIn("design_sections", raw)
         self.assertEqual(201, self.call("POST", "/api/task-runs/from-discussion", {"discussion_run_id": created["run_id"]})[0])
 
         payload = {
@@ -357,6 +376,147 @@ class TaskApiTests(unittest.TestCase):
         status, body = self.call("POST", "/api/task-runs", {"plan_id": plan_id, "run_id": run_id})
         self.assertEqual(status, 201)
         return plan_id, body["run"]
+
+    def test_delete_discussion_removes_snapshot_and_related_data(self):
+        service = RequestHandler.service
+        created = service.controller.create_run("供删除验证的需求讨论")
+        keep = service.controller.create_run("保留的相邻需求讨论")
+        run_id = created["run_id"]
+        folder = service.controller.store.data_dir
+        snapshot = folder / f"{run_id}.json"
+        temporary = snapshot.with_suffix(".tmp")
+        temporary.write_text("unfinished snapshot", encoding="utf-8")
+        service.conversation.append(run_id=run_id, content="test message", role="user", kind="user")
+        service.baseline_history.record(run_id, "a" * 64)
+        service.baseline_history.record_r1(run_id, "b" * 64)
+        service.observation_store.record_model_call({"run_id": run_id, "input_hash": "c" * 64, "status": "success"})
+
+        path = f"/api/runs/{run_id}"
+        self.assertEqual((200, {"deleted": True, "run_id": run_id}), self.call("DELETE", path))
+        self.assertEqual(404, self.call("GET", path)[0])
+        listed = {item["run_id"] for item in self.call("GET", "/api/runs")[1]["runs"]}
+        self.assertNotIn(run_id, listed)
+        self.assertIn(keep["run_id"], listed)
+        self.assertFalse(snapshot.exists())
+        self.assertFalse(temporary.exists())
+        self.assertTrue((folder / f"{keep['run_id']}.json").is_file())
+        self.assertFalse(service.conversation.list(run_id))
+        self.assertIsNone(service.baseline_history.latest(run_id))
+        self.assertIsNone(service.baseline_history.latest_r1(run_id))
+        self.assertFalse(service.observation_store.list_observations(run_id))
+        self.assertFalse(service.observation_store.list_model_calls(run_id))
+
+    def test_history_batch_validates_before_deleting_and_reports_each_entry(self):
+        controller = RequestHandler.service.controller
+        to_delete = controller.create_run("待批量删除的讨论")["run_id"]
+        to_keep = controller.create_run("相邻保留的讨论")["run_id"]
+        active = "TASK-RUN-HISTORY-BATCH-BUSY"
+        finished = "TASK-RUN-HISTORY-BATCH-MOCK"
+        self._start_run(active)
+        self._start_run(finished)
+        store = RequestHandler.service.task_api.store
+        active_task = store.list_task_states(active)[0]["task_id"]
+        store.update_task_state(active, active_task, state="RUNNING")
+        folder = self.deliverables / finished
+        folder.mkdir(parents=True)
+        (folder / "index.html").write_text("test artifact", encoding="utf-8")
+        discussion = {"kind": "discussion", "run_id": to_delete}
+        blocked = {"kind": "task", "run_id": active}
+        ready = {"kind": "task", "run_id": finished}
+        missing = {"kind": "discussion", "run_id": "RUN-HISTORY-BATCH-MISSING"}
+
+        path = "/api/history/delete"
+        status, _ = self.call("POST", path, {"entries": [discussion, {"kind": "invalid", "run_id": to_keep}]})
+        self.assertEqual(400, status)
+        self.assertEqual(200, self.call("GET", f"/api/runs/{to_delete}")[0])
+        status, result = self.call("POST", path, {"entries": [discussion, discussion, blocked, ready, missing]})
+        self.assertEqual(200, status, result)
+        self.assertEqual([discussion, ready], result["deleted"])
+        self.assertEqual([missing], result["missing"])
+        self.assertEqual(1, len(result["failed"]))
+        self.assertEqual(active, result["failed"][0]["run_id"])
+        self.assertEqual(409, result["failed"][0]["status"])
+        self.assertEqual(404, self.call("GET", f"/api/runs/{to_delete}")[0])
+        self.assertEqual(200, self.call("GET", f"/api/runs/{to_keep}")[0])
+        self.assertFalse(folder.exists())
+        self.assertIsNotNone(store.get_run(active))
+        store.update_task_state(active, active_task, state="READY")
+
+    def test_delete_task_removes_deliverables_and_run_rows_but_keeps_shared_plan(self):
+        run_id = "TASK-RUN-HISTORY-DELETE"
+        neighbor_id = "TASK-RUN-HISTORY-KEEP"
+        plan_id, _ = self._start_run(run_id)
+        self._start_run(neighbor_id)
+        service = RequestHandler.service
+        api = service.task_api
+        api.orchestrator.conversation.append(run_id=run_id, content="test message", role="user", kind="user")
+        api.store.write_run_checkpoint(run_id, {"test": True})
+        path = f"/api/task-runs/{run_id}"
+        self.assertEqual(200, self.call("POST", f"{path}/step")[0])
+        self.assertTrue(api.store.list_attempts(run_id))
+        run_root = self.deliverables / run_id
+        (run_root / ".b06-evidence").mkdir(parents=True)
+        (run_root / ".b06-evidence" / "result.json").write_text("{}", encoding="utf-8")
+        (run_root / "index.html").write_text("test preview", encoding="utf-8")
+        other = self.deliverables / neighbor_id
+        other.mkdir()
+        (other / "index.html").write_text("keep preview", encoding="utf-8")
+
+        self.assertEqual((200, {"deleted": True, "run_id": run_id}), self.call("DELETE", path))
+        self.assertEqual(404, self.call("GET", path)[0])
+        self.assertEqual(404, self.call("GET", f"/preview/{run_id}/")[0])
+        self.assertFalse(run_root.exists())
+        self.assertFalse(api.store.list_task_states(run_id))
+        self.assertFalse(api.store.list_attempts(run_id))
+        self.assertFalse(api.store.list_run_events(run_id))
+        self.assertIsNone(api.store.load_run_checkpoint(run_id))
+        self.assertFalse(api.observation.list_observations(run_id))
+        self.assertFalse(api.orchestrator.conversation.list(run_id))
+        self.assertEqual(200, self.call("GET", f"/api/task-plans/{plan_id}")[0])
+        self.assertEqual(200, self.call("GET", f"/api/task-runs/{neighbor_id}")[0])
+        self.assertEqual("keep preview", (other / "index.html").read_text(encoding="utf-8"))
+
+    def test_history_delete_preserves_files_on_database_error_and_can_retry_cleanup(self):
+        service = RequestHandler.service
+        run_id = "TASK-RUN-HISTORY-RETRY"
+        self._start_run(run_id)
+        location = self.deliverables / run_id
+        location.mkdir(parents=True)
+        artifact = location / "index.html"
+        artifact.write_text("still valid", encoding="utf-8")
+        path = f"/api/task-runs/{run_id}"
+
+        with patch("backend.history._delete_rows", side_effect=sqlite3.OperationalError("unavailable")):
+            self.assertEqual(500, self.call("DELETE", path)[0])
+        self.assertEqual("still valid", artifact.read_text(encoding="utf-8"))
+        self.assertIsNotNone(service.task_api.store.get_run(run_id))
+
+        with patch("backend.history.shutil.rmtree", side_effect=PermissionError("file in use")):
+            self.assertEqual(500, self.call("DELETE", path)[0])
+        self.assertIsNone(service.task_api.store.get_run(run_id))
+        self.assertFalse(location.exists())
+        self.assertTrue(list((self.deliverables / ".history-deletions").glob(f"*/{run_id}")))
+        self.assertEqual(200, self.call("DELETE", path)[0])
+        self.assertFalse(list((self.deliverables / ".history-deletions").glob(f"*/{run_id}")))
+
+    def test_history_delete_rejects_active_task_and_confines_legacy_ids(self):
+        store = RequestHandler.service.task_api.store
+        run_id = "TASK-RUN-HISTORY-ACTIVE"
+        self._start_run(run_id)
+        task_id = store.list_task_states(run_id)[0]["task_id"]
+        store.update_task_state(run_id, task_id, state="RUNNING")
+        self.assertEqual(409, self.call("DELETE", f"/api/task-runs/{run_id}")[0])
+        self.assertIsNotNone(store.get_run(run_id))
+        store.update_task_state(run_id, task_id, state="READY")
+
+        outside = self.deliverables.parent / "history-keep.txt"
+        outside.write_text("retain me", encoding="utf-8")
+        legacy = "TASK-RUN-X/../../history-keep.txt"
+        self._start_run(legacy)
+        path = f"/api/task-runs/{quote(legacy, safe='')}"
+        self.assertEqual(200, self.call("DELETE", path)[0])
+        self.assertIsNone(store.get_run(legacy))
+        self.assertEqual("retain me", outside.read_text(encoding="utf-8"))
 
     def test_task_run_control_commands_and_observations(self):
         self._start_run("TASK-RUN-CONTROLS")
@@ -648,6 +808,7 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(headers.get("Access-Control-Allow-Origin"), "http://127.0.0.1:4321")
         self.assertIn("POST", headers.get("Access-Control-Allow-Methods", ""))
         self.assertIn("PATCH", headers.get("Access-Control-Allow-Methods", ""))
+        self.assertIn("DELETE", headers.get("Access-Control-Allow-Methods", ""))
         self.assertIn("Content-Type", headers.get("Access-Control-Allow-Headers", ""))
 
 

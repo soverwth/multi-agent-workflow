@@ -88,50 +88,62 @@ export function ExecutionRoundTable({ baseUrl, runId, tasks, open }: Props) {
   }
 
   return (
-    <section className="stage-card" aria-label="执行圆桌">
-      <h3>执行圆桌</h3>
-      <p>留言会随下一次任务派发交给对应 Agent。</p>
+    <section className="stage-card execution-card" aria-label="执行圆桌">
+      <div className="card-head">
+        <div>
+          <h3>执行圆桌</h3>
+          <p>留言会随下一次任务派发交给对应 Agent。</p>
+        </div>
+      </div>
       {target && (
-        <form className="btn-row" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-          <label>
-            指令
-            <select value={action} onChange={(event) => setAction(event.target.value as RoundtableAction | 'note')}>
-              {Object.entries(ACTION_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-          <label>
-            任务
-            <select value={target.task_id} onChange={(event) => setTaskId(event.target.value)}>
-              {candidates.map((task) => <option key={task.task_id} value={task.task_id}>{task.task_id} · {roleOf(task)}</option>)}
-            </select>
-          </label>
-          {action === 'debate' && (
+        <form className="execution-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+          <div className="execution-form-fields">
             <label>
-              另一位 Agent 的任务
-              <select value={peer?.task_id ?? ''} onChange={(event) => setPeerId(event.target.value)}>
-                {!peer && <option value="">没有其他可用角色</option>}
-                {peers.map((task) => <option key={task.task_id} value={task.task_id}>{task.task_id} · {roleOf(task)}</option>)}
+              指令
+              <select value={action} onChange={(event) => setAction(event.target.value as RoundtableAction | 'note')}>
+                {Object.entries(ACTION_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
-          )}
-          <label>
-            执行留言
-            <textarea maxLength={1000} value={text} onChange={(event) => setText(event.target.value)} rows={2} />
-          </label>
-          <button className="btn" type="submit" disabled={!canSend}>发送执行留言</button>
+            <label>
+              任务
+              <select value={target.task_id} onChange={(event) => setTaskId(event.target.value)}>
+                {candidates.map((task) => <option key={task.task_id} value={task.task_id}>{task.task_id} · {roleOf(task)}</option>)}
+              </select>
+            </label>
+            {action === 'debate' && (
+              <label>
+                另一位 Agent 的任务
+                <select value={peer?.task_id ?? ''} onChange={(event) => setPeerId(event.target.value)}>
+                  {!peer && <option value="">没有其他可用角色</option>}
+                  {peers.map((task) => <option key={task.task_id} value={task.task_id}>{task.task_id} · {roleOf(task)}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+          <div className="execution-composer">
+            <label>
+              执行留言
+              <textarea maxLength={1000} value={text} onChange={(event) => setText(event.target.value)} rows={2} />
+            </label>
+            <button className="btn primary" type="submit" disabled={!canSend}>发送执行留言</button>
+          </div>
         </form>
       )}
-      {!target && <p>当前没有可留言的待派发任务。</p>}
-      {(sendError || loadError) && <p role="alert">{sendError || loadError}</p>}
+      {!target && <p className="empty-state">当前没有可留言的待派发任务。</p>}
+      {(sendError || loadError) && <p className="alert error" role="alert">{sendError || loadError}</p>}
       {messages.length > 0 && (
-        <ul className="agent-log">
+        <ul className="execution-messages">
           {[...messages].reverse().map((message) => (
-            <li key={message.message_id}>
-              <b>{message.kind === 'agent_reply' ? message.target_role : '用户'}：</b>
-              <span>{message.content}</span>
-              {message.kind !== 'agent_reply' && <small>
-                {message.applied_to ? '已随 ' + message.applied_to + ' 派发' : message.ref_id + (open ? ' 等待派发' : ' 未派发')}
-              </small>}
+            <li key={message.message_id} className={message.kind === 'agent_reply' ? 'agent' : 'user'}>
+              <div className="execution-message-head">
+                <strong>{message.kind === 'agent_reply' ? message.target_role : '用户'}</strong>
+                {message.kind !== 'agent_reply' && (
+                  <span className={`badge ${message.applied_to ? 'ready' : 'local'}`}>
+                    {message.applied_to ? `已随 ${message.applied_to} 派发` : `${message.ref_id}${open ? ' · 等待派发' : ' · 未派发'}`}
+                  </span>
+                )}
+              </div>
+              <p>{message.content}</p>
             </li>
           ))}
         </ul>

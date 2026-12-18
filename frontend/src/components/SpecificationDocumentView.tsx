@@ -7,13 +7,30 @@ function ReviewBlock({ block }: { block: SpecificationBlock }) {
     const List = block.ordered ? 'ol' : 'ul';
     return (
       <div className="spec-document-block">
-        <strong>{block.title}</strong>
+        {block.title && <strong>{block.title}</strong>}
         <List>{block.items.map((item, index) => <li key={index}>{item}</li>)}</List>
       </div>
     );
   }
   if (block.rows.length === 0) {
     return <div className="spec-document-block"><strong>{block.title}</strong><p className="muted">暂无记录</p></div>;
+  }
+  if (block.columns.length === 2 && block.rows.every((row) => row.length === 2)) {
+    return (
+      <div className="spec-document-block spec-kv-block">
+        {block.title && <strong className="spec-kv-title">{block.title}</strong>}
+        <dl className="spec-kv">
+          {block.rows.map((row, rowIndex) => (
+            <div key={rowIndex}>
+              <dt>{row[0]}</dt>
+              <dd>
+                {/^[0-9a-f]{16,}$/i.test(row[1]) ? <code className="spec-hash">{row[1]}</code> : row[1]}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    );
   }
   return (
     <div className="table-wrap spec-document-block">

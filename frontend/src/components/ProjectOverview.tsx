@@ -5,11 +5,13 @@
  * 模拟模式下读取由真实编排器产出的本地 fixture，并明确标注。
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  deleteHistory,
   listDiscussionRuns,
   listTaskRuns,
   type DiscussionRun,
+  type HistoryRecordRef,
   type TaskRunSummary,
 } from '../api/workbenchApi';
 import {
@@ -35,22 +37,51 @@ interface Props {
   currentProject: CurrentProject | null;
   simulationProjects: CurrentProject[];
   selectedRunId: string;
+  modelSettings: ReactNode;
   onOpenRun: (runId: string) => void;
   onOpenDiscussion: (runId: string) => void;
-  onCreate: (payload: {
-    idea: string;
-    constraints: string;
-    scenario: string;
-    max_rounds: number;
-  }) => Promise<void>;
+  onDeleted?: (entries: HistoryRecordRef[]) => void;
 }
 
-const SCENARIOS = [
-  { value: 'normal', label: '正常收敛（评审达成一致）' },
-  { value: 'value_conflict', label: '价值分歧（自动辩论后判定）' },
-  { value: 'budget_exhaustion', label: '预算耗尽（诚实停止）' },
-  { value: 'agent_failure', label: 'Agent 失败（阻断）' },
-];
+function DeleteDiscussionDialog({ run, busy, error, onCancel, onConfirm }: {
+  run: DiscussionRun;
+  busy: boolean;
+  error: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element) return undefined;
+    element.showModal();
+    cancel.current?.focus();
+    return () => element.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="modal-dialog"
+      aria-labelledby="discussion-delete-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) onCancel();
+      }}
+    >
+      <h2 id="discussion-delete-title">删除需求讨论</h2>
+      <p><strong>{run.idea}</strong> <span className="id-text">{run.run_id}</span></p>
+      <p>确认后将删除该讨论运行及其关联的会话、基线和观测记录，删除后无法恢复。</p>
+      {error && <div className="alert error" role="alert">{error}</div>}
+      <div className="modal-actions">
+        <button ref={cancel} type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
+        <button type="button" className="btn danger" disabled={busy} onClick={onConfirm}>
+          {busy ? '正在删除…' : '确认删除'}
+        </button>
+      </div>
+    </dialog>
+  );
+}
 
 export function ProjectOverview({
   apiBase,
@@ -58,18 +89,18 @@ export function ProjectOverview({
   currentProject,
   simulationProjects,
   selectedRunId,
+  modelSettings,
   onOpenRun,
   onOpenDiscussion,
-  onCreate,
+  onDeleted,
 }: Props) {
   const isReal = source === 'real';
   const [discussions, setDiscussions] = useState<DiscussionRun[]>([]);
   const [taskRuns, setTaskRuns] = useState<TaskRunSummary[]>([]);
   const [error, setError] = useState('');
-  const [idea, setIdea] = useState('');
-  const [constraints, setConstraints] = useState('');
-  const [scenario, setScenario] = useState('normal');
-  const [submitting, setSubmitting] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<DiscussionRun | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const loadProjects = useCallback(async (signal?: AbortSignal) => {
     const [discussionData, taskData] = await Promise.all([
@@ -105,25 +136,23 @@ export function ProjectOverview({
     };
   }, [applyProjects, isReal, loadProjects]);
 
-  const handleCreate = useCallback(async () => {
-    if (submitting || idea.trim().length < 3) return;
-    setSubmitting(true);
+  const handleDeleteDiscussion = useCallback(async () => {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
     try {
-      await onCreate({
-        idea: idea.trim(),
-        constraints: constraints.trim(),
-        scenario,
-        max_rounds: 2,
-      });
-      setIdea('');
-      setConstraints('');
+      const entry: HistoryRecordRef = { kind: 'discussion', run_id: pendingDelete.run_id };
+      const result = await deleteHistory(apiBase, [entry]);
+      if (result.failed?.length) throw new Error(result.failed[0].error || '删除失败');
+      onDeleted?.([entry]);
+      setPendingDelete(null);
       applyProjects(await loadProjects());
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setDeleteError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      setSubmitting(false);
+      setDeleting(false);
     }
-  }, [applyProjects, constraints, idea, loadProjects, onCreate, scenario, submitting]);
+  }, [apiBase, applyProjects, deleting, loadProjects, onDeleted, pendingDelete]);
 
   const percent = currentProject ? progressPercent(currentProject.completed, currentProject.total) : 0;
 
@@ -145,53 +174,9 @@ export function ProjectOverview({
           : '演示数据：来自真实编排器生成的本地快照，不写入后端，也不标记为真实执行结果。'}
       </div>
 
-      {error && <div className="alert error" role="alert">读取项目列表失败：{error}</div>}
+      {modelSettings}
 
-      <div className="project-create-card">
-        <div>
-          <h3>创建新项目</h3>
-          <p>提交项目想法后，由 B02 讨论服务创建真实讨论运行；后续需求分析与确认在「项目主理人」阶段查看。</p>
-        </div>
-        <label className="field-label" htmlFor="project-idea">项目想法</label>
-        <textarea
-          id="project-idea"
-          value={idea}
-          onChange={(event) => setIdea(event.target.value)}
-          placeholder="例如：做一个实验室设备借用工具"
-          rows={2}
-          maxLength={500}
-          disabled={!isReal || submitting}
-        />
-        <label className="field-label" htmlFor="project-constraints">约束与目标（可选）</label>
-        <input
-          id="project-constraints"
-          value={constraints}
-          onChange={(event) => setConstraints(event.target.value)}
-          placeholder="例如：首期只做报名与签到，不接入支付"
-          disabled={!isReal || submitting}
-        />
-        <div className="project-create-row">
-          <select
-            aria-label="演示场景"
-            value={scenario}
-            onChange={(event) => setScenario(event.target.value)}
-            disabled={!isReal || submitting}
-          >
-            {SCENARIOS.map((item) => (
-              <option key={item.value} value={item.value}>{item.label}</option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="primary-button"
-            onClick={() => void handleCreate()}
-            disabled={!isReal || submitting || idea.trim().length < 3}
-          >
-            {submitting ? '正在创建…' : '提交想法，创建项目'}
-          </button>
-          {!isReal && <span className="hint">创建项目会写入后端，请先切换到「真实接口」。</span>}
-        </div>
-      </div>
+      {error && <div className="alert error" role="alert">读取项目列表失败：{error}</div>}
 
       <div className="project-current-card">
         <div className="project-current-head">
@@ -247,24 +232,37 @@ export function ProjectOverview({
           <section className="project-section">
             <h3>需求讨论项目（{discussions.length}）</h3>
             {discussions.length === 0 ? (
-              <p className="empty-state">后端还没有讨论运行。用上方表单提交一个项目想法即可创建。</p>
+              <p className="empty-state">后端还没有讨论运行。请到「项目主理人」提交项目想法创建。</p>
             ) : (
               <div className="project-grid">
                 {discussions.map((run) => (
-                  <button
-                    type="button"
-                    key={run.run_id}
-                    className="project-card"
-                    onClick={() => onOpenDiscussion(run.run_id)}
-                  >
-                    <span className="project-card-kind">需求讨论</span>
-                    <strong>{run.idea}</strong>
-                    <small>{run.run_id}</small>
-                    <span className="project-card-desc">{run.constraints || '未填写约束与目标'}</span>
-                    <span className="project-card-meta">
-                      {narrativeForDiscussionStage(run.stage)} · {narrativeForDiscussionStatus(run.status)}
-                    </span>
-                  </button>
+                  <div className="project-card-shell" key={run.run_id}>
+                    <button
+                      type="button"
+                      className="project-card"
+                      onClick={() => onOpenDiscussion(run.run_id)}
+                    >
+                      <span className="project-card-kind">需求讨论</span>
+                      <strong>{run.idea}</strong>
+                      <small>{run.run_id}</small>
+                      <span className="project-card-desc">{run.constraints || '未填写约束与目标'}</span>
+                      <span className="project-card-meta">
+                        {narrativeForDiscussionStage(run.stage)} · {narrativeForDiscussionStatus(run.status)}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="project-delete-btn"
+                      aria-label={`删除需求讨论 ${run.run_id}`}
+                      title="删除需求讨论"
+                      onClick={() => {
+                        setDeleteError('');
+                        setPendingDelete(run);
+                      }}
+                    >
+                      删除
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
@@ -284,8 +282,8 @@ export function ProjectOverview({
                     onClick={() => onOpenRun(run.run_id)}
                   >
                     <span className="project-card-kind">任务运行</span>
-                    <strong>{run.run_id}</strong>
-                    <small>{run.project_id ?? run.plan_id ?? '未关联项目'}</small>
+                    <strong>{run.plan_title?.trim() || run.project_id || run.plan_id || '未命名项目'}</strong>
+                    <small>{run.run_id}{run.project_id ? ` · ${run.project_id}` : ''}</small>
                     <span className="project-card-meta">
                       {narrativeForStatus(run.status ?? 'PENDING')} · {run.plan_version ?? '版本未知'}
                     </span>
@@ -295,6 +293,18 @@ export function ProjectOverview({
             )}
           </section>
         </>
+      )}
+      {pendingDelete && (
+        <DeleteDiscussionDialog
+          run={pendingDelete}
+          busy={deleting}
+          error={deleteError}
+          onCancel={() => {
+            setPendingDelete(null);
+            setDeleteError('');
+          }}
+          onConfirm={() => void handleDeleteDiscussion()}
+        />
       )}
     </div>
   );

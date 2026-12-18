@@ -216,6 +216,8 @@ try {
     const page = await cdp.openPage(BASE);
     const { product } = await cdp.send('Browser.getVersion');
     report.browser = product;
+    await waitUntil(() => page.evaluate('document.querySelector(".stage-item") !== null'), '工作台导航');
+    await openStage(page, '编排与执行');
     const draw = await measureInitialDraw(page);
     const drag = await measureDrag(page);
     Object.assign(report.q04, {

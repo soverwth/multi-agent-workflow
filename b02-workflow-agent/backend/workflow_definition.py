@@ -16,10 +16,13 @@ TRANSITIONS = [
     {"from": "CRITIQUE", "event": "critique_completed", "guard": "立场和异议结构合法", "to": "EVALUATE"},
     {"from": "EVALUATE", "event": "revision_required", "guard": "有开放异议且 round < max_rounds", "to": "CRITIQUE"},
     {"from": "EVALUATE", "event": "auto_debate", "guard": "高影响价值分歧未解决", "to": "EVALUATE / AUTO_DEBATE"},
-    {"from": "EVALUATE", "event": "budget_exhausted", "guard": "有开放异议且达到轮数上限", "to": "EVALUATE / STOPPED"},
-    {"from": "EVALUATE", "event": "discussion_converged", "guard": "无开放异议", "to": "PROPOSAL_REVIEW"},
-    {"from": "PROPOSAL_REVIEW", "event": "review_rejected", "guard": "有 Pending/Disagree 且预算允许", "to": "CRITIQUE"},
-    {"from": "PROPOSAL_REVIEW", "event": "review_completed", "guard": "四角色 sign-off 完成且无阻断异议", "to": "HUMAN_CONFIRMATION"},
+    {"from": "EVALUATE", "event": "no_progress", "guard": "连续两轮没有新增证据、方案或状态变化", "to": "EVALUATE / STOPPED（待决清单）"},
+    {"from": "EVALUATE", "event": "budget_exhausted", "guard": "有开放异议且达到批次轮数上限或累计/调用/时长预算", "to": "EVALUATE / STOPPED（待决清单）"},
+    {"from": "EVALUATE", "event": "discussion_converged", "guard": "无开放异议或条件收敛后剩余异议转为待验证", "to": "PROPOSAL_REVIEW"},
+    {"from": "STOPPED", "event": "issues_disposed", "guard": "用户修改方案经复核通过 / 接受保留 / 暂不处理且无阻断项", "to": "PROPOSAL_REVIEW 或 CRITIQUE"},
+    {"from": "STOPPED", "event": "discussion_appended", "guard": "用户显式追加批次并填写理由，未超过累计上限", "to": "CRITIQUE（新批次）"},
+    {"from": "PROPOSAL_REVIEW", "event": "review_rejected", "guard": "有 Pending/Disagree 且轮次与 Proposal 修订预算允许", "to": "CRITIQUE"},
+    {"from": "PROPOSAL_REVIEW", "event": "review_completed", "guard": "四角色 sign-off 完成、无阻断异议且需求完成检查通过", "to": "HUMAN_CONFIRMATION"},
     {"from": "HUMAN_CONFIRMATION", "event": "requirements_confirmed", "guard": "B01 校验四角色 sign-off 与需求验收字段", "to": "COMPLETED"},
 ]
 

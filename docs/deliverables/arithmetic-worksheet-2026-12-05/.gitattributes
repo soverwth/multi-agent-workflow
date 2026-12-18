@@ -1,0 +1,3 @@
+# Preserve the bytes verified by MANIFEST.json.
+* -text -filter
+*.exe -diff
