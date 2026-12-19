@@ -235,7 +235,9 @@ class TaskOrchestrator:
             assert stored is not None
             return stored
 
-    def create_run(self, plan_id: str, *, run_id: str | None = None) -> dict[str, Any]:
+    def create_run(self, plan_id: str, *, run_id: str | None = None, execution_mode: str | None = None) -> dict[str, Any]:
+        if execution_mode is not None and execution_mode != self.execution_mode:
+            raise ValueError("execution mode must match the configured executor")
         with self._lock:
             plan = self.store.get_plan_document(plan_id)
             if plan is None:
@@ -733,6 +735,13 @@ class TaskOrchestrator:
                     "evidence_refs": [],
                     "known_issues": [{"code": "EXECUTOR_ERROR", "message": str(error), "severity": "blocking"}],
                 }
+            if result.get("status")!="SUCCEEDED":
+                from .exec_policy import classify
+                fault=result.setdefault("fault",classify(result.get("error"),"dispatch",f"{run_id}/{task_id}/{attempt_id}",result.get("send_state")))
+                if fault["action"] in ("reconcile","pause","confirm"):
+                    result["status"]="BLOCKED"
+                elif fault["recoverable"] and result.get("status")=="BLOCKED":
+                    result["status"]="FAILED"
             self._apply_result(run, plan, tasks[task_id], attempt_id, result, started)
             self._save_execution_replies(request, result)
             return result
@@ -789,12 +798,12 @@ class TaskOrchestrator:
             self._transition(
                 run, task_id, "BLOCKED",
                 event_type="TASK_BLOCKED",
-                payload={"reason": reason, "known_issues": result.get("known_issues") or []},
+                payload={"reason":reason,"fault":result.get("fault"),"retry_budget":task.get("retry_budget",0),"known_issues":result.get("known_issues") or []},
                 blocked_reason=reason,
                 finished_at=now_iso(),
                 known_issues=result.get("known_issues") or [],
             )
-            self._record_attempt(run, task_id, attempt_id, "BLOCKED", started_at, reason)
+            self._record_attempt(run, task_id, attempt_id, "BLOCKED", started_at, reason, fault=result.get("fault"))
             return
         if result.get("status") != "SUCCEEDED":
             self._fail_attempt(run, task, attempt_id, started_at, reason=result.get("error") or "execution_failed")
@@ -1049,11 +1058,13 @@ class TaskOrchestrator:
         record = self.store.get_task_state(run["run_id"], task_id)
         assert record is not None
         budget = int(task.get("retry_budget", 0) or 0)
+        from .exec_policy import classify
         retried = record["retry_count"]
         payload = {
             "reason": reason,
             "findings": findings,
             "retry_count": retried,
+            "fault": classify(reason,"dispatch",f"{run['run_id']}/{task_id}/{attempt_id}"),
             "retry_budget": budget,
         }
         if gate_ref is not None:
@@ -1129,8 +1140,10 @@ class TaskOrchestrator:
         started_at: str,
         reason: str | None,
         candidate_commit: str | None = None,
+        fault: dict | None = None,
     ) -> None:
         record = self.store.get_task_state(run["run_id"], task_id)
+        from .exec_policy import classify
         self.store.record_attempt(
             run["run_id"],
             task_id,
@@ -1141,6 +1154,8 @@ class TaskOrchestrator:
             finished_at=now_iso(),
             reason=reason,
             candidate_commit=candidate_commit,
+            result={"fault":fault or classify(reason,"dispatch",f"{run['run_id']}/{task_id}/{attempt_id}"),
+                    "retry_budget":self._task_map(self._plan_of(run))[task_id].get("retry_budget",0)} if reason else None,
         )
 
     # ---------- 单步 / 整体推进 ----------

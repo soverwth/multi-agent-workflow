@@ -156,10 +156,14 @@ class ModelFileRunner:
             return output
         except Exception as error:
             code, message = self._classify_error(error)
-            return self._result(
+            failure=self._result(
                 request, started_at, started, status="FAILED", artifacts=[],
                 test_results=test_results, code=code, message=message,
             )
+            # Only the transport knows whether the request was sent.
+            if getattr(error,"send_state",None) in ("unknown","unsent"):
+                failure["send_state"]=error.send_state
+            return failure
 
     @staticmethod
     def _system_prompt(request: dict[str, Any]) -> str:

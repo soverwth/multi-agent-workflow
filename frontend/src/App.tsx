@@ -1,3 +1,4 @@
+import {RepairPanel} from './RepairPanel'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityLog } from './components/ActivityLog';
 import { AgentExecutionView } from './components/AgentExecutionView';
@@ -114,7 +115,7 @@ function StatCard({ label, value, tone }: { label: string; value: number | strin
 }
 
 function App() {
-  const [source, setSource] = useState<DataSource>('simulation');
+  const [source, setSource] = useState<DataSource>(new URLSearchParams(location.search).has('repairs') ? 'real' : 'simulation');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
   // 默认停留在「编排与执行」：保留原有工作流监控、DAG 与调试入口。
@@ -219,13 +220,14 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
+    if (isReal) return;
     void import('./data/simulationRuns').then((data) => {
       if (!cancelled) setSimulationData(data);
     }).catch((error: unknown) => {
       if (!cancelled) setSimulationError(error instanceof Error ? error.message : String(error));
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [isReal]);
 
   useEffect(() => {
     void fetchLlmConfig(apiBase)
@@ -670,6 +672,7 @@ function App() {
         </div>
 
         <div className="header-right">
+          <RepairPanel />
           {isReal ? (
             <div className="header-inputs">
               <input
