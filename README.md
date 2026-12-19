@@ -49,10 +49,14 @@ python -m workflow_runtime pipeline --scenario success
 ## 文档
 
 - [项目需求规格](docs/PROJECT_REQUIREMENTS.md)
+- [项目流程设计](docs/PROJECT_WORKFLOW.md)
+- [任务目标与任务过程](docs/PROJECT_GOALS_AND_PROCESS.md)
+- [项目总览](docs/PROJECT_OVERVIEW.md)
 - [任务编排与规格契约](docs/TASK_ORCHESTRATION.md)
 - [集成运行与回归测试](docs/INTEGRATION.md)
 - [大模型 API 接入](docs/LLM_INTEGRATION.md)
 - [GitHub 协作与分支流程](docs/BRANCHING.md)
-- [课程作业与当前能力](docs/HOMEWORK_SCOPE.md)
+- [团队分工（历史快照）](docs/TEAM_DIVISION.md)
+- [课程作业与现状对照（2026-12-01 快照）](docs/HOMEWORK_SCOPE.md)
 - [案例成熟度与验收记录](docs/CASES.md)
 - [观测数据与回溯契约](docs/OBSERVATION.md)
