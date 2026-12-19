@@ -83,6 +83,9 @@ class ApplicationService:
         )
 
 
+B02HTTPServer = ThreadingHTTPServer
+
+
 class RequestHandler(BaseHTTPRequestHandler):
     service: ApplicationService
 
@@ -156,6 +159,22 @@ class RequestHandler(BaseHTTPRequestHandler):
             path = urlparse(self.path).path
             query = self._query()
             service = self.service
+            if path == "/api/repairs":
+                if (self.client_address[0] not in ("127.0.0.1","::1") or
+                        not re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d+)?",self.headers.get("Host","")) or
+                        self.headers.get("Sec-Fetch-Site","same-origin") not in ("same-origin","none") or
+                        (self.headers.get("Origin") and urlparse(self.headers["Origin"]).netloc!=self.headers.get("Host"))):
+                    self._json({"error":"local only"},403)
+                    return
+                from .repair_job import ROOT, RepairState
+                jobs=RepairState(ROOT).recent()
+                import time
+                for j in jobs:
+                    if j["status"]=="APPROVAL" and time.time()>=j.get("expires",j["deadline"]):
+                        j["decision"]="expired"
+                        j["status"]="BLOCKED"
+                self._json({"jobs":[{key:j.get(key) for key in ("id","status","round","project","deadline","events","operation","decision","expires","fault","binding")} for j in jobs]})
+                return
             if path == "/api/health":
                 self._json({"status": "ok", "block": "B02", "role": "WorkflowAgent", "controllers": ["discussion_controller", "task_orchestrator"], "websocket": "/ws/runs/{run_id}", "task_api": service.task_api.describe(), "llm": service.llm_client.config.public()})
                 return
@@ -290,6 +309,26 @@ class RequestHandler(BaseHTTPRequestHandler):
             path = urlparse(self.path).path
             payload = self._payload()
             controller = self.service.controller
+            if path=="/api/repairs/decision":
+                host=self.headers.get("Host","")
+                if (self.client_address[0]!="127.0.0.1" or not re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d+)?",host)
+                        or self.headers.get("Origin")!="http://"+host):
+                    self._json({"error":"local origin required"},403)
+                    return
+                from .repair_job import ROOT,RepairState,execute
+                if (set(payload)!={"id","operation","token","choice"} or not all(isinstance(v,str) and v for v in payload.values())
+                        or payload["choice"] not in ("approve","reject")):
+                    self._json({"error":"invalid decision"},400)
+                    return
+                try:
+                    job=RepairState(ROOT).read(payload["id"])
+                    if job["status"]!="APPROVAL" or job["operation"]!=payload["operation"]:
+                        raise PermissionError("stale")
+                    result=execute(Path(job["config_path"]),resume=job["id"],**{payload["choice"]:payload["token"]})
+                    self._json({"status":result["status"]})
+                except (ValueError,KeyError,OSError,RuntimeError):
+                    self._json({"error":"invalid, expired, rejected or busy"},409)
+                return
             if path == "/api/runs":
                 run = controller.create_run(
                     str(payload.get("idea") or ""),

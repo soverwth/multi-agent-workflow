@@ -1,0 +1,38 @@
+{
+  "project": "invoice",
+  "image": "sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400",
+  "editable": [
+    "app.js"
+  ],
+  "install": [
+    "npm",
+    "install",
+    "--offline",
+    "--no-audit",
+    "--ignore-scripts"
+  ],
+  "build": [
+    "node",
+    "--check",
+    "app.js"
+  ],
+  "start": [
+    "node",
+    "app.js"
+  ],
+  "health": [
+    "node",
+    "-e",
+    "fetch(\"http://127.0.0.1:8090/?v=20\").then(r=>r.text()).then(console.log)"
+  ],
+  "test": [
+    "node",
+    "--test"
+  ],
+  "accept": [
+    "node",
+    "-e",
+    "fetch(\"http://127.0.0.1:8090/?v=20\").then(r=>r.text()).then(console.log)"
+  ],
+  "expected": "24"
+}

@@ -77,7 +77,13 @@ def default_stack(
         gateway = TaskExecutionGateway(
             mode=execution_mode, scenario=scenario, runner_callable=runner_callable
         )
-        executor = gateway
+        def executor(request):
+            if execution_mode == "runner":
+                from .repair_binding import dispatch_registered
+                registered = dispatch_registered(request, llm_client)
+                if registered is not None:
+                    return registered
+            return gateway(request)
     except ModuleNotFoundError as error:
         if execution_mode == "runner":
             raise WorkflowError(
