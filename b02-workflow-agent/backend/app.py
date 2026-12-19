@@ -36,6 +36,7 @@ from .phase_bridge import apply_semantic_review
 from .specification_review import design_document, requirements_document
 from .llm import OpenAICompatibleClient
 from .prd import build_prd_document, export_prd
+from .prd_brief import brief_document
 from .store import BlackboardStore
 from .task_api import TaskApi
 from .websocket import WorkflowEventHub, WebSocketClient, serve_websocket, websocket_accept
@@ -356,6 +357,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         "run_id": run["run_id"],
                         "prd": prd,
                         "requirements": requirements_document(run, prd=prd),
+                        "brief": brief_document(prd, run["blackboard"]),
                         "design": design_document(spec) if spec else None,
                         "design_baseline": spec["baseline"] if spec else None,
                         "completion_check": service.controller.completion_check(run["run_id"]),
@@ -589,6 +591,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                 elif action == "export":
                     run = controller.get(run_id)
                     self._json(export_run(run, controller.replay(run_id), str(payload.get("format") or "json")))
+                    return
+                elif action == "export-discussion":
+                    archive = controller.discussion_archive(run_id, payload.get("revision"))
+                    self._json({"filename": f"{run_id}_r{archive['revision']}_discussion.json",
+                                "mime": "application/json;charset=utf-8",
+                                "content": json.dumps(archive, ensure_ascii=False, indent=2, sort_keys=True)})
                     return
                 elif action == "export-prd":
                     self._json(export_prd(controller.get(run_id), str(payload.get("format") or "markdown")))

@@ -1590,3 +1590,29 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
 .delivery-paths { margin-top: 12px; font-size: 12px; }
 .delivery-paths dt { color: var(--muted); }
 .delivery-paths dd code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 11.5px; color: var(--text-2); word-break: break-all; }
+
+/* Keep document controls usable when the repair entry shares the header. */
+.prd-notice button { flex: none; }
+.prd-side-panel .btn { margin: 6px 0; }
+.brand-mark { flex-shrink: 0; }
+.brand-text b { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 680px) {
+  .requirements-workspace button,
+  .requirements-workspace .text-link,
+  .requirements-workspace .btn,
+  .requirements-workspace .prd-tabs button,
+  .header-right > .btn { height: auto; min-height: 44px; white-space: normal; }
+  .requirements-workspace .prd-tabs button { padding: 4px 6px; flex: 1 1 0; }
+  .requirements-workspace .prd-tabs button span { display: block; margin: 2px 0 0; }
+  .prd-document-actions .btn { flex: 1 1 76px; padding-inline: 6px; }
+  .requirements-workspace .requirement-select-bar select { min-height: 44px; }
+}
+@media (max-width: 435px) {
+  .app-header { padding: 0 8px; gap: 6px; }
+  .app-header .brand { gap: 5px; }
+  .app-header .brand-text b { white-space: normal; line-height: 1.3; font-size: 12px; max-width: 72px; }
+  .header-right .source-switch button { padding-inline: 6px; }
+}
+@media (max-width: 346px) {
+  .app-header .brand-mark { display: none; }
+}

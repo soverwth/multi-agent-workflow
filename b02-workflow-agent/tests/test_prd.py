@@ -162,5 +162,46 @@ class PrdDocumentTests(unittest.TestCase):
         self.assertEqual(2, revised["blackboard"]["r1"]["revision"])
 
 
+    def test_compact_document_preserves_acceptance_and_deduplicates_constraints(self):
+        from backend.prd_brief import brief_document
+        run = self.completed_run()
+        document = build_prd_document(run)
+        for item in document["requirements"]:
+            item["constraints"] = ["公共隐私规则", "公共隐私规则"]
+        before = json.dumps(document)
+        brief = brief_document(document, run["blackboard"])
+        self.assertEqual(5, len(brief["sections"]))
+        self.assertEqual(1, brief["markdown"].count("公共隐私规则"))
+        self.assertNotIn("角色签核", brief["markdown"])
+        for item in document["requirements"]:
+            self.assertIn(item["req_id"], brief["markdown"])
+            for check in item["acceptance"]:
+                self.assertIn(check, brief["markdown"])
+        self.assertEqual(before, json.dumps(document))
+
+    def test_archive_remains_bound_to_old_version(self):
+        run = self.completed_run()
+        rid = run["run_id"]
+        run["blackboard"]["claims"].append({"api_key":"private-value", "content":"Bearer private-token"})
+        self.store.save(run)
+        before = self.controller.discussion_archive(rid, 1)
+        self.assertNotIn("private-", json.dumps(before))
+        payload = self.payload(run)
+        payload["overview"]["problem"] = "修订后的项目目标"
+        self.controller.update_prd(rid, payload)
+        reloaded = DiscussionController(BlackboardStore(self.store.data_dir))
+        self.assertEqual(before, reloaded.discussion_archive(rid, 1))
+        self.assertIn("修订后的项目目标", reloaded.discussion_archive(rid, 2)["brief"])
+        self.assertNotIn("修订后的项目目标", before["brief"])
+        stored = next(self.store.data_dir.glob("*.archive"))
+        self.assertIn(stored.name, self.store.history_filenames(rid))
+        self.assertEqual(len(self.store.list()), 1)
+        with self.assertRaises(WorkflowError):
+            reloaded.discussion_archive(rid, 3)
+        stored.write_text("{}")
+        with self.assertRaises(WorkflowError):
+            reloaded.discussion_archive(rid, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

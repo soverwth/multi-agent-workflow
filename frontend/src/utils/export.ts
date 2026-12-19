@@ -17,7 +17,7 @@ export interface ExportContext {
   executionMode?: TaskExecutionMode;
 }
 
-function download(filename: string, content: string, mime: string) {
+export function download(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

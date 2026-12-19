@@ -25,6 +25,7 @@ export interface RequirementItem {
 }
 
 export interface PrdVersion {
+  archive_sha256?: string;
   revision: number;
   r1_id?: string | null;
   parent_r1_id?: string | null;
@@ -109,6 +110,7 @@ export interface SpecificationReview {
   run_id: string;
   prd: PrdDocument;
   requirements: SpecificationDocument;
+  brief?: SpecificationDocument;
   design: SpecificationDocument | null;
   design_baseline: Record<string, unknown> | null;
   completion_check?: CompletionCheck | null;
@@ -677,6 +679,10 @@ export function updatePrdDocument(
 }
 
 /** 导出独立 PRD，不包含讨论事件、流程伪代码或执行日志。 */
+export function exportDiscussion(base: string, runId: string, revision: number): Promise<ExportArtifact> {
+  return postJson(baseOf(base)+'/api/runs/'+encodeURIComponent(runId)+'/export-discussion', { revision });
+}
+
 export function exportPrdDocument(
   baseUrl: string,
   runId: string,

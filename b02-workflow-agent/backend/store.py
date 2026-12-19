@@ -22,9 +22,11 @@ class BlackboardStore:
             raise WorkflowError("运行编号不合法。", 404)
         return self.data_dir / f"{run_id}.json"
 
-    def history_filenames(self, run_id: str) -> tuple[str, str]:
+    def history_filenames(self, run_id: str) -> tuple[str, ...]:
         path = self._path(run_id)
-        return path.name, path.with_suffix(".tmp").name
+        return (path.name, path.with_suffix(".tmp").name,
+                *(p.name for p in self.data_dir.glob(f"{run_id}.*.archive")
+                  if len(p.name) == len(run_id) + 73))
 
     def save(self, run: dict) -> None:
         with self._lock:

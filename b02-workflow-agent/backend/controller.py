@@ -2406,6 +2406,14 @@ class DiscussionController:
             raise WorkflowError(f"{field_name} 必须是文本或文本列表。")
         return specification_texts(value)
 
+    def discussion_archive(self, run_id, revision):
+        from .prd_brief import read_archive
+        if type(revision) is not int or revision < 0:
+            raise WorkflowError("请指定有效的需求文档版本。", 400)
+        with self._lock:
+            run = self.store.get(run_id)
+            return read_archive(self.store, run, revision, lambda: self.list_messages(run_id))
+
     def update_prd(self, run_id: str, payload: dict) -> dict:
         """用户编辑生成新 PRD 版本；expected_revision 防止静默覆盖他人的修改。"""
         with self._lock:
@@ -2479,6 +2487,8 @@ class DiscussionController:
             ):
                 history.append(before)
 
+            from .prd_brief import capture, freeze
+            prior_archive = capture(run, self.list_messages(run_id))
             edited_at = now_iso()
             decision_id = f"D{len(board.get('decisions') or []) + 1:03d}"
             note = str(payload.get("note") or "用户在 PRD 编辑器中保存").strip()[:500]
@@ -2593,6 +2603,8 @@ class DiscussionController:
             board.pop("design_refinement", None)
             board.pop("semantic_review", None)
             board.pop("semantic_risk_acceptance", None)
+            prior = next(v for v in history if v.get("revision") == current_revision and v.get("r1_id") == before["r1_id"])
+            prior["archive_sha256"] = freeze(self.store, prior_archive)
             history.append(prd_snapshot(run, note=note, edited_at=edited_at))
             self._record(run, "PRD_USER_EDITED", {
                 "from_revision": current_revision,

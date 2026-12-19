@@ -123,6 +123,15 @@ async function main() {
     check(!documentText.includes("{'title':"), '不再向普通读者展示 Python 字典原文');
     check(await evaluate(`document.querySelectorAll('.prd-requirement').length`) >= 5, '需求条目完整渲染');
     check(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), '桌面页面无横向溢出');
+    check(await clickText('.prd-document-actions button','下载精简版'), '下载精简版');
+    await sleep(800);
+    const brief = readFileSync(join(DOWNLOAD, RUN_ID+'_PRD_r'+prd.revision+'_brief.md'), 'utf8');
+    const review = await (await fetch(BASE+'/api/runs/'+RUN_ID+'/specification-review')).json();
+    check(brief === review.brief.markdown && !brief.includes('讨论决定与角色确认'), '精简版与页面数据一致');
+    check(await clickText('.prd-document-actions button','查看详版'), '保留完整文档');
+    await sleep(200);
+    check(await clickText('.prd-document-actions button','查看精简版'), '返回精简文档');
+    await sleep(200);
     const desktop = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, sessionId);
     await import('node:fs').then(({ writeFileSync }) => writeFileSync(join(OUTPUT, 'desktop.png'), Buffer.from(desktop.data, 'base64')));
 
@@ -154,24 +163,30 @@ async function main() {
     await evaluate(`(() => {
       const input = document.querySelector('#prd-problem');
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-      setter.call(input, input.value + ' 浏览器验收修订。');
+      setter.call(input, input.value.replaceAll(' 浏览器验收修订。', '').replaceAll(' 交换双方应能通过校内账号确认进度。', '') + ' 交换双方应能通过校内账号确认进度。申请记录仅双方可见。');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await sleep(150);
     check(await clickText('.prd-editor-toolbar button', '保存为新版本'), '保存用户修订');
     await sleep(2500);
     check(await evaluate(`document.body.innerText.includes('修改已保存为 r${nextVersion}')`), `页面确认已生成 r${nextVersion}`);
-    check(await evaluate(`document.body.innerText.includes('浏览器验收修订。')`), '修订内容重新渲染');
+    check(await evaluate(`document.body.innerText.includes('申请记录仅双方可见。')`), '修订内容重新渲染');
     check(await evaluate(`document.querySelectorAll('.prd-versions > ol > li').length`) === prd.versions.length + 1, '版本记录保留旧快照并追加新版本');
 
     await evaluate(`window.scrollTo(0, 0); document.querySelector('.stage-panel')?.scrollTo(0, 0)`);
+    check(await clickText('.prd-versions button', '下载 r'+prd.revision+' 讨论归档'), '下载编辑前的讨论归档');
+    await sleep(800);
+    const archive = JSON.parse(readFileSync(join(DOWNLOAD,RUN_ID+'_r'+prd.revision+'_discussion.json'), 'utf8'));
+    check(archive.brief===brief && archive.r1_sha256===prd.sha256, '归档保留原版正文与哈希');
+    check(await clickText('.prd-document-actions button','查看详版'), '下载前切换至完整文档');
+    await sleep(200);
     check(await clickText('.prd-document-actions button', '下载文档'), '点击下载独立需求文档');
     await sleep(1500);
     const downloaded = readdirSync(DOWNLOAD).includes(filename);
     check(downloaded, `浏览器实际下载 r${nextVersion} Markdown 文件`);
     if (downloaded) {
       const markdown = readFileSync(join(DOWNLOAD, filename), 'utf8');
-      check(markdown.includes('浏览器验收修订。'), '下载文件包含刚才保存的修改');
+      check(markdown.includes('申请记录仅双方可见。'), '下载文件包含刚才保存的修改');
       check(!markdown.includes('控制伪代码') && !markdown.includes('控制事件回放'), '下载文件不包含流程伪代码或事件日志');
     }
 
@@ -190,6 +205,12 @@ async function main() {
 
     check(cdp.errors.length === 0, `浏览器无脚本或 console 错误${cdp.errors.length ? `：${cdp.errors.join('；')}` : ''}`);
     check(cdp.badResponses.length === 0, `浏览器无 HTTP 4xx/5xx${cdp.badResponses.length ? `：${cdp.badResponses.join('；')}` : ''}`);
+    await cdp.send('Page.navigate', { url: BASE+'/?prd='+RUN_ID }, sessionId);
+    await sleep(1800);
+    check(await evaluate("document.querySelector('.prd-document')?.innerText.includes('校园二手教材交换平台')"), '精简需求直达链接打开正确项目');
+    await cdp.send('Page.navigate', { url: BASE+'/?repairs' }, sessionId);
+    await sleep(1500);
+    check(await evaluate("document.querySelector('dialog[open]')?.innerText.includes('项目修复记录')"), '修复记录直达链接');
     console.log(`Network requests: ${cdp.requests}`);
     cdp.socket.close();
   } finally {

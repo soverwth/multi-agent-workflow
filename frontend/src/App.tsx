@@ -148,11 +148,15 @@ function App() {
     const value = new URLSearchParams(location.search).get('review') || '';
     return /^TASK-RUN-[A-Z0-9-]+$/.test(value) ? value : '';
   });
-  const [source, setSource] = useState<DataSource>(reviewLink || new URLSearchParams(location.search).has('repairs') ? 'real' : 'simulation');
+  const [prdLink] = useState(() => {
+    const value = new URLSearchParams(location.search).get('prd') || '';
+    return /^RUN-[A-Z0-9-]+$/.test(value) ? value : null;
+  });
+  const [source, setSource] = useState<DataSource>(reviewLink || prdLink || new URLSearchParams(location.search).has('repairs') ? 'real' : 'simulation');
   const [feedbackTarget, setFeedbackTarget] = useState<{run:string; task:string}>();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
-  const [stage, setStage] = useState<StageKey>(reviewLink ? 'delivery' : 'overview');
+  const [stage, setStage] = useState<StageKey>(reviewLink ? 'delivery' : prdLink ? 'requirements' : 'overview');
   const [archivedProject, setArchivedProject] = useState<ArchivedRun | null>(null);
   const archiveStage = archivedProject && stage !== 'history' ? stage : null;
   const localStage = archiveStage ? null : stage;
@@ -201,7 +205,7 @@ function App() {
   const [discussionBusy, setDiscussionBusy] = useState(false);
   const [autoRun, setAutoRun] = useState<{ id: string; base: string } | null>(null);
   const advancing = useRef(false);
-  const [selectedDiscussionId, setDiscussionRunId] = useState<string | null>(null);
+  const [selectedDiscussionId, setDiscussionRunId] = useState<string | null>(prdLink);
   const [discussionView, setDiscussionView] = useState<'live' | 'history'>('live');
   const [discussionReadError, setDiscussionReadError] = useState<{ runId: string; message: string } | null>(null);
   const [discussionMessageError, setDiscussionMessageError] = useState<{ runId: string; message: string } | null>(null);

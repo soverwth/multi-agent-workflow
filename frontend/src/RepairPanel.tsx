@@ -11,10 +11,8 @@ export function RepairPanel() {
   const [jobs,setJobs]=useState<Job[]>([])
   const [error,setError]=useState('')
   useEffect(()=>{
-    if(new URLSearchParams(window.location.search).has('repairs')){
-      dialog.current?.showModal()
-    }
-  },[])
+    if(open && !dialog.current?.open) dialog.current?.showModal()
+  },[open])
   useEffect(()=>{
     if(!open) return
     const controller=new AbortController()
@@ -31,8 +29,8 @@ export function RepairPanel() {
     return ()=>{clearInterval(t);controller.abort()}
   },[open,selected])
   return <>
-    <button type="button" className="btn sm" onClick={()=>{dialog.current?.showModal();setOpen(true)}}>修复记录</button>
-    <dialog ref={dialog} onClose={()=>setOpen(false)} style={{textAlign:'left',whiteSpace:'normal',overflowWrap:'anywhere',fontSize:14,margin:'auto',width:'min(900px,94vw)',height:'80vh',border:'1px solid #abc',borderRadius:14,padding:24,overflow:'auto',color:'#173834'}}>
+    <button type="button" className="btn sm" onClick={()=>setOpen(true)}>修复记录</button>
+    {open && <dialog ref={dialog} aria-label="项目修复记录" onClose={()=>setOpen(false)} style={{textAlign:'left',whiteSpace:'normal',overflowWrap:'anywhere',fontSize:14,margin:'auto',width:'min(900px,94vw)',height:'80vh',border:'1px solid #abc',borderRadius:14,padding:24,overflow:'auto',color:'#173834'}}>
       <button style={{float:'right'}} onClick={()=>dialog.current?.close()}>关闭</button>
       <h2>项目修复记录</h2>
       <p>{error || (jobs.length?(selected?'当前节点的修复记录':'最近 15 次任务')+' · 每 3 秒刷新':'暂无修复记录。仅绑定本地修复配置的真实任务会在这里生成记录。')}</p>
@@ -56,6 +54,6 @@ export function RepairPanel() {
           <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{[e.version,e.plan,e.diff,e.log,e.expected].filter(Boolean).join('\n')}</pre>
         </details>)}
       </details>)}
-    </dialog>
+    </dialog>}
   </>
 }

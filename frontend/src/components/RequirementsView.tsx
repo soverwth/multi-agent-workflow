@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   acceptSemanticRisks,
+  exportDiscussion,
   getDiscussionRun,
   getInterventionLog,
   getSpecificationReview,
@@ -21,7 +22,7 @@ import {
   narrativeForDiscussionStatus,
 } from '../constants/naturalLanguage';
 import type { DataSource } from '../types/task';
-import { downloadSpecification } from '../utils/export';
+import { download, downloadSpecification } from '../utils/export';
 import { SpecificationBlocks, SpecificationDocumentView } from './SpecificationDocumentView';
 
 /** 异议状态的中文文案；``deferred`` 是有条件收敛时带条件放行、待验证的异议。 */
@@ -290,6 +291,7 @@ export function RequirementsView({
   const [loadedPrd, setPrd] = useState<PrdDocument | null>(null);
   const [loadedReview, setReview] = useState<SpecificationReview | null>(null);
   const [visualization, setVisualization] = useState<VisualizationData | null>(null);
+  const [compact, setCompact] = useState(true);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('document');
   const [reviewing, setReviewing] = useState<'refine' | 'review' | null>(null);
   const [error, setError] = useState('');
@@ -375,7 +377,17 @@ export function RequirementsView({
   const remainingRiskIds = completion?.semantic_review?.remaining_risk_ids
     ?? semanticRiskIds.filter((id) => !acceptedRiskIds.has(id));
   const semanticPending = Boolean(semanticReview && semanticStatus !== 'PASSED' && semanticStatus !== 'pass');
-  const requirementSections = new Map(specification?.requirements.sections
+  const brief = compact ? specification?.brief : undefined;
+  const shown = brief ?? specification?.requirements;
+  const saveArchive = async (revision:number) => {
+    try {
+      const file = await exportDiscussion(apiBase, selectedRunId, revision);
+      download(file.filename, file.content, file.mime);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '下载讨论归档失败');
+    }
+  };
+  const requirementSections = new Map(shown?.sections
     .flatMap((section) => section.sections)
     .filter((section) => section.requirement_id)
     .map((section) => [section.requirement_id, section.blocks]));
@@ -596,23 +608,24 @@ export function RequirementsView({
                 <header className="prd-document-header">
                   <div>
                     <h3>{prd.title}</h3>
-                    <p>{prd.overview.problem || '尚未形成问题定义，可在编辑模式中补充。'}</p>
+                    <p>{brief?.summary || prd.overview.problem || '尚未形成问题定义，可在编辑模式中补充。'}</p>
                   </div>
                   {!editor && (
                     <div className="prd-document-actions">
+                      {specification?.brief && <button type="button" className="btn" onClick={() => setCompact(!compact)}>{compact ? '查看详版' : '查看精简版'}</button>}
                       <button type="button" className="btn" onClick={() => { setEditor(editorFromPrd(prd)); setNotice(''); }}>编辑文档</button>
                       <button type="button" className="btn primary" disabled={!specification} aria-label="下载需求规格 Markdown"
-                        onClick={() => specification && downloadSpecification(specification.requirements.filename, specification.requirements.markdown)}>下载文档</button>
+                        onClick={() => shown && downloadSpecification(shown.filename, shown.markdown)}>{brief ? '下载精简版' : '下载文档'}</button>
                     </div>
                   )}
                 </header>
 
-                <div className="prd-meta-strip">
+                {(!brief || editor) && <div className="prd-meta-strip">
                   <span>版本 <strong>r{prd.revision}</strong></span>
                   <span>来源 <strong>{sourceLabel(prd.generation_source)}</strong></span>
                   <span>需求 <strong>{prd.requirements.length} 项</strong></span>
                   {prd.r1_id && <span>需求定稿 <strong>已生成</strong></span>}
-                </div>
+                </div>}
 
                 {editor ? (
                   <div className="prd-editor">
@@ -672,17 +685,17 @@ export function RequirementsView({
                   </div>
                 ) : (
                   <>
-                    {specification?.requirements.sections.slice(0, 2).map((section) => (
+                    {shown?.sections.slice(0, 2).map((section) => (
                       <section className="prd-doc-section" key={section.title}>
                         <h4>{section.title}</h4>
                         <SpecificationBlocks blocks={section.blocks} />
                       </section>
                     ))}
 
-                    <section className="prd-doc-section">
+                    {!brief && <section className="prd-doc-section">
                       <div className="prd-section-heading"><div><h4>产品方案</h4><p>范围、流程、风险与验证方式。</p></div></div>
                       <ProposalView proposal={prd.proposal} />
-                    </section>
+                    </section>}
 
                     <section className="prd-doc-section prd-requirements-section">
                       <div className="prd-section-heading"><div><h4>功能需求</h4><p>搜索关键词，或按优先级查看；点击需求可展开或收起。</p></div><span className="badge neutral">{filteredRequirements.length} / {prd.requirements.length} 项</span></div>
@@ -708,10 +721,13 @@ export function RequirementsView({
                       {!filteredRequirements.length && <div className="empty-state"><p>没有符合当前条件的需求。</p><button type="button" className="text-link" onClick={() => { setQuery(''); setPriority('all'); }}>清除筛选</button></div>}
                     </section>
 
-                    <section className="prd-doc-section">
+                    {brief ? brief.sections.slice(3).map(section =>
+                      <section className="prd-doc-section" key={section.title}>
+                        <h4>{section.title}</h4><SpecificationBlocks blocks={section.blocks} />
+                      </section>) : <section className="prd-doc-section">
                       <h4>开放问题</h4>
                       {prd.open_questions.length ? <ul className="prd-open-questions">{prd.open_questions.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>暂无开放问题。</p>}
-                    </section>
+                    </section>}
                   </>
                 )}
               </main>
@@ -719,6 +735,7 @@ export function RequirementsView({
               <aside className="prd-side-panel" aria-label="文档信息与版本记录">
                 <section>
                   <h3>阅读指南</h3>
+                  <button className="btn sm" onClick={() => void saveArchive(prd.revision)}>下载本版讨论记录</button>
                   <p>优先检查 P0 需求和验收条件。开放问题没有答案时，不应急着进入开发。</p>
                 </section>
                 <section>
@@ -727,7 +744,10 @@ export function RequirementsView({
                 </section>
                 <details className="prd-versions" open={prd.versions.length > 1}>
                   <summary>版本记录 <span>{prd.versions.length}</span></summary>
-                  <ol>{prd.versions.map((version, index) => <li key={`${version.revision}-${version.r1_id || index}`}><div><strong>r{version.revision}</strong><span className={index === 0 ? 'current-version' : ''}>{index === 0 ? '当前' : '历史'}</span></div><p>{version.note || '版本快照'}</p><small>{sourceLabel(version.generation_source)} · {version.edited_at || '时间未记录'}</small>{version.r1_id && <code>{version.r1_id}</code>}</li>)}</ol>
+                  <ol>{prd.versions.map((version, index) => <li key={`${version.revision}-${version.r1_id || index}`}><div><strong>r{version.revision}</strong><span className={index === 0 ? 'current-version' : ''}>{index === 0 ? '当前' : '历史'}</span></div><p>{version.note || '版本快照'}</p><small>{sourceLabel(version.generation_source)} · {version.edited_at || '时间未记录'}</small>{version.r1_id && <code>{version.r1_id}</code>}
+                    {index > 0 && (version.archive_sha256
+                      ? <button className="btn sm" onClick={() => void saveArchive(version.revision)}>下载 r{version.revision} 讨论归档</button>
+                      : <small>历史版本未保存讨论归档</small>)}</li>)}</ol>
                 </details>
               </aside>
             </div>

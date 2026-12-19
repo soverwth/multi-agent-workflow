@@ -1,5 +1,7 @@
 # 本地联调副本
 
+[本轮预优化及验证记录](docs/PREVIEW_INTEGRATION.md) · [精简需求演示](http://127.0.0.1:7210/?prd=RUN-9FF7CDBAD1) · [修复记录](http://127.0.0.1:7210/?repairs)
+
 2026-12-18 · [打开工作台](http://127.0.0.1:7210/) · 分支 `codex/local-preview`
 
 本目录有独立 Git 仓库，不配置远程推送地址。原工作台仍用 7100。副本在原仓库忽略的 `work/` 下，清理该目录前请保存此副本。副本未复制原项目密钥、任务库、模型调用历史和真实 EXE 运行目录。
@@ -24,9 +26,9 @@
 | feat/discussion-cap-and-issues | `1d3960f` | 预算、问题清单、开发检查，合并点 a4ee8c3 |
 | feature/delivery-stage | `0859b1e` | 前后端项目、源码包、发布与进程管理，合并点 d3de2c2 |
 
-后续在副本内用 `git fetch --no-tags https://github.com/soverwth/multi-agent-workflow.git refs/heads/<组员分支名>` 读取更新。一次处理一个分支，用 `git log --oneline HEAD..FETCH_HEAD` 和 `git diff --stat HEAD...FETCH_HEAD` 复核新增内容。两条分支历史均已保留，正常追加提交可以增量合并。如果组员重写历史，先比对实际内容。EXEC、PRD 分工完成后再验证执行修复、确认门和精简文档。
+后续在副本内用 `git fetch --no-tags https://github.com/soverwth/multi-agent-workflow.git refs/heads/<组员分支名>` 读取更新。一次处理一个分支，用 `git log --oneline HEAD..FETCH_HEAD` 和 `git diff --stat HEAD...FETCH_HEAD` 复核新增内容。两条分支历史均已保留，正常追加提交可以增量合并。如果组员重写历史，先比对实际内容。已接入的执行和交付提交见上方本轮记录。
 
-## 本轮验证
+## 首次联调验证（历史结果）
 
 | 目录 | 命令 | 结果 |
 |---|---|---|
