@@ -8,6 +8,7 @@ export function RepairPanel() {
   const selected = new URLSearchParams(location.search).get('repairs') || ''
   const dialog=useRef<HTMLDialogElement>(null)
   const [open,setOpen]=useState(()=>new URLSearchParams(window.location.search).has('repairs'))
+  const [engine,setEngine]=useState('')
   const [jobs,setJobs]=useState<Job[]>([])
   const [error,setError]=useState('')
   useEffect(()=>{
@@ -20,7 +21,9 @@ export function RepairPanel() {
       try {
         const r=await fetch('/api/repairs'+(selected?'?id='+encodeURIComponent(selected):''),{signal:controller.signal,cache:'no-store'})
         if(!r.ok) throw Error(String(r.status))
-        setJobs((await r.json()).jobs)
+        const data=await r.json()
+        setEngine(data.docker_at_start || '')
+        setJobs(data.jobs)
         setError('')
       } catch(e){if(!controller.signal.aborted)setError(String(e))}
     }
@@ -33,6 +36,7 @@ export function RepairPanel() {
     {open && <dialog ref={dialog} aria-label="项目修复记录" onClose={()=>setOpen(false)} style={{textAlign:'left',whiteSpace:'normal',overflowWrap:'anywhere',fontSize:14,margin:'auto',width:'min(900px,94vw)',height:'80vh',border:'1px solid #abc',borderRadius:14,padding:24,overflow:'auto',color:'#173834'}}>
       <button style={{float:'right'}} onClick={()=>dialog.current?.close()}>关闭</button>
       <h2>项目修复记录</h2>
+      {engine && <p>本次启动已连接 Docker · {engine} · 修复容器禁用外部网络</p>}
       <p>{error || (jobs.length?(selected?'当前节点的修复记录':'最近 15 次任务')+' · 每 3 秒刷新':'暂无修复记录。仅绑定本地修复配置的真实任务会在这里生成记录。')}</p>
       {jobs.map(j=><details key={j.id} open={selected===j.id} style={{padding:'16px 0',borderBottom:'1px solid #dae7e4'}}>
         <summary style={{cursor:'pointer'}}>{j.project} · {labels[j.status]??j.status} · 修复 {j.round}/{j.max_rounds??3}</summary>

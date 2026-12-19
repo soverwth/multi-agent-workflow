@@ -14,6 +14,7 @@ def create(name, source, **options):
     target=root/(name+"-"+uuid.uuid4().hex[:8])
     target.mkdir()
     profile=json.loads((root/"temperature.json").read_bytes())
+    profile["image"] = os.environ.get("B06_DOCKER_IMAGE") or profile["image"]
     profile.update(project=target.name,**options)
     cfg=target.with_suffix(".json")
     cfg.write_text(json.dumps(profile,indent=2))

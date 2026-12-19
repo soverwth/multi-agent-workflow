@@ -1,5 +1,7 @@
 # 本地联调副本
 
+[Docker 环境和已跑通的自动修复验收](docs/DOCKER_7210.md) · [查看真实验收](http://127.0.0.1:7210/?review=TASK-RUN-29A6348D&check=3)
+
 [本轮预优化及验证记录](docs/PREVIEW_INTEGRATION.md) · [精简需求演示](http://127.0.0.1:7210/?prd=RUN-9FF7CDBAD1) · [修复记录](http://127.0.0.1:7210/?repairs)
 
 2026-12-18 · [打开工作台](http://127.0.0.1:7210/) · 分支 `codex/local-preview`

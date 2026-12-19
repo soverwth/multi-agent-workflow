@@ -216,6 +216,7 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
       </>}
       {tab===3 && <>
         <div className="dr-row">
+          {s.repairs?.map(r => <a className="btn" key={r.job} href={'/?repairs='+r.job} target="_blank" rel="noreferrer">{r.task} 修复差异与复测</a>)}
           <button className="primary" onClick={()=>download(s,false)}>下载验收报告</button>
           <button onClick={()=>download(s,true)}>导出 JSON</button>
         </div>

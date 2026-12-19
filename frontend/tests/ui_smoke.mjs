@@ -177,6 +177,13 @@ async function main() {
 
   try {
     const cdp = await connect();
+    const dockerDemo = process.argv.indexOf('--docker-acceptance');
+    if (dockerDemo !== -1) {
+      const { verifyDockerDelivery } = await import('./ui_docker_delivery.mjs');
+      await verifyDockerDelivery({base:BASE, cdp, openPage, sleep}, process.argv[dockerDemo+1]);
+      cdp.socket.close();
+      return;
+    }
     const demoIndex = process.argv.indexOf('--review-demo');
     if (demoIndex !== -1) {
       const { verifyReviewDemo } = await import('./ui_review_demo.mjs');

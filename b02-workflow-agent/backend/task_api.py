@@ -100,7 +100,7 @@ def default_stack(
                 if runner_gateway is None:
                     raise WorkflowError("真实执行器不可用。", 503)
                 from .repair_binding import dispatch_registered
-                registered = dispatch_registered(request, llm_client)
+                registered = dispatch_registered(request, llm_client, delivery_root=delivery_path)
                 if registered is not None:
                     return registered
                 return runner_gateway(request)

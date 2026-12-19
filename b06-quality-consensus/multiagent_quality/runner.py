@@ -27,7 +27,7 @@ def run_case(command, *, cwd, log_file, timeout_seconds, max_output_bytes=104857
     if argv[0]==sys.executable:
         argv[0]="python"
     name="b06-"+uuid4().hex
-    args=["run","--rm","-i","--name",name,"--pull=never","--network=none","--read-only",
+    args=["create","-i","--name",name,"--pull=never","--network=none","--read-only",
           "--cap-drop=ALL","--security-opt=no-new-privileges","--user=10001:10001",
           "--pids-limit=64","--memory=512m","--cpus=1","--tmpfs=/tmp:rw,nosuid,nodev,size=64m",
           "--tmpfs=/job:rw,exec,nosuid,nodev,size=128m,mode=1777","-w","/job","-e","HOME=/tmp"]
@@ -38,11 +38,18 @@ def run_case(command, *, cwd, log_file, timeout_seconds, max_output_bytes=104857
     args.extend(["--entrypoint","/bin/sh",image,"-ec",'tar -xf -; exec "$@"',"case",*argv])
     started=time.monotonic()
     try:
-        rc,log=docker(args,min(120,timeout_seconds),pack(files))
+        # Keep daemon setup warnings separate from the command's actual test output.
+        rc, log = docker(args, min(30, timeout_seconds))
+        if rc == 0:
+            remaining = min(120, timeout_seconds) - (time.monotonic() - started)
+            rc, log = (docker(["start", "-ai", name], remaining, pack(files))
+                       if remaining > 0 else (None, ""))
+        elif rc is not None:
+            raise ContractError("Docker create failed: " + log[:300])
     finally:
-        # A timed-out docker client does not stop its container.
-        if 'rc' not in locals() or rc is None:
-            docker(["rm","-f",name],10)
+        cleanup, detail = docker(["rm", "-f", name], 10)
+        if cleanup != 0 and "No such container" not in detail:
+            raise ContractError("Docker cleanup failed: " + detail[:300])
     if rc==125:
         Path(log_file).write_text(log,encoding="utf8")
         raise ContractError("Docker unavailable: "+log[:300])

@@ -321,6 +321,8 @@ class DeliveryReview:
                  "revision": digest([version, history[-1]["event_id"] if history else ""]),
                  "checkpoints": [{"index": i, "version": p["version"], "result": p["result"]}
                                  for i, p in enumerate(checkpoints)]}
+        state["repairs"] = [{"task": t["task_id"], "job": a["repair_job"]} for t in run["tasks"]
+                            for a in t["attempts"] if re.fullmatch("[a-f0-9]{32}", str(a.get("repair_job") or ""))]
         state["comparisons"] = [comparison(p, state) for p in ([previous] if previous else []) + checkpoints]
         return state
 

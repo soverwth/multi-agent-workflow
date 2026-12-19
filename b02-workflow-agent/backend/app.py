@@ -298,7 +298,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     if j["status"]=="APPROVAL" and time.time()>=j.get("expires",j["deadline"]):
                         j["decision"]="expired"
                         j["status"]="BLOCKED"
-                self._json({"jobs":[{key:j.get(key) for key in ("id","status","round","max_rounds","project","deadline","events","operation","decision","expires","fault","binding")} for j in jobs]})
+                self._json({"docker_at_start": os.environ.get("PREVIEW_DOCKER_VERSION"), "jobs":[{key:j.get(key) for key in ("id","status","round","max_rounds","project","deadline","events","operation","decision","expires","fault","binding")} for j in jobs]})
                 return
             if path in ("/api/health", "/health"):
                 self._json(self._health_payload())

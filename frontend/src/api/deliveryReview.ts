@@ -16,6 +16,7 @@ export type DeliveryState = {
   requirements: RequirementCheck[]; issues: Issue[]; files: Record<string,string>;
   parent?: string; children: string[];
   holds?: string[];
+  repairs?: {task:string; job:string}[];
   faults?: {task:string;attempt:number;code:string;action:string;job?:string}[];
   comparisons: {
     run_id: string; version: string; regressions: string[]; retest: string[];
@@ -25,7 +26,7 @@ export type DeliveryState = {
   timeline: {time:string; action:string; ref?:string; verdict?:string; evidence?:string; version?:string}[];
 };
 export const statusText: Record<string,string> = {
-  failed:'验收有问题', pending:'待验证', reviewed:'人工复核通过', simulation:'模拟演练通过',
+  failed:'验收有问题', pending:'待验证', reviewed:'复测通过', simulation:'模拟演练通过',
   pass:'通过', fail:'未通过', mock:'模拟运行', runner:'真实执行', mixed:'混合运行',
   ui:'界面问题', behavior:'功能错误', quality:'测试遗漏', requirement:'需求变更', permission:'权限与环境',
   feedback:'记录问题', review:'行为复测', rule:'新增页面检查', checkpoint:'保存对照版本',
@@ -73,6 +74,7 @@ export function acceptanceMarkdown(s:DeliveryState) {
   }
   lines.push('', '## 任务与质量门');
   for (const t of s.tasks) lines.push('- '+t.id+' '+txt(t.goal)+' · '+t.state+' · '+(t.reused?'沿用原运行证据':'尝试 '+t.attempt+' 次')+' · '+(t.gate||'无新结论')+(t.signed?'，签名已验证':''));
+  for (const repair of s.repairs || []) lines.push('修复记录 '+txt(repair.task)+' · '+txt(repair.job));
   if (s.faults?.length) {
     lines.push('## 故障与修复记录', ...s.faults.map(f =>
       '- '+txt(f.task)+' 第 '+f.attempt+' 次 · '+txt(f.code)+' · '+txt(f.action)+(f.job?' · 修复编号 '+txt(f.job):'')));
