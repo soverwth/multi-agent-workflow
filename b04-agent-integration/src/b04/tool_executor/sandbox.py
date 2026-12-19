@@ -27,10 +27,10 @@ s=json.loads(base64.b64decode(sys.argv[1]));ctl='/b04-control'
 for rel in s['write_paths']:
     src='/b04-input/'+rel;dst='/workspace/'+rel
     if os.path.isdir(src):shutil.copytree(src,dst,dirs_exist_ok=True)
-    for parent,dirs,files in os.walk(dst):
-        os.chown(parent,1000,1000);os.chmod(parent,0o700)
-        for name in files:os.chown(parent+'/'+name,1000,1000);os.chmod(parent+'/'+name,0o600)
-os.chown('/tmp',1000,1000);os.chmod('/tmp',0o700)
+    for parent,dirs,files in os.walk(dst,topdown=False):
+        for name in files:os.chmod(parent+'/'+name,0o600);os.chown(parent+'/'+name,1000,1000)
+        os.chmod(parent,0o700);os.chown(parent,1000,1000)
+os.chmod('/tmp',0o700);os.chown('/tmp',1000,1000)
 def lower():os.setgroups([]);os.setgid(1000);os.setuid(1000)
 p=subprocess.Popen(s['argv'],cwd='/workspace',env=s['environment'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,preexec_fn=lower,start_new_session=True)
 truncated={'stdout':False,'stderr':False};limit_hit=threading.Event()
@@ -195,7 +195,10 @@ class DockerUnit:
         return files
 
     def _copy(self,path,limit,max_files=1000):
-        body=self.backend._run(['cp',self.unit_ref+':'+path,'-'],limit=limit+max_files*2048+32768)
+        # Docker Desktop cp can miss tmpfs mounts. Read the live mount namespace.
+        target=PurePosixPath(path)
+        uid='0:0' if target.parent==PurePosixPath('/b04-control') else '1000:1000'
+        body=self.backend._run(['exec','--user',uid,self.unit_ref,'/bin/tar','-C',str(target.parent),'-cf','-','--',target.name],limit=limit+max_files*2048+32768)
         return self._tar(body,limit,max_files)
 
     def poll(self):

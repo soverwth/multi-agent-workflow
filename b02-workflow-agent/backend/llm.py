@@ -301,12 +301,16 @@ class OpenAICompatibleClient:
                 detail = error.read().decode("utf-8", errors="replace")[:500]
                 raise AgentExecutionError(f"大模型 API 返回 HTTP {error.code}: {detail}") from error
             except DeadlineExceeded as error:
-                raise AgentExecutionError(
+                fault = AgentExecutionError(
                     f"大模型 API 超过 {self.config.timeout_seconds:.0f} 秒未完成。"
                     "思考模型可在模型设置里把超时调大，或改用更快的模型。"
-                ) from error
+                )
+                fault.send_state = "unknown"
+                raise fault from error
             except (URLError, TimeoutError, OSError) as error:
-                raise AgentExecutionError(f"大模型 API 连接失败: {error}") from error
+                fault=AgentExecutionError(f"大模型 API 连接失败: {error}")
+                fault.send_state="unsent" if isinstance(getattr(error,"reason",error),ConnectionRefusedError) else "unknown"
+                raise fault from error
             except json.JSONDecodeError as error:
                 raise AgentExecutionError("大模型 API 返回的不是合法 JSON。") from error
 

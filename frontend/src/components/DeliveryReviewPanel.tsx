@@ -79,7 +79,7 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
         <>
           <div className="dr-row">
             <button type="button" disabled={busy} onClick={()=>void act('impact',{ref:i.id})}>分析返工范围</button>
-            {!s?.can_fork && <span>请先暂停并等待已派发节点收尾，再刷新。</span>}
+            {!s?.can_fork && <span>{s?.holds?.length ? '先在原运行核对调用或修复授权 · '+ids(s.holds) : '请先暂停并等待已派发节点收尾，再刷新。'}</span>}
           </div>
           {plan && <div className="dr-inset">
             <strong>重跑 {plan.redo.length} 个节点，复用 {plan.reuse.length} 个</strong>

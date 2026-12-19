@@ -41,6 +41,13 @@ describe('二阶段执行过程', () => {
     expect(tasks[0].can_recover).toBe(false);
   });
 
+  it('结果未知时优先核对调用，不引导重复执行', () => {
+    const task = mapSnapshotTask({state:'BLOCKED', blocked_reason:'MODEL_API_TIMEOUT',
+      attempts:[{attempt_id:1, state:'BLOCKED', fault:{code:'RESULT_UNKNOWN',action:'reconcile'}}]});
+    expect(issueAdvice(task).stage).toBe('observation');
+    expect(task.can_recover).toBe(false);
+  });
+
   it.each([
     ['MODEL_TRUNCATED: length', 'overview'], ['MODEL_API_TIMEOUT: slow', 'overview'],
     ['MODEL_OUTPUT_INVALID: 大模型 API 返回 HTTP 429: busy', 'overview'],

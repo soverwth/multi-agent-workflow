@@ -275,6 +275,30 @@ class RequestHandler(BaseHTTPRequestHandler):
             path = urlparse(self.path).path
             query = self._query()
             service = self.service
+            if path == "/api/repairs":
+                if (self.client_address[0] not in ("127.0.0.1","::1") or
+                        not re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d+)?",self.headers.get("Host","")) or
+                        self.headers.get("Sec-Fetch-Site","same-origin") not in ("same-origin","none") or
+                        (self.headers.get("Origin") and urlparse(self.headers["Origin"]).netloc!=self.headers.get("Host"))):
+                    self._json({"error":"local only"},403)
+                    return
+                from .repair_job import ROOT, RepairState
+                store = RepairState(ROOT)
+                job_id = query.get("id", [""])[0]
+                if job_id and not re.fullmatch("[a-f0-9]{32}", job_id):
+                    self._json({"error": "无效的修复编号"}, 400)
+                    return
+                try:
+                    jobs = [store.read(job_id)] if job_id else store.recent()
+                except KeyError:
+                    self._json({"error": "找不到修复记录"}, 404)
+                    return
+                for j in jobs:
+                    if j["status"]=="APPROVAL" and time.time()>=j.get("expires",j["deadline"]):
+                        j["decision"]="expired"
+                        j["status"]="BLOCKED"
+                self._json({"jobs":[{key:j.get(key) for key in ("id","status","round","max_rounds","project","deadline","events","operation","decision","expires","fault","binding")} for j in jobs]})
+                return
             if path in ("/api/health", "/health"):
                 self._json(self._health_payload())
                 return
@@ -462,6 +486,26 @@ class RequestHandler(BaseHTTPRequestHandler):
             controller = self.service.controller
             if path == "/api/history/delete":
                 self._json(self.service.delete_history(payload.get("entries")))
+                return
+            if path=="/api/repairs/decision":
+                host=self.headers.get("Host","")
+                if (self.client_address[0]!="127.0.0.1" or not re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d+)?",host)
+                        or self.headers.get("Origin")!="http://"+host):
+                    self._json({"error":"local origin required"},403)
+                    return
+                from .repair_job import ROOT,RepairState,execute
+                if (set(payload)!={"id","operation","token","choice"} or not all(isinstance(v,str) and v for v in payload.values())
+                        or payload["choice"] not in ("approve","reject")):
+                    self._json({"error":"invalid decision"},400)
+                    return
+                try:
+                    job=RepairState(ROOT).read(payload["id"])
+                    if job["status"]!="APPROVAL" or job["operation"]!=payload["operation"]:
+                        raise PermissionError("stale")
+                    result=execute(Path(job["config_path"]),resume=job["id"],**{payload["choice"]:payload["token"]})
+                    self._json({"status":result["status"]})
+                except (ValueError,KeyError,OSError,RuntimeError):
+                    self._json({"error":"invalid, expired, rejected or busy"},409)
                 return
             if path == "/api/runs":
                 run = controller.create_run(

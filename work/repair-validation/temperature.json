@@ -1,0 +1,41 @@
+{
+  "project": "temperature",
+  "image": "sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535",
+  "editable": [
+    "server.py"
+  ],
+  "install": [
+    "sh",
+    "-ec",
+    "python -m pip install --no-index --no-cache-dir --target /tmp/packages /usr/local/lib/python3.11/ensurepip/_bundled/setuptools*.whl"
+  ],
+  "build": [
+    "python",
+    "-m",
+    "compileall",
+    "-q",
+    "."
+  ],
+  "start": [
+    "python",
+    "-u",
+    "server.py"
+  ],
+  "health": [
+    "python",
+    "-c",
+    "import urllib.request;print(urllib.request.urlopen(\"http://127.0.0.1:8090/?v=20\").read().decode())"
+  ],
+  "test": [
+    "python",
+    "-m",
+    "unittest",
+    "-v"
+  ],
+  "accept": [
+    "python",
+    "-c",
+    "import urllib.request;print(urllib.request.urlopen(\"http://127.0.0.1:8090/?v=20\").read().decode())"
+  ],
+  "expected": "68"
+}

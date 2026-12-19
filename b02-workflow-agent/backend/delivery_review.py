@@ -302,11 +302,17 @@ class DeliveryReview:
         ready = usable and bool(reqs) and not (checks["failed"] or checks["pending"] or open_issues)
         result = ("failed" if checks["failed"] or invalid or run["status"] in ("FAILED", "BLOCKED")
                   else "pending" if not ready else "reviewed" if real else "simulation")
-        state = {"run_id": rid, "baseline": baseline, "status": run["status"], "mode": run["execution_mode"],
+        faults = [{"task": t["task_id"], "attempt": a["attempt_id"], "code": a["fault"]["code"],
+                   "action": a["fault"]["action"], "job": a.get("repair_job")}
+                  for t in run["tasks"] for a in t["attempts"] if a.get("fault")]
+        holds = [t["task_id"] for t in run["tasks"] if t["state"] == "BLOCKED" and t["attempts"]
+                 and (t["attempts"][-1].get("repair_job") or
+                      (t["attempts"][-1].get("fault") or {}).get("action") in ("confirm", "reconcile"))]
+        state = {"run_id": rid, "faults": faults, "holds": holds, "baseline": baseline, "status": run["status"], "mode": run["execution_mode"],
                  "version": version, "result": result, "files": files, "requirements": reqs, "tasks": tasks,
                  "checks": checks, "rules": results, "issues": list(issues.values()), "usable": usable,
                  "parent": (fork or {}).get("parent"), "children": children,
-                 "can_fork": run["status"] in ("SUCCEEDED", "PAUSED", "FAILED", "BLOCKED", "ABORTED")
+                 "can_fork": not holds and run["status"] in ("SUCCEEDED", "PAUSED", "FAILED", "BLOCKED", "ABORTED")
                     and not any(t["state"] in ("RUNNING", "REVIEWING") for t in tasks),
                  "timeline": [{"time": e["occurred_at"], "action": e["payload"]["action"],
                                "ref": e["payload"].get("ref") or e["payload"].get("req") or e["payload"].get("run_id"),
@@ -398,6 +404,8 @@ class DeliveryReview:
                 if any(t["node_type"] not in ("task", "decision", "checkpoint", "join")
                        for t in snap["tasks"] if not t["removed"]):
                     raise WorkflowError("计划含扩展控制节点，请先通过对应的操作确认流程。", 409)
+                if state["holds"]:
+                    raise WorkflowError("请先在原运行核对调用结果或修复授权，不能通过返工绕过阻塞。", 409)
                 if not state["can_fork"] or scope["token"] != body.get("token"):
                     raise WorkflowError("请先暂停执行并重新分析影响范围。", 409)
                 return self._fork(run, state, item, scope)

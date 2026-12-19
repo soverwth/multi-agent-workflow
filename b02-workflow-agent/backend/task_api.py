@@ -99,6 +99,10 @@ def default_stack(
             if mode == "runner":
                 if runner_gateway is None:
                     raise WorkflowError("真实执行器不可用。", 503)
+                from .repair_binding import dispatch_registered
+                registered = dispatch_registered(request, llm_client)
+                if registered is not None:
+                    return registered
                 return runner_gateway(request)
             return mock_gateway(request)
     except ModuleNotFoundError as error:

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import os
 import re
+
+from .exec_policy import classify
 import sys
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -763,6 +765,9 @@ class TaskOrchestrator:
                 payload={"goal": tasks[task_id].get("goal")},
             )
             request = self.build_execution_request(run, tasks[task_id], attempt_id)
+            expected = (record.get("result") or {}).get("expected_repair_job")
+            if expected:
+                request["expected_repair_job"] = expected
             if run.get("execution_mode") == "runner":
                 self._bind_runner_inputs(request, tasks, record)
             if attempt_id > 1 and run.get("execution_mode") == "runner":
@@ -846,6 +851,22 @@ class TaskOrchestrator:
                 "evidence_refs": [],
                 "known_issues": [{"code": "EXECUTOR_ERROR", "message": str(error), "severity": "blocking"}],
             }
+            if getattr(error, "send_state", None) in ("unknown", "unsent"):
+                result["send_state"] = error.send_state
+        if result.get("status") != "SUCCEEDED":
+            reason = str(result.get("error") or "")
+            fault = result.get("fault") or classify(
+                reason, "dispatch", f"{run['run_id']}/{task_id}/{attempt_id}", result.get("send_state"),
+            )
+            result["fault"] = fault
+            # A bound repair controls its own budget. Never replay a pending decision.
+            if result.get("repair_job") or fault["action"] in ("reconcile", "confirm"):
+                result["status"] = "BLOCKED"
+            elif fault["action"] == "pause":
+                # Existing model setup failures already stop retrying and support explicit recovery.
+                result["status"] = "FAILED" if self._requires_model_setup(reason) else "BLOCKED"
+            elif fault["recoverable"] and result.get("status") == "BLOCKED":
+                result["status"] = "FAILED"
         return result
 
     def _finish_dispatch(self, run: dict, plan: dict, task: dict, request: dict, result: dict) -> None:
@@ -921,12 +942,15 @@ class TaskOrchestrator:
             self._transition(
                 run, task_id, "BLOCKED",
                 event_type="TASK_BLOCKED",
-                payload={"reason": reason, "known_issues": result.get("known_issues") or []},
+                payload={"reason":reason,"fault":result.get("fault"),"retry_budget":task.get("retry_budget",0),"known_issues":result.get("known_issues") or []},
                 blocked_reason=reason,
+                result={**(self.store.get_task_state(run["run_id"], task_id)["result"] or {}),
+                        "fault": result.get("fault"), "repair_job": result.get("repair_job")},
+                evidence_refs=result.get("evidence_refs") or [],
                 finished_at=now_iso(),
                 known_issues=result.get("known_issues") or [],
             )
-            self._record_attempt(run, task_id, attempt_id, "BLOCKED", started_at, reason)
+            self._record_attempt(run, task_id, attempt_id, "BLOCKED", started_at, reason, fault=result.get("fault"))
             return
         if result.get("status") != "SUCCEEDED":
             if result.get("test_results"):
@@ -934,7 +958,7 @@ class TaskOrchestrator:
                 self.store.update_task_state(
                     run["run_id"], task_id, result={**(current["result"] or {}), "test_results": result["test_results"]},
                 )
-            self._fail_attempt(run, task, attempt_id, started_at, reason=result.get("error") or "execution_failed")
+            self._fail_attempt(run, task, attempt_id, started_at, reason=result.get("error") or "execution_failed", fault=result.get("fault"))
             return
         # 契约要求：TASK_OUTPUT_SUBMITTED 必带 candidate_commit。
         # 执行器声称成功却没有提交引用时按失败处理，而不是发出缺字段的事件。
@@ -1160,10 +1184,11 @@ class TaskOrchestrator:
         reason: str,
         findings: list[dict[str, Any]] | None = None,
         candidate_commit: str | None = None,
+        fault: dict | None = None,
     ) -> None:
         self._retry_or_fail(
             run, task, attempt_id, started_at,
-            reason=reason,
+            reason=reason, fault=fault,
             findings=findings or [],
             candidate_commit=candidate_commit,
         )
@@ -1179,6 +1204,7 @@ class TaskOrchestrator:
         findings: list[dict[str, Any]],
         candidate_commit: str | None,
         gate_ref: dict[str, Any] | None = None,
+        fault: dict | None = None,
     ) -> None:
         """有限重试：预算内进入 RETRYING→READY，超预算进入 FAILED。"""
         task_id = task["task_id"]
@@ -1190,6 +1216,7 @@ class TaskOrchestrator:
             "reason": reason,
             "findings": findings,
             "retry_count": retried,
+            "fault": fault or classify(reason, "dispatch", f"{run['run_id']}/{task_id}/{attempt_id}"),
             "retry_budget": budget,
         }
         if gate_ref is not None:
@@ -1217,7 +1244,7 @@ class TaskOrchestrator:
                 attempt_id=attempt_id,
                 payload={"retry_count": retried + 1, "retry_budget": budget, "reason": reason},
             )
-            self._record_attempt(run, task_id, attempt_id, "RETRYING", started_at, reason, candidate_commit)
+            self._record_attempt(run, task_id, attempt_id, "RETRYING", started_at, reason, candidate_commit, fault=payload["fault"])
             # 重试排队后立即回到 READY，等待下一次派发。
             # 该迁移同样必须有事件，否则回放会停在 RETRYING 而与快照不一致。
             latest = self.store.get_task_state(run["run_id"], task_id)
@@ -1252,9 +1279,9 @@ class TaskOrchestrator:
             run, "TASK_FAILED", task_id,
             attempt_id=attempt_id,
             candidate_commit=candidate_commit,
-            payload={"reason": reason, "retry_count": retried, "retry_budget": budget, "findings": findings},
+            payload=payload,
         )
-        self._record_attempt(run, task_id, attempt_id, "FAILED", started_at, reason, candidate_commit)
+        self._record_attempt(run, task_id, attempt_id, "FAILED", started_at, reason, candidate_commit, fault=payload["fault"])
 
     def _record_attempt(
         self,
@@ -1265,9 +1292,16 @@ class TaskOrchestrator:
         started_at: str,
         reason: str | None,
         candidate_commit: str | None = None,
+        fault: dict | None = None,
     ) -> None:
         record = self.store.get_task_state(run["run_id"], task_id)
         progress = ((record or {}).get("result") or {}).get("progress")
+        details = {"progress": progress} if progress else {}
+        if (record.get("result") or {}).get("repair_job"):
+            details["repair_job"] = record["result"]["repair_job"]
+        if reason:
+            details.update(fault=fault or classify(reason, "dispatch", f"{run['run_id']}/{task_id}/{attempt_id}"),
+                           retry_budget=self._task_map(self._plan_of(run))[task_id].get("retry_budget", 0))
         self.store.record_attempt(
             run["run_id"],
             task_id,
@@ -1278,7 +1312,7 @@ class TaskOrchestrator:
             finished_at=now_iso(),
             reason=reason,
             candidate_commit=candidate_commit,
-            result={"progress": progress} if progress else None,
+            result=details or None,
         )
 
     # ---------- 单步 / 整体推进 ----------
@@ -1399,6 +1433,17 @@ class TaskOrchestrator:
                 self.recover_technical_failure(run_id, task["task_id"], allow_failed_checks=True)
             return self.snapshot(run_id)
 
+    @staticmethod
+    def _published_repair(run, record):
+        if not record or record["state"] != "BLOCKED" or run.get("execution_mode") != "runner":
+            return None
+        job = (record.get("result") or {}).get("repair_job")
+        if job:
+            from .repair_binding import completed_repair
+            if completed_repair(run["run_id"], record["task_id"], job):
+                return job
+        return None
+
     def recover_technical_failure(self, run_id: str, task_id: str, *, allow_failed_checks: bool = False) -> dict[str, Any]:
         """显式重开已耗尽的模型网络/输出预算故障，不允许绕过业务或质量失败。
 
@@ -1414,32 +1459,35 @@ class TaskOrchestrator:
             if task_id not in tasks:
                 raise TaskOrchestrationError(f"运行中没有任务 {task_id}", 404)
             record = self.store.get_task_state(run_id, task_id)
-            if record is None or record["state"] != "FAILED":
-                raise TaskOrchestrationError(f"{task_id} 不是可恢复的 FAILED 任务。", 409)
-            reason = str(record.get("error") or "")
-            if not self._can_recover_model_task(reason, allow_failed_checks=allow_failed_checks):
+            job = self._published_repair(run, record)
+            if not job and (record is None or record["state"] != "FAILED"):
+                raise TaskOrchestrationError(f"{task_id} 当前无法恢复，请先核对阻塞原因和修复状态。", 409)
+            reason = str(record.get("error") or record.get("blocked_reason") or "")
+            if not job and not self._can_recover_model_task(reason, allow_failed_checks=allow_failed_checks):
                 raise TaskOrchestrationError(f"{task_id} 不是可识别的模型技术故障，拒绝恢复。", 409)
 
             finished = now_iso()
+            previous = self.store.list_attempts(run_id, task_id)
+            details = previous[-1] if previous else {}
             self.store.record_attempt(
                 run_id, task_id,
                 attempt_id=record["attempt_id"], retry_count=record["retry_count"],
                 state="TECHNICAL_RECOVERY", started_at=record.get("started_at"),
                 finished_at=record.get("finished_at") or finished, reason=f"technical_recovery:{reason}",
                 candidate_commit=record.get("candidate_commit"),
-                result={"progress": (record.get("result") or {}).get("progress", [])},
+                result={k: details.get(k) for k in ("progress", "fault", "repair_job", "retry_budget")},
             )
             self._transition(
                 run, task_id, "READY", event_type="TASK_READY",
                 payload={
                     "depends_on": list(tasks[task_id].get("depends_on") or []),
-                    "technical_recovery": True, "previous_state": "FAILED",
+                    "technical_recovery": True, "previous_state": record["state"], "repair_job": job,
                     "previous_error": reason, "retry_count": record["retry_count"],
                     "retry_budget": int(tasks[task_id].get("retry_budget", 0) or 0),
                 },
-                started_at=None, finished_at=None, duration_seconds=None, error=None,
+                started_at=None, finished_at=None, duration_seconds=None, error=None, blocked_reason=None,
                 candidate_commit=None, artifacts=[], evidence_refs=[], known_issues=[],
-                result=None, review=None,
+                result={"expected_repair_job": job} if job else None, review=None,
             )
 
             descendants: set[str] = set()
@@ -1736,7 +1784,7 @@ class TaskOrchestrator:
                         ),
                         "known_issues": record["known_issues"],
                         "blocked_reason": record["blocked_reason"],
-                        "can_recover": record["state"] == "FAILED" and self._can_recover_model_task(
+                        "can_recover": bool(self._published_repair(run, record)) or record["state"] == "FAILED" and self._can_recover_model_task(
                             str(record.get("error") or "")
                         ),
                         "can_retry_program": record["state"] == "FAILED" and self._can_recover_model_task(

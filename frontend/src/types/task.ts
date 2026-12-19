@@ -52,6 +52,8 @@ export interface AttemptRecord {
   finished_at?: string | null;
   result: 'success' | 'failure' | 'running';
   note?: string;
+  fault?: {code: string; action: string; evidence_ref: string; stage: string};
+  repair_job?: string;
   progress?: TaskPhase[];
 }
 

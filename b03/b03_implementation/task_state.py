@@ -475,9 +475,13 @@ class TaskStateStore:
                     "finished_at": row["finished_at"],
                     "reason": row["reason"],
                     "candidate_commit": row["candidate_commit"],
-                    "progress": (json.loads(row["result_json"]) or {}).get("progress", []) if row["result_json"] else [],
+                    "progress": details.get("progress", []),
+                    "fault": details.get("fault"),
+                    "retry_budget": details.get("retry_budget"),
+                    "repair_job": details.get("repair_job"),
                 }
                 for row in rows
+                for details in [json.loads(row["result_json"] or "null") or {}]
             ]
 
     # ---------- 运行事件 ----------

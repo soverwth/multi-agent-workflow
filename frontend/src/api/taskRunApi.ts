@@ -218,6 +218,7 @@ export function mapSnapshotTask(raw: Record<string, unknown>, source: DataSource
     }),
     attempts: (Array.isArray(raw.attempts) ? raw.attempts : []).map((item) => {
       const attempt = item as Record<string, unknown>;
+      const fault = attempt.fault as Record<string,unknown> | undefined;
       const state = String(attempt.state ?? '');
       const result = state === 'SUCCEEDED' ? 'success' : state === 'RUNNING' ? 'running' : 'failure';
       return {
@@ -227,6 +228,12 @@ export function mapSnapshotTask(raw: Record<string, unknown>, source: DataSource
         finished_at: attempt.finished_at ? String(attempt.finished_at) : null,
         result: result as 'success' | 'failure' | 'running',
         note: attempt.reason ? String(attempt.reason) : undefined,
+        fault: fault && typeof fault.code === 'string' ? {
+          code: fault.code, action: String(fault.action ?? ''), evidence_ref: String(fault.evidence_ref ?? ''),
+          stage: String(fault.stage ?? ''),
+        } : undefined,
+        repair_job: typeof attempt.repair_job === 'string' && /^[a-f0-9]{32}$/.test(attempt.repair_job)
+          ? attempt.repair_job : undefined,
         progress: phases(attempt.progress),
       };
     }),

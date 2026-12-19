@@ -73,6 +73,25 @@ export interface Advice {
 
 export function issueAdvice(task: Task): Advice {
   const reason = task.error || task.blocked_reason || '';
+  const attempt = task.attempts.at(-1);
+  const fault = attempt?.fault;
+  if (fault?.action === 'reconcile') {
+    return { title: '请求结果未知，已暂停', detail: '先核对模型调用记录和已写入的文件，避免重复请求或重复写入。',
+      stage: 'observation', action: '核对调用记录' };
+  }
+  if (attempt?.repair_job && task.can_recover) {
+    return { title: '修复已发布，等待复验', detail: '重新排队后核对绑定、文件摘要与原测试，继续通过质量门验收。',
+      stage: 'orchestrate', action: '查看节点' };
+  }
+  if (fault?.action === 'confirm') {
+    return { title: '需要确认操作范围', detail: attempt?.repair_job
+      ? '在修复记录中核对差异和授权状态。拒绝或过期的操作不会继续。'
+      : '请先核对需求、写入范围和权限。当前节点已停止自动重试。', stage: 'spec', action: '核对规格与计划' };
+  }
+  if (fault?.code === 'UNAVAILABLE' && !/MODEL_DISABLED/.test(reason)) {
+    return { title: '执行环境不可用', detail: '核对节点中的错误和隔离环境配置。缺少受信镜像时不会在宿主机运行生成代码。',
+      stage: 'orchestrate', action: '查看节点' };
+  }
   if (task.review?.decision && task.review.decision !== 'ACCEPT'
       || /review_rejected|revalidation_required|QUALITY_GATE_ERROR/i.test(reason)) {
     return { title: '质量门未通过', detail: '先核对阻断意见、失败测试和证据，再修正任务或验收条件，重新验收。',

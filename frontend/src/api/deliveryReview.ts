@@ -15,6 +15,8 @@ export type DeliveryState = {
   rules: {id:string; req:string; kind:string; label:string; value:string; status:string}[];
   requirements: RequirementCheck[]; issues: Issue[]; files: Record<string,string>;
   parent?: string; children: string[];
+  holds?: string[];
+  faults?: {task:string;attempt:number;code:string;action:string;job?:string}[];
   comparisons: {
     run_id: string; version: string; regressions: string[]; retest: string[];
     files: { path:string; before?:string; after?:string; change:string }[];
@@ -71,6 +73,10 @@ export function acceptanceMarkdown(s:DeliveryState) {
   }
   lines.push('', '## 任务与质量门');
   for (const t of s.tasks) lines.push('- '+t.id+' '+txt(t.goal)+' · '+t.state+' · '+(t.reused?'沿用原运行证据':'尝试 '+t.attempt+' 次')+' · '+(t.gate||'无新结论')+(t.signed?'，签名已验证':''));
+  if (s.faults?.length) {
+    lines.push('## 故障与修复记录', ...s.faults.map(f =>
+      '- '+txt(f.task)+' 第 '+f.attempt+' 次 · '+txt(f.code)+' · '+txt(f.action)+(f.job?' · 修复编号 '+txt(f.job):'')));
+  }
   lines.push('', '## 版本比较与回归');
   for (const p of s.comparisons) {
     lines.push('', '### 对照 '+p.run_id+' · '+p.version,

@@ -317,6 +317,8 @@ export function TaskDetailPanel({
               <li key={`${attempt.attempt_id}-${attempt.started_at}`}>
                 第 {attempt.attempt_id} 次 · {attempt.result === 'success' ? '通过' : attempt.result === 'failure' ? '未通过' : '进行中'}
                 {attempt.finished_at && ` · ${formatElapsed(Date.parse(attempt.finished_at) - Date.parse(attempt.started_at))}`}
+                {attempt.fault && <div className="hint">{attempt.fault.code} · 证据 {attempt.fault.evidence_ref}</div>}
+                {attempt.repair_job && <a href={'/?repairs='+attempt.repair_job} target="_blank" rel="noreferrer">查看本次修复差异和审批</a>}
                 {attempt.note ? ` · ${attempt.note}` : ''}
                 {attempt.progress?.length && (attempt.attempt_id !== task.attempt_id || !task.progress?.length)
                   ? <details><summary>查看分步耗时</summary>

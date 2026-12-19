@@ -1,3 +1,4 @@
+import { RepairPanel } from './RepairPanel';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityLog } from './components/ActivityLog';
 import { AgentExecutionView } from './components/AgentExecutionView';
@@ -147,7 +148,7 @@ function App() {
     const value = new URLSearchParams(location.search).get('review') || '';
     return /^TASK-RUN-[A-Z0-9-]+$/.test(value) ? value : '';
   });
-  const [source, setSource] = useState<DataSource>(reviewLink ? 'real' : 'simulation');
+  const [source, setSource] = useState<DataSource>(reviewLink || new URLSearchParams(location.search).has('repairs') ? 'real' : 'simulation');
   const [feedbackTarget, setFeedbackTarget] = useState<{run:string; task:string}>();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
@@ -321,13 +322,14 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
+    if (isReal) return;
     void import('./data/simulationRuns').then((data) => {
       if (!cancelled) setSimulationData(data);
     }).catch((error: unknown) => {
       if (!cancelled) setSimulationError(error instanceof Error ? error.message : String(error));
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [isReal]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1248,6 +1250,7 @@ function App() {
               前端版本 {frontendVersion.version}
             </span>
           ) : null}
+          {isReal && <RepairPanel />}
           {isReal ? (
             <div className="header-inputs">
               <input

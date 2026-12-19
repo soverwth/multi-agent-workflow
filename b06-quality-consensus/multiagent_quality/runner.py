@@ -1,8 +1,5 @@
 """Trusted process runner. Suites are operator configuration, never model input."""
 import os
-import signal
-import subprocess
-import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,55 +7,50 @@ from uuid import uuid4
 from .evidence import artifact_path, sha256_file, sign_report
 from .validation import obj, text, integer, unique_strings, sequence, ContractError
 
-def _kill_tree(process):
-    if process.poll() is not None: return
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       creationflags=subprocess.CREATE_NO_WINDOW, check=False)
-    else:
-        try: os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError: pass
-    if process.poll() is None: process.kill()
-
 def run_case(command, *, cwd, log_file, timeout_seconds, max_output_bytes=1048576, env_extra=None):
-    if not isinstance(command, list) or not command or any(not isinstance(x, str) or not x for x in command):
-        raise ContractError("command must be a nonempty argv array")
-    integer(timeout_seconds, "timeout_seconds", 1); integer(max_output_bytes, "max_output_bytes", 1)
-    # Do not inherit model credentials or the attestation signing key.
-    keep = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "COMSPEC", "PATHEXT"}
-    env = {k: v for k, v in os.environ.items() if k.upper() in keep}
-    env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"})
-    if env_extra: env.update(env_extra)
-    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
-    started = time.monotonic(); limit = threading.Event()
+    """No host fallback. Only pass an archive, never mount host directories."""
+    import sys
+    import re
+    if not isinstance(command,list) or not command or not all(isinstance(x,str) and x for x in command):
+        raise ContractError("invalid command")
+    integer(timeout_seconds,"timeout_seconds",1)
+    integer(max_output_bytes,"max_output_bytes",1)
+    image=os.getenv("B06_DOCKER_IMAGE") or os.getenv("B04_TEST_DOCKER_IMAGE","")
+    if not re.fullmatch("sha256:[0-9a-f]{64}",image):
+        raise ContractError("Docker pinned image required")
+    src=str(Path(__file__).resolve().parents[2]/"b04-agent-integration"/"src")
+    if src not in sys.path:
+        sys.path.insert(0,src)
+    from b04.repair import docker,pack,snapshot
+    files=snapshot(Path(cwd))
+    argv=list(command)
+    if argv[0]==sys.executable:
+        argv[0]="python"
+    name="b06-"+uuid4().hex
+    args=["run","--rm","-i","--name",name,"--pull=never","--network=none","--read-only",
+          "--cap-drop=ALL","--security-opt=no-new-privileges","--user=10001:10001",
+          "--pids-limit=64","--memory=512m","--cpus=1","--tmpfs=/tmp:rw,nosuid,nodev,size=64m",
+          "--tmpfs=/job:rw,exec,nosuid,nodev,size=128m,mode=1777","-w","/job","-e","HOME=/tmp"]
+    for k,v in (env_extra or {}).items():
+        if not re.fullmatch("[A-Za-z_][A-Za-z_0-9]*",k) or not isinstance(v,str):
+            raise ContractError("invalid container environment")
+        args.extend(["-e",k+"="+v])
+    args.extend(["--entrypoint","/bin/sh",image,"-ec",'tar -xf -; exec "$@"',"case",*argv])
+    started=time.monotonic()
     try:
-        process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=False, **options)
-    except OSError as exc:
-        Path(log_file).write_text(str(exc), encoding="utf-8")
-        return {"status": "ERROR", "exit_code": None, "duration_seconds": time.monotonic() - started}
-    def drain():
-        count = 0
-        with process.stdout as output, Path(log_file).open("wb") as log:
-            while chunk := output.read(4096):
-                remaining = max_output_bytes - count
-                if remaining > 0: log.write(chunk[:remaining])
-                count += len(chunk)
-                if count > max_output_bytes:
-                    limit.set(); _kill_tree(process); break
-    reader = threading.Thread(target=drain, daemon=True); reader.start()
-    status = None
-    try: process.wait(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        status = "TIMEOUT"; _kill_tree(process); process.wait(timeout=5)
-    reader.join(timeout=5)
-    # A child inheriting stdout can outlive its parent; do not report success.
-    if reader.is_alive():
-        status = "ERROR"
-    if limit.is_set(): status = "OUTPUT_LIMIT"
-    if status is None: status = "PASS" if process.returncode == 0 else "FAIL"
-    return {"status": status, "exit_code": process.returncode, "duration_seconds": time.monotonic() - started}
+        rc,log=docker(args,min(120,timeout_seconds),pack(files))
+    finally:
+        # A timed-out docker client does not stop its container.
+        if 'rc' not in locals() or rc is None:
+            docker(["rm","-f",name],10)
+    if rc==125:
+        Path(log_file).write_text(log,encoding="utf8")
+        raise ContractError("Docker unavailable: "+log[:300])
+    body=log.encode()
+    Path(log_file).write_bytes(body[:max_output_bytes])
+    status="TIMEOUT" if rc is None else "OUTPUT_LIMIT" if len(body)>max_output_bytes or log.endswith("[truncated]") else "PASS" if rc==0 else "FAIL"
+    return dict(status=status,exit_code=rc,duration_seconds=time.monotonic()-started)
+
 
 def run_suite(suite, *, context, root, key, log_directory="reports"):
     obj(suite, "suite"); obj(context, "context")
