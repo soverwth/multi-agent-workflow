@@ -103,6 +103,8 @@ def scrub(value):
         return [scrub(v) for v in value]
     if isinstance(value, str):
         value = re.sub(r"(?i)\b(?:bearer\s+|sk-)[\w./+=-]+", "[已隐藏]", value)
+        value = re.sub(r"(?i)(?:authorization|cookie|x-api-key)\s*[:=：][^\n]+", "[已隐藏]", value)
+        value = re.sub(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s@]+:[^/\s@]+@", r"\1[已隐藏]@", value)
         return re.sub(r"""(?i)(?:api[_-]?key|token|password|secret|密钥|密码)["']?\s*[:=：]\s*[^\n]+""", "[已隐藏]", value)
     return value
 
@@ -145,13 +147,20 @@ def read_archive(store, run, revision, messages):
                 if v.get("revision") == revision), None)
     if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{64}", key):
         raise WorkflowError("此版本没有可核对的讨论归档。", 404)
-    path = store.data_dir / f"{run['run_id']}.{key}.archive"
+    return read_frozen(store, run["run_id"], revision, key)
+
+
+def read_frozen(store, run_id, revision, key):
+    if (not re.fullmatch(r"RUN-[A-Za-z0-9_-]+", str(run_id))
+            or not re.fullmatch("[a-f0-9]{64}", str(key)) or type(revision) is not int):
+        raise WorkflowError("讨论快照标识无效。", 409)
+    path = store.data_dir / f"{run_id}.{key}.archive"
     if path.is_symlink() or not path.is_file():
         raise WorkflowError("历史讨论归档已缺失。", 409)
     body = path.read_bytes()
     if hashlib.sha256(body).hexdigest() != key:
         raise WorkflowError("历史讨论归档摘要不匹配。", 409)
     result = json.loads(body)
-    if result["run_id"] != run["run_id"] or result["revision"] != revision:
+    if result["run_id"] != run_id or result["revision"] != revision:
         raise WorkflowError("历史讨论归档版本不匹配。", 409)
     return result

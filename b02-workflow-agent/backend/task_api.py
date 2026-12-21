@@ -346,6 +346,9 @@ class TaskApi:
                 raise WorkflowError(f"计划文件不是合法 JSON: {error}", 400) from error
         if not isinstance(plan, dict):
             raise WorkflowError("请求必须包含 plan 对象或 plan_path。", 400)
+        if isinstance(plan.get("phase1_source"), dict):
+            plan = {**plan, "phase1_source": {k: v for k, v in plan["phase1_source"].items()
+                                               if k not in ("archive_sha256", "prd_revision")}}
         stored = self.orchestrator.load_plan(plan)
         document = self.store.get_plan_document(stored["plan_id"]) or {}
         return {
@@ -498,7 +501,7 @@ class TaskApi:
         _ensure_blocks_on_path()
         try:
             from b01.decomposer import decompose
-            from b01.dynamic_planner import build_traceability, next_plan_version, topological_sort
+            from b01.dynamic_planner import build_traceability, next_plan_version, topological_sort, spec_input_snapshot
             from b01.spec_input import SpecError, normalize_spec
         except ModuleNotFoundError as error:
             raise WorkflowError(f"B01 规格规划器不可用: {error}", 500) from error
@@ -609,6 +612,10 @@ class TaskApi:
             "plan_id": f"{latest_id}-r{revision}",
             "base_plan_id": document.get("base_plan_id") or plan_id,
         }
+        # 上传新规格进行增量重算时，旧讨论和旧输入摘要不再代表本版。
+        candidate["input_snapshot"] = spec_input_snapshot(spec)
+        if candidate["source_spec"] != old_raw:
+            candidate.pop("phase1_source", None)
         candidate["topological_order"] = topological_sort(result_tasks)
         candidate["traceability"] = build_traceability(candidate, spec)
         candidate["input_hash"] = plan_input_hash(candidate)
@@ -647,6 +654,18 @@ class TaskApi:
             return normalize_delivery_type(plan["delivery_type"])
         return "exe" if any("application.exe" in (t.get("write_scope") or [])
                             for t in plan.get("tasks", [])) else "single-page"
+
+    def _inherit_delivery_meta(self, source_id, target_id, plan):
+        """只补齐同一计划的交付信息，旧包版本、进程和路径不跨运行复制。"""
+        if source_id == target_id:
+            return
+        source, target = self._delivery_meta(source_id), self._delivery_meta(target_id)
+        defaults = {"delivery_type": self._plan_delivery_type(plan),
+                    "project_title": source.get("project_title") or plan.get("title"),
+                    "interfaces": source.get("interfaces") or []}
+        missing = {k: v for k, v in defaults.items() if k not in target}
+        if missing:
+            self._save_delivery_meta(target_id, missing)
 
     def create_program_run(self, run_id: str) -> dict[str, Any]:
         """从同一版计划建立独立的真实运行，由工作台使用正常执行接口推进。"""
@@ -694,21 +713,17 @@ class TaskApi:
                     if delivery_type == "exe" else self.delivery_descriptor(selected["run_id"])["entry"]
                 ):
                     continue
-                if selected["status"] in {"PAUSED", "SUCCEEDED"}:
-                    return {"run": selected}
-                self._check_program_build_available(delivery_type)
+                if selected["status"] not in {"PAUSED", "SUCCEEDED"}:
+                    self._check_program_build_available(delivery_type)
+                self._inherit_delivery_meta(run_id, selected["run_id"], plan)
                 return {"run": selected}
 
             self._check_program_build_available(delivery_type)
             if failed_run_id:
+                self._inherit_delivery_meta(run_id, failed_run_id, plan)
                 return {"run": self.orchestrator.recover_program_failures(failed_run_id)}
             run = self.orchestrator.create_run(plan_id, execution_mode="runner")
-            meta = self._delivery_meta(run_id)
-            self._save_delivery_meta(run["run_id"], {
-                "delivery_type": delivery_type,
-                "project_title": meta.get("project_title") or plan.get("title"),
-                "interfaces": meta.get("interfaces") or [],
-            })
+            self._inherit_delivery_meta(run_id, run["run_id"], plan)
             return {"run": run}
 
     def _check_program_build_available(self, delivery_type: str) -> None:
@@ -784,6 +799,7 @@ class TaskApi:
             if (
                 existing_snapshot.get("spec_sha256") == plan["input_snapshot"].get("spec_sha256")
                 and (existing_document or {}).get("input_hash") == plan_input_hash(plan)
+                and (existing_document or {}).get("phase1_source") == plan.get("phase1_source")
                 and (existing_document or {}).get("delivery_type", "single-page") == delivery_type
             ):
                 plan = existing_document or plan

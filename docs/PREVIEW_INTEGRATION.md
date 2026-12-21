@@ -20,7 +20,7 @@
 | integration 与 docs/requirements-cleanup | `75f96eb`、`02f7c28` | 在 `107a08a` 合入项目文档。工作台精简正文和历史归档由本地另外实现，后续如有 PRD 代码提交需对照字段和导出格式。 |
 | feat/delivery-stage-integrated | `9c77a0f` | 选取 `377e399`、`ea4a7fc`、`8901e1d`、`1edd19c`、`9c77a0f`。接入逐项语义风险确认、干预记录、方案排版、源码包路径和清单、独立交付测试。保留本地页面结构、验收和返工，未整体合并该分支的工作台改版。 |
 
-本次远端头保留在副本的 `refs/local-input/{exec,del,prd,integration}` 下。后续先对照本表和 `git log --cherry-mark --left-right HEAD...refs/local-input/del`，避免重复应用已手动合并的交付变更。真正合并前重点复核自动解阻、版本变化后旧授权失效、PRD 归档与任务输入快照对应关系。尚未把全部记录合为一个跨阶段项目包。
+本次远端头保留在副本的 `refs/local-input/{exec,del,prd,integration}` 下。后续先对照本表和 `git log --cherry-mark --left-right HEAD...refs/local-input/del`，避免重复应用已手动合并的交付变更。真正合并前重点复核自动解阻、版本变化后旧授权失效、PRD 归档与任务输入快照对应关系。后续已补充[跨阶段项目档案](PROJECT_RECORDS_7210.md)。
 
 ## 本机验证
 

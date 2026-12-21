@@ -1,5 +1,7 @@
 # 本地联调副本
 
+[最新项目档案与独立复测](docs/PROJECT_RECORDS_7210.md) · [打开验收页下载项目档案](http://127.0.0.1:7210/?review=TASK-RUN-4DB508A5&check=3)
+
 [Docker 环境和已跑通的自动修复验收](docs/DOCKER_7210.md) · [查看真实验收](http://127.0.0.1:7210/?review=TASK-RUN-29A6348D&check=3)
 
 [本轮预优化及验证记录](docs/PREVIEW_INTEGRATION.md) · [精简需求演示](http://127.0.0.1:7210/?prd=RUN-9FF7CDBAD1) · [修复记录](http://127.0.0.1:7210/?repairs)

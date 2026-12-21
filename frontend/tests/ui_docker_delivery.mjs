@@ -69,6 +69,8 @@ export async function verifyDockerDelivery({base, cdp, openPage, sleep}, rid) {
   const report=await openPage(cdp,base+'/?review='+rid+'&check=3');
   await check(report,"document.querySelector('.dr-panel pre')?.textContent.includes('独立签名节点 1 / 1')",'报告显示独立签名和最终复测');
   await check(report,"document.querySelector('.dr-panel a[href*=repairs]')?.textContent.includes('修复差异')",'从验收报告追溯自动修复');
+  await report.evaluate("[...document.querySelectorAll('.dr-panel button')].find(b=>b.textContent==='下载项目档案').click()");
+  await check(report,"document.querySelector('.dr-panel')?.innerText.includes('项目档案已生成')",'验收页下载本版项目档案');
   await report.evaluate("document.querySelector('.dr-panel').scrollIntoView({block:'start'})");
   await sleep(250);
   await capture(report,'acceptance');

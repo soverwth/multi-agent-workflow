@@ -188,6 +188,14 @@ class RequestHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin", "")
         return origin if self.CORS_ALLOWED_ORIGIN_PATTERN.match(origin) else None
 
+    def _local_request(self) -> bool:
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        return (self.client_address[0] in ("127.0.0.1", "::1")
+                and bool(re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d+)?", host))
+                and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
+                and (not origin or urlparse(origin).netloc == host))
+
     def _send_cors_headers(self) -> None:
         origin = self._cors_origin()
         if origin:
@@ -277,10 +285,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             query = self._query()
             service = self.service
             if path == "/api/repairs":
-                if (self.client_address[0] not in ("127.0.0.1","::1") or
-                        not re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d+)?",self.headers.get("Host","")) or
-                        self.headers.get("Sec-Fetch-Site","same-origin") not in ("same-origin","none") or
-                        (self.headers.get("Origin") and urlparse(self.headers["Origin"]).netloc!=self.headers.get("Host"))):
+                if not self._local_request():
                     self._json({"error":"local only"},403)
                     return
                 from .repair_job import ROOT, RepairState
@@ -423,6 +428,14 @@ class RequestHandler(BaseHTTPRequestHandler):
     def _task_get(self, parts: list[str], query: dict[str, list[str]]) -> bool:
         """任务编排只读接口；返回 True 表示已处理。"""
         api = self.service.task_api
+        if len(parts) == 4 and parts[:2] == ["api", "task-runs"] and parts[3] == "project-records":
+            if not self._local_request():
+                raise WorkflowError("项目档案仅限本机工作台下载。", 403)
+            from .project_records import project_records
+            revision = query.get("revision", [""])[0]
+            body = project_records(api, self.service.controller, parts[2], revision)
+            self._send_file_bytes(f"{parts[2]}-{revision[:12]}.zip", body, attachment=True)
+            return True
         if len(parts) == 4 and parts[:2] == ["api", "task-runs"] and parts[3] == "acceptance":
             self._json({"review": DeliveryReview(api).read(parts[2])})
             return True
@@ -672,29 +685,17 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._json(api.create_run(payload), 201)
             return True
         if path == "/api/task-runs/from-spec":
-            self._json(api.create_run_from_spec(payload), 201)
+            # 讨论来源只能由下方的确认流程签入，导入请求不接受外部归档指针。
+            self._json(api.create_run_from_spec({**payload, "source_metadata": None}), 201)
             return True
         if path == "/api/task-runs/from-discussion":
             discussion_run_id = str(payload.get("discussion_run_id") or "")
-            run = self.service.controller.get(discussion_run_id)
-            completion = self.service.controller.completion_check(discussion_run_id)
-            if not completion["ready"]:
-                raise WorkflowError(
-                    "需求讨论尚未满足进入开发的条件：" + "；".join(item.get("message", "") for item in completion["blockers"]),
-                    409,
-                )
-            r1 = run["blackboard"].get("r1") or {}
-            if r1.get("status") != "CONFIRMED":
-                raise WorkflowError("需求尚未确认发布 R1，不能创建开发任务。", 409)
-            binding = completion.get("binding") or {}
-            if binding.get("r1_sha256") and binding.get("r1_sha256") != r1.get("sha256"):
-                raise WorkflowError("需求确认版本已过期，请重新确认后再创建开发任务。", 409)
-            _, spec = self.service.controller.design_snapshot(discussion_run_id)
-            assert spec is not None
+            spec, source = self.service.controller.development_snapshot(discussion_run_id)
             self._json(api.create_run_from_spec({
                 **payload,
                 "spec": spec,
-                "source_metadata": spec.get("phase1_source"),
+                "spec_path": None, "spec_text": None,
+                "source_metadata": source,
             }), 201)
             return True
         if len(parts) == 4 and parts[:2] == ["api", "delivery"] and re.fullmatch(r"[A-Z0-9-]+", parts[2]):

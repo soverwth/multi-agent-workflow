@@ -13,10 +13,14 @@ const ids = (keys:string[]) => keys.join('、') || '无';
 function download(state:DeliveryState, json:boolean) {
   const file = new Blob([json ? JSON.stringify(state,null,2) : acceptanceMarkdown(state)],
     {type: json ? 'application/json' : 'text/markdown;charset=utf-8'});
+  saveFile(file, state.run_id+'-验收-'+state.version.slice(0,8)+(json?'.json':'.md'));
+}
+
+function saveFile(file:Blob, filename:string) {
   const url = URL.createObjectURL(file);
   const a = document.createElement('a');
   a.href=url;
-  a.download=state.run_id+'-验收-'+state.version.slice(0,8)+(json?'.json':'.md');
+  a.download=filename;
   a.click();
   setTimeout(()=>URL.revokeObjectURL(url), 2000);
 }
@@ -44,6 +48,22 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
     }).catch(e=>{if(!ctl.signal.aborted)warn(String(e.message));});
     return ()=>ctl.abort();
   },[base,runId,runStatus]);
+
+  async function exportRecords(state:DeliveryState) {
+    if (busy || state.run_id!==runId) return;
+    lock(true);warn('');say('');
+    try {
+      const url=base.replace(/\/+$/, '')+'/api/task-runs/'+encodeURIComponent(runId)+'/project-records';
+      const response=await fetch(url+'?revision='+encodeURIComponent(state.revision),{cache:'no-store'});
+      if (!response.ok) {
+        const result=await response.json();
+        throw Error(result.error?.message || result.error || '项目档案导出失败');
+      }
+      saveFile(await response.blob(),runId+'-项目档案-'+state.revision.slice(0,12)+'.zip');
+      say('项目档案已生成，源码包可在成果交付页单独下载。');
+    } catch (e) {warn(e instanceof Error?e.message:'项目档案导出失败');}
+    finally {lock(false);}
+  }
 
   async function act(action:string, payload:Record<string,unknown>={}, message='') {
     if (busy) return false;
@@ -217,10 +237,11 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
       {tab===3 && <>
         <div className="dr-row">
           {s.repairs?.map(r => <a className="btn" key={r.job} href={'/?repairs='+r.job} target="_blank" rel="noreferrer">{r.task} 修复差异与复测</a>)}
-          <button className="primary" onClick={()=>download(s,false)}>下载验收报告</button>
+          <button className="primary" disabled={busy || s.run_id!==runId} onClick={()=>exportRecords(s)}>下载项目档案</button>
+          <button onClick={()=>download(s,false)}>下载验收报告</button>
           <button onClick={()=>download(s,true)}>导出 JSON</button>
         </div>
-        <p>报告绑定当前版本。页面检查、行为复测、签名测试分别列出，未验证项保留待办状态。</p>
+        <p>档案包含任务使用的需求快照、执行与修复记录、测试报告和交付清单。已冻结的讨论随档案导出，源码包另行下载。</p>
         <details open><summary>验收与返工记录</summary>
           {s.timeline.length===0 && <p>当前尚未记录复测或问题。</p>}
           {[...s.timeline].reverse().map((e,i)=><p key={i}>{new Date(e.time).toLocaleString()} · {statusText[e.action]} {e.ref} {statusText[e.verdict||'']} {e.evidence}</p>)}

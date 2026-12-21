@@ -2406,6 +2406,32 @@ class DiscussionController:
             raise WorkflowError(f"{field_name} 必须是文本或文本列表。")
         return specification_texts(value)
 
+    def development_snapshot(self, discussion_run_id):
+        """将完成检查、设计规格和讨论归档绑定到同一次读取。"""
+        from .prd_brief import capture, freeze
+        with self._lock:
+            run = self.get(discussion_run_id)
+            completion = self.completion_check(discussion_run_id)
+            if not completion["ready"]:
+                raise WorkflowError(
+                    "需求讨论尚未满足进入开发的条件：" + "；".join(item.get("message", "") for item in completion["blockers"]),
+                    409,
+                )
+            r1 = run["blackboard"].get("r1") or {}
+            if r1.get("status") != "CONFIRMED":
+                raise WorkflowError("需求尚未确认发布 R1，不能创建开发任务。", 409)
+            binding = completion.get("binding") or {}
+            if binding.get("r1_sha256") and binding.get("r1_sha256") != r1.get("sha256"):
+                raise WorkflowError("需求确认版本已过期，请重新确认后再创建开发任务。", 409)
+            run, spec = self.design_snapshot(discussion_run_id)
+            assert spec is not None
+            archive = capture(run, self.list_messages(discussion_run_id))
+            source = spec["phase1_source"]
+            if archive["r1_sha256"] != source["r1_sha256"]:
+                raise WorkflowError("需求版本变化，请重新确认。", 409)
+            return spec, {**source, "prd_revision": archive["revision"],
+                          "archive_sha256": freeze(self.store, archive)}
+
     def discussion_archive(self, run_id, revision):
         from .prd_brief import read_archive
         if type(revision) is not int or revision < 0:

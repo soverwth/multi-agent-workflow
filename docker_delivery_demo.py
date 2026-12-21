@@ -1,7 +1,7 @@
 """Run the local 7210 container acceptance, without remote models or existing projects."""
 from pathlib import Path
 import os, sys, json, hashlib, secrets, subprocess, io, zipfile
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from uuid import uuid4
 from review_demo import http, plan, BASE, ROOT
 
@@ -14,6 +14,42 @@ from backend.llm import OpenAICompatibleClient
 
 def dump(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
+
+def discussion_plan():
+    """Use the workflow's real discussion bridge, with explicit offline fixture edits."""
+    title = "个人任务管理 · Docker 自动修复验收"
+    constraints = "前后端本机运行，SQLite 持久化。"
+    discussion = http("runs", idea=title, constraints=constraints, max_rounds=2)["run"]["run_id"]
+    path = "runs/" + discussion
+    http(path + "/until-control-point", run_id=discussion)
+    http(path + "/confirm", run_id=discussion)
+    template = plan("DOCKER-" + uuid4().hex[:8].upper())
+    requirements = template["source_spec"]["requirements"]
+    for item in requirements:
+        item["actor"] = "个人任务管理者"
+    requirements[1]["acceptance"].append("修改状态后刷新仍然生效，删除后列表不再显示")
+    edit = dict(title=title, expected_revision=http(path + "/prd")["prd"]["revision"],
+                requirements=requirements, overview=dict(problem="集中记录个人任务并查看进度。", constraints=constraints),
+                proposal={"architecture": {"frontend": "HTML、CSS 和 JavaScript 任务表单与列表",
+                    "backend": "Python HTTP 服务", "database": "SQLite",
+                    "api": "/api/tasks 增删改查与筛选，/api/health 健康检查"}}, open_questions=[],
+                note="离线验收样例，按固定模板限定两项需求。")
+    with urlopen(Request(BASE + "/api/" + path + "/prd", method="PATCH", data=json.dumps(edit).encode(),
+                         headers={"Content-Type": "application/json"}), timeout=40) as res:
+        edited = json.load(res)["prd"]
+    bridge = http("task-runs/from-discussion", discussion_run_id=discussion, delivery_type="full-web-project")
+    doc = http("task-plans/" + bridge["run"]["plan_id"])["plan"]["document"]
+    source = doc["phase1_source"]
+    assert source["r1_sha256"] == edited["sha256"] and source["prd_revision"] == edited["revision"]
+    print(discussion, "PRD r" + str(edited["revision"]), "B01", doc["plan_version"], flush=True)
+    # A deterministic repair exercise has one operator-bound task, not the full B01 implementation DAG.
+    doc["plan_version"] = template["plan_version"]
+    doc["generated_by"] = "Local Docker repair fixture"
+    task = template["tasks"][0]
+    task.update(project_id=doc["project_id"], spec_version=doc["spec_version"], inputs=[doc["spec_version"]],
+                contract_version=doc["contract_version"], design_refs=["DS-R1", "DS-R2"])
+    return doc, task
+
 
 def run():
     h = http("health")
@@ -28,13 +64,16 @@ def run():
     client.configure(enabled=False)
     api = TaskApi(b02/"data"/"task-state.db", execution_mode="runner", llm_client=client)
     o = api.orchestrator
-    doc = plan("DOCKER-" + uuid4().hex[:8].upper())
-    doc["title"] = doc["source_spec"]["title"] = "个人任务管理 · Docker 自动修复验收"
-    doc["source_spec"]["requirements"][1]["acceptance"].append("修改状态后刷新仍然生效，删除后列表不再显示")
-    doc["input_snapshot"]["spec_sha256"] = hashlib.sha256(json.dumps(doc["source_spec"],sort_keys=True).encode()).hexdigest()
+    doc, task = discussion_plan()
     files = build_fullstack_scaffold(doc["title"])
-    files["DELIVERY.md"] = "# 个人任务管理\n\n在项目目录运行 python backend/app.py 后打开 http://127.0.0.1:5000/ 。\n\n运行 python -m unittest discover -s backend/tests -v 复测接口和 SQLite 持久化。\n"
-    task = doc["tasks"][0]
+    files["DELIVERY.md"] = """# 个人任务管理
+
+解压 source.zip 后进入包含 backend 和 frontend 的目录。使用 Python 3.11 和标准库，无需配置密钥。
+运行 python backend/app.py 后打开 http://127.0.0.1:5000/ 。若端口占用，可加 --port 8090 并同步修改访问地址。
+前端保存后刷新页面。后端修改后按 Ctrl+C 停止，再从同一目录启动。默认数据库为当前目录的 tasks.sqlite3。
+运行 python -m unittest discover -s backend/tests -v 复测接口和 SQLite 持久化。
+这是面向本机的单用户示例，不含账号管理和公网部署配置。
+"""
     task.update(goal="修复后端启动和健康接口，验收完整任务管理项目",req_refs=["R1","R2"],
                 acceptance=["通过 CRUD 和 SQLite 回归","健康接口返回约定字段","页面可以新增并筛选任务"],
                 write_scope=list(files),outputs=list(files),required_test_ids=["TC-API","TC-HEALTH"],
@@ -112,6 +151,23 @@ def acceptance_bundle(rid):
     if (state["result"] != "reviewed" or state["mode"] != "runner" or state["checks"]["signed"] != 1
             or state["run_id"] != audit["run"] or state["version"] != http("task-runs/"+rid+"/acceptance")["review"]["version"]):
         raise RuntimeError("验收结论与当前版本不一致")
+    route = BASE + "/api/task-runs/" + rid + "/project-records?revision=" + state["revision"]
+    with urlopen(route, timeout=40) as res:
+        records = res.read()
+    with zipfile.ZipFile(io.BytesIO(records)) as z:
+        assert z.testzip() is None
+        archive = json.loads(z.read("需求/讨论归档.json"))
+        assert archive["run_id"] == state["baseline"]["discussion"] and archive["r1_sha256"] == state["baseline"]["r1"]
+        assert archive["brief"].strip() == z.read("需求/精简PRD.md").decode().strip()
+        assert json.loads(z.read("验收/验收记录.json"))["revision"] == state["revision"]
+        manifest = json.loads(z.read("交付/MANIFEST.json"))
+        assert {f["path"]: f["sha256"] for f in manifest["files"]} == state["files"]
+        repairs = json.loads(z.read("执行/故障与修复.json"))["repairs"]
+        assert repairs[0]["job"] == audit["job"] and sum(e["stage"] == "patch" for e in repairs[0]["events"]) == 2
+        for line in z.read("SHA256SUMS.txt").decode().splitlines():
+            sha, filename = line.split("  ", 1)
+            assert hashlib.sha256(z.read(filename)).hexdigest() == sha
+    (folder/"项目档案.zip").write_bytes(records)
     patches = [e for e in audit["events"] if e["stage"]=="patch"]
     summary = ["# Docker 自动修复与交付验收", "", "运行 "+rid, "修复记录 "+audit["job"],
                "固定镜像 "+audit["image"], "",
@@ -124,7 +180,7 @@ def acceptance_bundle(rid):
                     "", "签名在运行时核验，包内未保存密钥，不提供离线重新签名。"])
     (folder/"自动修复.md").write_text("\n".join(summary)+"\n", encoding="utf8")
     with zipfile.ZipFile(folder/"交付与验收.zip","w",zipfile.ZIP_DEFLATED) as archive:
-        for name in ("source.zip","自动修复.md","验收报告.md","验收记录.json","container.json",
+        for name in ("source.zip","项目档案.zip","自动修复.md","验收报告.md","验收记录.json","container.json",
                      "repair.png","behavior.png","acceptance.png"):
             archive.write(folder/name,name)
     with zipfile.ZipFile(folder/"交付与验收.zip") as archive:
