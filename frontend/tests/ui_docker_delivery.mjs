@@ -33,6 +33,14 @@ export async function verifyDockerDelivery({base, cdp, openPage, sleep}, rid) {
   try{
     const page=await openPage(cdp,'http://127.0.0.1:'+app.port+'/');
     await check(page,ready,'真实交付应用已加载');
+    const tasksUrl='http://127.0.0.1:'+app.port+'/api/tasks';
+    const listing=async()=>JSON.stringify((await (await fetch(tasksUrl)).json()).items);
+    const before=await listing();
+    for (const invalid of [{title:'   '},{title:name,priority:'invalid'},{title:name,status:'invalid'}]){
+      const res=await fetch(tasksUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(invalid)});
+      if(res.status!==400 || await listing()!==before) throw Error('无效输入处理错误');
+    }
+    console.log('PASS 空白标题、错误优先级和错误状态均被拒绝，数据不变');
     await page.evaluate("document.querySelector('#task-title').value='"+name+"';document.querySelector('#task-priority').value='high';document.querySelector('#task-form button').click()");
     await check(page,row,'新增任务');
     const change=async (selector,val)=>{
@@ -59,7 +67,7 @@ export async function verifyDockerDelivery({base, cdp, openPage, sleep}, rid) {
   } finally {
     await api('runtime/stop',{run_id:rid,owner_token:app.owner_token});
   }
-  for(const [req,evidence] of [['R1','浏览器点击新增，查询到 '+name],['R2','浏览器实测两项筛选、修改状态、受控重启后 SQLite 数据保留、删除和刷新均通过。']]){
+  for(const [req,evidence] of [['R1','接口拒绝三类无效输入且数据不变。浏览器点击新增，查询到 '+name],['R2','浏览器实测两项筛选、修改状态、受控重启后 SQLite 数据保留、删除和刷新均通过。']]){
     const s=await read();
     if(s.version!==initial.version) throw Error('交付物发生变化，停止提交');
     await api(path,{action:'review',revision:s.revision,req,verdict:'pass',evidence});

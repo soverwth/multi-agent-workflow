@@ -37,6 +37,7 @@ from .specification_review import design_document, requirements_document
 from .llm import OpenAICompatibleClient
 from .prd import build_prd_document, export_prd
 from .prd_brief import brief_document
+from .prd_standard import standard_document
 from .store import BlackboardStore
 from .task_api import TaskApi
 from .websocket import WorkflowEventHub, WebSocketClient, serve_websocket, websocket_accept
@@ -358,11 +359,13 @@ class RequestHandler(BaseHTTPRequestHandler):
                     self._json({"design_spec": spec, "source_run_id": parts[2]})
                 else:
                     prd = build_prd_document(run)
+                    brief = brief_document(prd, run["blackboard"])
                     self._json({
                         "run_id": run["run_id"],
                         "prd": prd,
                         "requirements": requirements_document(run, prd=prd),
-                        "brief": brief_document(prd, run["blackboard"]),
+                        "brief": brief,
+                        "standard": standard_document(prd, run["blackboard"], brief),
                         "design": design_document(spec) if spec else None,
                         "design_baseline": spec["baseline"] if spec else None,
                         "completion_check": service.controller.completion_check(run["run_id"]),

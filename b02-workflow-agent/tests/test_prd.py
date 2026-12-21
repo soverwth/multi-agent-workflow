@@ -179,6 +179,47 @@ class PrdDocumentTests(unittest.TestCase):
                 self.assertIn(check, brief["markdown"])
         self.assertEqual(before, json.dumps(document))
 
+    def test_standard_view_keeps_business_details_without_mutating_confirmation(self):
+        from backend.prd_standard import standard_document
+        run = self.completed_run()
+        document = build_prd_document(run)
+        first = document["requirements"][0]
+        first.update(description="提交书名和成色。", preconditions=["已登录。"],
+                     main_flow=["提交书名和成色。", "核对发布结果。"],
+                     exception_flows=["缺少书名时保留草稿。"], verification="manual",
+                     input_fields=[{"name": "book", "label": "书名", "type": "string"}],
+                     output_fields=[{"name": "id", "label": "发布编号", "type": "integer"}])
+        for item in document["requirements"]:
+            item["constraints"] = ["不得公开手机号。"]
+        document["proposal"] = {"scope_in": ["校内发布"], "privacy_and_security": "只显示昵称。",
+                                "validation_plan": {"experiments": ["复查失败提示。"]}}
+        board = run["blackboard"]
+        board["r1"]["accepted_risks"] = [{"summary": "身份源待接入", "status": "deferred",
+                                           "verification": "校验测试账号", "affected_req_ids": [first["req_id"]]}]
+        board["claims"] = [{"content": "讨论原文仅归档"}]
+        original = json.dumps([board, document])
+        view = standard_document(document, board)
+        self.assertEqual(len(view["sections"]), 5)
+        text = view["markdown"]
+        for detail in ("前置条件", "已登录。", "核对发布结果。", "缺少书名时保留草稿。", "书名", "发布编号",
+                       "校内发布", "只显示昵称。", "复查失败提示。", "暂缓", "身份源待接入", "校验测试账号", "人工核验"):
+            self.assertIn(detail, text)
+        self.assertEqual(text.count("不得公开手机号。"), 1)
+        self.assertEqual(text.count("提交书名和成色。"), 1)
+        self.assertNotIn("讨论原文仅归档", text)
+        self.assertEqual(original, json.dumps([board, document]))
+
+    def test_standard_view_marks_missing_checks_and_preserves_plain_text_proposal(self):
+        from backend.prd_standard import standard_document
+        run = self.completed_run()
+        document = build_prd_document(run)
+        document["proposal"] = {"summary": "客户端只需浏览器。"}
+        document["requirements"][0]["acceptance"] = []
+        result = standard_document(document, run["blackboard"])["markdown"]
+        self.assertIn("尚未明确验收条件的需求", result)
+        self.assertIn("客户端只需浏览器。", result)
+        self.assertNotIn("尚未确定技术方案", result)
+
     def test_archive_remains_bound_to_old_version(self):
         run = self.completed_run()
         rid = run["run_id"]

@@ -27,6 +27,8 @@ def _requirements(controller, source, state, files):
             raise WorkflowError("讨论归档与任务的 R1 摘要不一致。", 409)
         files["需求/讨论归档.json"] = archive
         files["需求/精简PRD.md"] = archive["brief"]
+        if archive.get("standard"):
+            files["需求/标准PRD.md"] = archive["standard"]
         return f"讨论 {archive['run_id']} · PRD r{archive['revision']} · R1 {archive['r1_sha256']}"
     origin = "旧计划未冻结讨论，按任务输入导出" if source.get("run_id") else "导入规格，无关联讨论"
     lines = ["# 需求快照", "", origin, ""]

@@ -112,12 +112,15 @@ def scrub(value):
 def capture(run, messages):
     board = run["blackboard"]
     from .prd import build_prd_document
+    from .prd_standard import standard_document
     prd = build_prd_document(run)
+    brief = brief_document(prd, board)
     fields = ("claims","objections","discussion_issues","decisions","stances","signoffs","user_context",
               "clarification_history","semantic_review","semantic_risk_acceptance","open_questions")
     return scrub({"schema_version":"discussion.v1", "run_id":run["run_id"], "revision":prd["revision"],
                   "r1_id":prd.get("r1_id"), "r1_sha256":prd.get("sha256"), "updated_at":run.get("updated_at"),
-                  "brief":brief_document(prd, board)["markdown"], "budget":run.get("budget"), "failure":run.get("failure"),
+                  "brief":brief["markdown"], "standard":standard_document(prd, board, brief)["markdown"],
+                  "budget":run.get("budget"), "failure":run.get("failure"),
                   "messages":list(reversed(messages)), "events":run["events"],
                   "discussion":{key:board[key] for key in fields if key in board}})
 

@@ -123,14 +123,22 @@ async function main() {
     check(!documentText.includes("{'title':"), '不再向普通读者展示 Python 字典原文');
     check(await evaluate(`document.querySelectorAll('.prd-requirement').length`) >= 5, '需求条目完整渲染');
     check(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), '桌面页面无横向溢出');
+    check(await evaluate("document.querySelector('.prd-editions [aria-pressed=true]')?.textContent==='标准版'"), '标准版默认选中');
+    check(documentText.includes('前置条件') && documentText.includes('主流程') && documentText.includes('异常与边界场景'), '标准版显示流程和异常');
+    check(await clickText('.prd-document-actions button','下载标准版'), '下载标准版');
+    await sleep(800);
+    const standard = readFileSync(join(DOWNLOAD, RUN_ID+'_PRD_r'+prd.revision+'_standard.md'), 'utf8');
+    check(await clickText('.prd-editions button','精简版'), '切换至精简版');
+    await sleep(200);
     check(await clickText('.prd-document-actions button','下载精简版'), '下载精简版');
     await sleep(800);
     const brief = readFileSync(join(DOWNLOAD, RUN_ID+'_PRD_r'+prd.revision+'_brief.md'), 'utf8');
     const review = await (await fetch(BASE+'/api/runs/'+RUN_ID+'/specification-review')).json();
+    check(standard === review.standard.markdown && standard.length > brief.length, '标准版下载与展示内容一致');
     check(brief === review.brief.markdown && !brief.includes('讨论决定与角色确认'), '精简版与页面数据一致');
-    check(await clickText('.prd-document-actions button','查看详版'), '保留完整文档');
+    check(await clickText('.prd-editions button','详版'), '保留完整文档');
     await sleep(200);
-    check(await clickText('.prd-document-actions button','查看精简版'), '返回精简文档');
+    check(await clickText('.prd-editions button','标准版'), '返回标准文档');
     await sleep(200);
     const desktop = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, sessionId);
     await import('node:fs').then(({ writeFileSync }) => writeFileSync(join(OUTPUT, 'desktop.png'), Buffer.from(desktop.data, 'base64')));
@@ -178,7 +186,8 @@ async function main() {
     await sleep(800);
     const archive = JSON.parse(readFileSync(join(DOWNLOAD,RUN_ID+'_r'+prd.revision+'_discussion.json'), 'utf8'));
     check(archive.brief===brief && archive.r1_sha256===prd.sha256, '归档保留原版正文与哈希');
-    check(await clickText('.prd-document-actions button','查看详版'), '下载前切换至完整文档');
+    check(archive.standard===standard, '归档保留标准版');
+    check(await clickText('.prd-editions button','详版'), '下载前切换至完整文档');
     await sleep(200);
     check(await clickText('.prd-document-actions button', '下载文档'), '点击下载独立需求文档');
     await sleep(1500);
@@ -190,6 +199,7 @@ async function main() {
       check(!markdown.includes('控制伪代码') && !markdown.includes('控制事件回放'), '下载文件不包含流程伪代码或事件日志');
     }
 
+    check(await clickText('.prd-editions button','标准版'), '手机端检查标准版');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true }, sessionId);
     await sleep(500);
     await evaluate(`document.querySelector('.stage-panel')?.scrollTo(0, 0)`);
@@ -207,7 +217,7 @@ async function main() {
     check(cdp.badResponses.length === 0, `浏览器无 HTTP 4xx/5xx${cdp.badResponses.length ? `：${cdp.badResponses.join('；')}` : ''}`);
     await cdp.send('Page.navigate', { url: BASE+'/?prd='+RUN_ID }, sessionId);
     await sleep(1800);
-    check(await evaluate("document.querySelector('.prd-document')?.innerText.includes('校园二手教材交换平台')"), '精简需求直达链接打开正确项目');
+    check(await evaluate("document.querySelector('.prd-document')?.innerText.includes('校园二手教材交换平台')"), '标准需求直达链接打开正确项目');
     await cdp.send('Page.navigate', { url: BASE+'/?repairs' }, sessionId);
     await sleep(1500);
     check(await evaluate("document.querySelector('dialog[open]')?.innerText.includes('项目修复记录')"), '修复记录直达链接');

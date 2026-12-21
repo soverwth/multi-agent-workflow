@@ -111,6 +111,7 @@ export interface SpecificationReview {
   prd: PrdDocument;
   requirements: SpecificationDocument;
   brief?: SpecificationDocument;
+  standard?: SpecificationDocument;
   design: SpecificationDocument | null;
   design_baseline: Record<string, unknown> | null;
   completion_check?: CompletionCheck | null;

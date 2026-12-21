@@ -291,7 +291,7 @@ export function RequirementsView({
   const [loadedPrd, setPrd] = useState<PrdDocument | null>(null);
   const [loadedReview, setReview] = useState<SpecificationReview | null>(null);
   const [visualization, setVisualization] = useState<VisualizationData | null>(null);
-  const [compact, setCompact] = useState(true);
+  const [edition, setEdition] = useState<'standard' | 'brief' | 'full'>('standard');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('document');
   const [reviewing, setReviewing] = useState<'refine' | 'review' | null>(null);
   const [error, setError] = useState('');
@@ -377,8 +377,9 @@ export function RequirementsView({
   const remainingRiskIds = completion?.semantic_review?.remaining_risk_ids
     ?? semanticRiskIds.filter((id) => !acceptedRiskIds.has(id));
   const semanticPending = Boolean(semanticReview && semanticStatus !== 'PASSED' && semanticStatus !== 'pass');
-  const brief = compact ? specification?.brief : undefined;
-  const shown = brief ?? specification?.requirements;
+  const reading = edition === 'full' ? undefined : specification?.[edition] ?? specification?.brief;
+  const shown = reading ?? specification?.requirements;
+  const activeEdition = !reading ? 'full' : reading === specification?.standard ? 'standard' : 'brief';
   const saveArchive = async (revision:number) => {
     try {
       const file = await exportDiscussion(apiBase, selectedRunId, revision);
@@ -401,7 +402,8 @@ export function RequirementsView({
     return prd.requirements.filter((item) => {
       if (priority !== 'all' && item.priority !== priority) return false;
       if (!keyword) return true;
-      const fields = [item.req_id, item.title, item.description, item.actor, asText(item.main_flow), asText(item.exception_flows), asText(item.acceptance)];
+      const fields = [item.req_id, item.title, item.description, item.actor, asText(item.preconditions),
+        asText(item.main_flow), asText(item.exception_flows), asText(item.acceptance), asText(item.constraints)];
       return fields.join(' ').toLowerCase().includes(keyword);
     });
   }, [prd, priority, query]);
@@ -608,19 +610,25 @@ export function RequirementsView({
                 <header className="prd-document-header">
                   <div>
                     <h3>{prd.title}</h3>
-                    <p>{brief?.summary || prd.overview.problem || '尚未形成问题定义，可在编辑模式中补充。'}</p>
+                    <p>{reading?.summary || prd.overview.problem || '尚未形成问题定义，可在编辑模式中补充。'}</p>
                   </div>
                   {!editor && (
                     <div className="prd-document-actions">
-                      {specification?.brief && <button type="button" className="btn" onClick={() => setCompact(!compact)}>{compact ? '查看详版' : '查看精简版'}</button>}
                       <button type="button" className="btn" onClick={() => { setEditor(editorFromPrd(prd)); setNotice(''); }}>编辑文档</button>
                       <button type="button" className="btn primary" disabled={!specification} aria-label="下载需求规格 Markdown"
-                        onClick={() => shown && downloadSpecification(shown.filename, shown.markdown)}>{brief ? '下载精简版' : '下载文档'}</button>
+                        onClick={() => shown && downloadSpecification(shown.filename, shown.markdown)}>{activeEdition === 'standard' ? '下载标准版' : activeEdition === 'brief' ? '下载精简版' : '下载文档'}</button>
                     </div>
                   )}
                 </header>
 
-                {(!brief || editor) && <div className="prd-meta-strip">
+                {!editor && specification?.brief && (
+                  <div className="prd-editions" role="group" aria-label="需求规格版本">
+                    {specification.standard && <button type="button" aria-pressed={activeEdition === 'standard'} onClick={() => setEdition('standard')}>标准版</button>}
+                    <button type="button" aria-pressed={activeEdition === 'brief'} onClick={() => setEdition('brief')}>精简版</button>
+                    <button type="button" aria-pressed={activeEdition === 'full'} onClick={() => setEdition('full')}>详版</button>
+                  </div>
+                )}
+                {(!reading || editor) && <div className="prd-meta-strip">
                   <span>版本 <strong>r{prd.revision}</strong></span>
                   <span>来源 <strong>{sourceLabel(prd.generation_source)}</strong></span>
                   <span>需求 <strong>{prd.requirements.length} 项</strong></span>
@@ -692,13 +700,13 @@ export function RequirementsView({
                       </section>
                     ))}
 
-                    {!brief && <section className="prd-doc-section">
+                    {!reading && <section className="prd-doc-section">
                       <div className="prd-section-heading"><div><h4>产品方案</h4><p>范围、流程、风险与验证方式。</p></div></div>
                       <ProposalView proposal={prd.proposal} />
                     </section>}
 
                     <section className="prd-doc-section prd-requirements-section">
-                      <div className="prd-section-heading"><div><h4>功能需求</h4><p>搜索关键词，或按优先级查看；点击需求可展开或收起。</p></div><span className="badge neutral">{filteredRequirements.length} / {prd.requirements.length} 项</span></div>
+                      <div className="prd-section-heading"><div><h4>功能需求</h4><p>可搜索流程、异常和验收条件，也可按优先级筛选。</p></div><span className="badge neutral">{filteredRequirements.length} / {prd.requirements.length} 项</span></div>
                       <div className="prd-requirement-tools">
                         <div className="field prd-search"><label htmlFor="requirement-search">搜索需求</label><input id="requirement-search" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="输入编号、功能或验收关键词" /></div>
                         <div className="field"><label htmlFor="priority-filter">优先级</label><select id="priority-filter" value={priority} onChange={(event) => setPriority(event.target.value)}><option value="all">全部优先级</option>{priorities.map((item) => <option key={item} value={item}>{item}</option>)}</select></div>
@@ -721,7 +729,7 @@ export function RequirementsView({
                       {!filteredRequirements.length && <div className="empty-state"><p>没有符合当前条件的需求。</p><button type="button" className="text-link" onClick={() => { setQuery(''); setPriority('all'); }}>清除筛选</button></div>}
                     </section>
 
-                    {brief ? brief.sections.slice(3).map(section =>
+                    {reading ? reading.sections.slice(3).map(section =>
                       <section className="prd-doc-section" key={section.title}>
                         <h4>{section.title}</h4><SpecificationBlocks blocks={section.blocks} />
                       </section>) : <section className="prd-doc-section">

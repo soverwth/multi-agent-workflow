@@ -52,6 +52,8 @@ class ProjectRecordsTests(DeliveryHttpFixture):
         self.assertEqual(snapshot["revision"], prd["revision"])
         self.assertEqual(snapshot["r1_sha256"], source["r1_sha256"])
         self.assertNotIn("后续修订", str(snapshot))
+        self.assertEqual(before["需求/标准PRD.md"].decode().strip(), snapshot["standard"].strip())
+        self.assertIn("主流程", snapshot["standard"])
         self.assertEqual(before["需求/精简PRD.md"].decode().strip(), snapshot["brief"].strip())
         self.assertIn("待验证", before["验收/测试报告.md"].decode())
 

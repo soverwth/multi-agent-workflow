@@ -27,13 +27,47 @@ def discussion_plan():
     requirements = template["source_spec"]["requirements"]
     for item in requirements:
         item["actor"] = "个人任务管理者"
-    requirements[1]["acceptance"].append("修改状态后刷新仍然生效，删除后列表不再显示")
+    requirements[0].update(
+        preconditions=["打开本机任务页，等待列表加载完成。"],
+        main_flow=["填写任务标题并选择优先级，点击新增任务。",
+                   "前端去除标题两端的空白，向后端提交标题、优先级和初始状态。",
+                   "后端保存任务并返回编号。前端重新读取列表，用户可以按标题找到刚新增的任务。"],
+        exception_flows=["标题为空或仅含空白时不能创建任务。", "接口收到不支持的状态或优先级时拒绝写入。"],
+        input_fields=[dict(name="title", label="任务标题", type="string", required=True),
+                      dict(name="priority", label="优先级", type="string", required=False)],
+        output_fields=[dict(name="id", label="任务编号", type="integer", required=True)],
+        constraints=["新任务默认为待办。优先级可选低、中、高，接口未传优先级时按中处理。"])
+    requirements[0]["acceptance"].append("接口提交纯空白标题或无效优先级时返回 400，列表无新增任务")
+    requirements[1].update(
+        title="按状态和优先级筛选，保存任务变更",
+        description="用户可以专注查看符合条件的任务，更新进度或删除任务，重新打开页面后继续使用上次保存的结果。",
+        preconditions=["已有一条可修改的高优先级任务。"],
+        main_flow=["将任务状态从待办切换为已完成，等待保存成功。",
+                   "分别选择优先级和状态，列表只保留同时满足两个条件的条目。",
+                   "重启服务并刷新页面，核对该任务的状态，再删除任务并重新加载列表。"],
+        exception_flows=["没有匹配项时不显示其他任务。清除筛选后可以再次看到未删除的任务。"],
+        input_fields=[dict(name="status", label="状态筛选", type="string", required=False),
+                      dict(name="priority", label="优先级筛选", type="string", required=False)],
+        output_fields=[dict(name="items", label="匹配的任务列表", type="array", required=True)],
+        constraints=["状态可选待办、进行中和已完成。重启时使用原数据库文件。"])
+    requirements[1]["acceptance"].extend(["高优先级的已完成任务在待办筛选下不可见，切回已完成后可见",
+                                           "重启服务并刷新后仍能读到已完成状态，删除后刷新不再显示该任务"])
     edit = dict(title=title, expected_revision=http(path + "/prd")["prd"]["revision"],
-                requirements=requirements, overview=dict(problem="集中记录个人任务并查看进度。", constraints=constraints),
-                proposal={"architecture": {"frontend": "HTML、CSS 和 JavaScript 任务表单与列表",
-                    "backend": "Python HTTP 服务", "database": "SQLite",
-                    "api": "/api/tasks 增删改查与筛选，/api/health 健康检查"}}, open_questions=[],
-                note="离线验收样例，按固定模板限定两项需求。")
+                requirements=requirements, overview=dict(
+                    problem="个人任务散落在临时记录中，用户难以判断哪些事项需要优先处理，也容易在重启应用后丢失已完成的进度。",
+                    constraints=constraints),
+                proposal={"objectives":["通过同一张任务列表记录待办、核对优先级并跟踪完成状态。"],
+                    "scope_in":["单人使用，支持新增、查询、筛选、更新状态和删除任务。"],
+                    "scope_out":["本次演练不覆盖多用户协作、跨设备同步和公网部署。"],
+                    "risks":[{"risk":"启动时改用其他数据库会看到不同的任务列表。",
+                              "mitigation":"从相同目录启动并保持数据库路径一致。"}],
+                    "architecture": {"frontend": "HTML、CSS 和 JavaScript 任务表单与列表",
+                        "backend": "Python HTTP 服务，负责参数校验、查询和更新。",
+                        "database": "SQLite，默认保存到工作目录下的 tasks.sqlite3。",
+                        "api": "通过 /api/tasks 新增和查询任务，按编号修改或删除。通过 /api/health 检查服务状态。"},
+                    "validation_plan":["先用接口用例检查参数校验和增删改查，再通过浏览器验证筛选、刷新和服务重启。",
+                                       "使用独立测试任务，复测完成后删除该条记录。"]}, open_questions=[],
+                note="离线验收样例，补齐两项需求的操作流程、数据字段和异常处理。")
     with urlopen(Request(BASE + "/api/" + path + "/prd", method="PATCH", data=json.dumps(edit).encode(),
                          headers={"Content-Type": "application/json"}), timeout=40) as res:
         edited = json.load(res)["prd"]
@@ -159,6 +193,7 @@ def acceptance_bundle(rid):
         archive = json.loads(z.read("需求/讨论归档.json"))
         assert archive["run_id"] == state["baseline"]["discussion"] and archive["r1_sha256"] == state["baseline"]["r1"]
         assert archive["brief"].strip() == z.read("需求/精简PRD.md").decode().strip()
+        assert archive["standard"].strip() == z.read("需求/标准PRD.md").decode().strip()
         assert json.loads(z.read("验收/验收记录.json"))["revision"] == state["revision"]
         manifest = json.loads(z.read("交付/MANIFEST.json"))
         assert {f["path"]: f["sha256"] for f in manifest["files"]} == state["files"]

@@ -1146,6 +1146,31 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
 .prd-document-header h3 { margin: 0; font-size: 28px; line-height: 1.35; letter-spacing: -.02em; overflow-wrap: anywhere; }
 .prd-document-header p { margin: 12px 0 0; color: var(--text-2); font-size: 16px; line-height: 1.75; }
 .prd-document-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; }
+.prd-editions {
+  display: inline-flex;
+  margin: 0 20px 16px;
+  padding: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-2, #f2f4f7);
+}
+.prd-editions button {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--text-2);
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.prd-editions button[aria-pressed="true"] {
+  background: var(--primary);
+  color: white;
+  font-weight: 650;
+}
+.prd-editions button:hover:not([aria-pressed="true"]) { color: var(--primary); }
 .prd-meta-strip {
   display: flex;
   align-items: center;
