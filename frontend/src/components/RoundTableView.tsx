@@ -74,7 +74,7 @@ const STOP_REASON_LABEL: Record<string, string> = {
   NO_PROGRESS: '连续两轮没有实质进展',
   SCOPE_STOPPED: '未能整合出统一首版方案',
   REVIEW_STOPPED: '统一方案仍有异议',
-  PROPOSAL_REVISION_LIMIT: 'Proposal 修订次数达到上限',
+  PROPOSAL_REVISION_LIMIT: '方案修订次数达到上限',
   REVISION_REJECTED: '修改方案未通过复核',
   BLOCKING_ISSUES_REMAIN: '仍有阻断本期的暂不处理问题',
   MODEL_CALL_LIMIT: '模型调用次数达到上限',
@@ -373,7 +373,7 @@ export function RoundTableView({
           {view === 'live' && (canReconsider || canRetry) && (
             <button type="button" className="btn primary" disabled={stepping} onClick={onRecover}>
               {stepping && '处理中…'}
-              {!stepping && (canResumeCritique ? '恢复评审并继续' : canRetry ? '重试并继续' : proposalReview ? '修订方案并复审' : '让 Agent 拟方案并复议')}
+              {!stepping && (canResumeCritique ? '恢复评审并继续' : canRetry ? '重试并继续' : proposalReview ? '修订方案并复审' : '让智能体拟方案并复议')}
             </button>
           )}
           {view === 'live' && atConfirmPoint && <button type="button" className="btn primary" disabled={stepping} onClick={onConfirm}>发起评审确认</button>}
@@ -812,7 +812,7 @@ export function RoundTableView({
             <section className="card card-pad budget-card" aria-label="讨论预算与批次">
               <details open={discussion.status === 'STOPPED' && !discussion.blackboard?.r1}>
                 <summary className="budget-summary">
-                  <span className="budget-summary-title">讨论预算</span>
+                  <span className="budget-summary-title">讨论进度</span>
                   <span className="muted">
                     轮次 {budget?.batch_rounds_used ?? 0}/{budget?.batch_round_limit ?? discussion.max_rounds ?? '—'}
                     {' · '}累计 {budget?.cumulative_rounds_used ?? discussion.round ?? 0}/{budget?.cumulative_round_limit ?? '—'}
@@ -825,12 +825,12 @@ export function RoundTableView({
                   </dd>
                   <dt>累计轮次</dt>
                   <dd>{budget?.cumulative_rounds_used ?? discussion.round ?? 0} / {budget?.cumulative_round_limit ?? '—'}</dd>
-                  <dt>Proposal 修订</dt>
+                  <dt>方案修订</dt>
                   <dd>{budget?.proposal_revisions_used ?? 0} / {budget?.proposal_revision_limit ?? 3}</dd>
                   <dt>模型调用</dt>
                   <dd>{budget?.model_calls_used ?? '—'} / {budget?.model_call_limit ?? '—'}</dd>
                   <dt>耗时</dt>
-                  <dd>{budget?.elapsed_seconds ?? 0}s / {budget?.time_limit_seconds ?? '—'}s</dd>
+                  <dd>{budget?.elapsed_seconds ?? 0} 秒 / {budget?.time_limit_seconds ? `${budget.time_limit_seconds} 秒` : '不限'}</dd>
                   <dt>停止原因</dt>
                   <dd>{stopReason ? (STOP_REASON_LABEL[stopReason] ?? stopReason) : '未停止'}</dd>
                 </dl>
@@ -985,7 +985,7 @@ export function RoundTableView({
           <section className="card card-pad">
             <div className="card-head" style={{ marginBottom: 8 }}>
               <h3>规格完成度</h3>
-              <span className="badge neutral">阶段一终点</span>
+              <span className="badge neutral">设计阶段</span>
             </div>
             <dl className="kv">
               <dt>需求条目</dt><dd>{requirementCount} 条</dd>

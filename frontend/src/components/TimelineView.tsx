@@ -6,6 +6,7 @@
  */
 
 import { useMemo } from 'react';
+import { agentLabel, blockName } from '../constants/agentLabels';
 import { statusColors, statusLabels } from '../constants/status';
 import { progressLabel } from '../utils/executionProgress';
 import type { Task } from '../types/task';
@@ -33,8 +34,8 @@ export function TimelineView({ tasks, selectedId, onSelect }: Props) {
           <strong>任务排期视图</strong>
           <span>
             {model.hasRealTime
-              ? '基于真实 start/finish 时间戳；无时间戳的任务按依赖顺序估算放置'
-              : '快照无真实时间戳，按依赖链与耗时估算相对排期'}
+              ? '按实际开始和结束时间排布；没有时间记录的任务按依赖顺序估算。'
+              : '没有精确时间记录，按依赖关系与耗时估算位置。'}
           </span>
         </div>
         <div className="timeline-critical">
@@ -69,7 +70,7 @@ export function TimelineView({ tasks, selectedId, onSelect }: Props) {
               >
                 <span className="timeline-row-label">
                   <b>{row.task.task_id}</b>
-                  <small>{row.task.block_id ?? row.task.assignee ?? '—'}</small>
+                  <small>{row.task.block_id ? blockName(row.task.block_id) : agentLabel(row.task.assignee)}</small>
                 </span>
                 <span className="timeline-track">
                   <span className="timeline-gridlines" aria-hidden="true">
@@ -101,7 +102,7 @@ export function TimelineView({ tasks, selectedId, onSelect }: Props) {
             {statusLabels[status]}
           </span>
         ))}
-        <span className="timeline-foot-note">点击任意行可在右侧查看详情（与 DAG 联动）</span>
+        <span className="timeline-foot-note">点击任意行查看详情</span>
       </div>
     </div>
   );

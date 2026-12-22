@@ -501,13 +501,43 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(200, self.call("DELETE", path)[0])
         self.assertFalse(list((self.deliverables / ".history-deletions").glob(f"*/{run_id}")))
 
+    def test_dispatch_guards_only_the_current_run_until_completion(self):
+        api = RequestHandler.service.task_api
+        current = "TASK-RUN-ACTIVE-GUARD"
+        neighbor = "TASK-RUN-IDLE-NEIGHBOR"
+        self._start_run(current)
+        self._start_run(neighbor)
+        entered, release = threading.Event(), threading.Event()
+
+        def between_steps(*args, **kwargs):
+            with api.orchestrator._dispatch_lock:
+                entered.set()
+                release.wait(10)
+                raise RuntimeError("interrupted")
+
+        with patch.object(api.orchestrator, "_run_inner", side_effect=between_steps), ThreadPoolExecutor() as pool:
+            future = pool.submit(api.orchestrator.run, current)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.call("DELETE", f"/api/task-runs/{current}")[0], 409)
+                self.assertEqual(self.call("DELETE", f"/api/task-runs/{neighbor}")[0], 200)
+            finally:
+                release.set()
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                future.result(timeout=5)
+        self.assertEqual(self.call("DELETE", f"/api/task-runs/{current}")[0], 200)
+
     def test_history_delete_rejects_active_task_and_confines_legacy_ids(self):
         store = RequestHandler.service.task_api.store
         run_id = "TASK-RUN-HISTORY-ACTIVE"
         self._start_run(run_id)
         task_id = store.list_task_states(run_id)[0]["task_id"]
-        store.update_task_state(run_id, task_id, state="RUNNING")
-        self.assertEqual(409, self.call("DELETE", f"/api/task-runs/{run_id}")[0])
+        for state in ("RUNNING", "REVIEWING"):
+            store.update_task_state(run_id, task_id, state=state)
+            row = next(r for r in self.call("GET", "/api/task-runs")[1]["runs"] if r["run_id"] == run_id)
+            self.assertEqual(row["active_tasks"], 1)
+            self.assertEqual(row["execution_mode"], store.get_run(run_id)["execution_mode"])
+            self.assertEqual(409, self.call("DELETE", f"/api/task-runs/{run_id}")[0])
         self.assertIsNotNone(store.get_run(run_id))
         store.update_task_state(run_id, task_id, state="READY")
 

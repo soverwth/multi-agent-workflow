@@ -1,5 +1,6 @@
 import { Handle, Position } from '@xyflow/react';
 import type { CSSProperties } from 'react';
+import { agentLabel, blockName } from '../constants/agentLabels';
 import { statusColors } from '../constants/status';
 import type { Task } from '../types/task';
 import { progressLabel } from '../utils/executionProgress';
@@ -8,15 +9,6 @@ import { Elapsed } from './ExecutionProgress';
 export interface TaskNodeData extends Record<string, unknown> {
   task: Task;
 }
-
-const BLOCK_LABELS: Record<string, string> = {
-  B01: 'B01 计划',
-  B02: 'B02 编排',
-  B03: 'B03 黑板',
-  B04: 'B04 执行',
-  B05: 'B05 展示',
-  B06: 'B06 质量',
-};
 
 function formatDuration(seconds: number | null | undefined): string | null {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null;
@@ -33,9 +25,9 @@ export function TaskNode({ data, selected }: { data: TaskNodeData; selected?: bo
   const isFailed = task.status === 'FAILED' || task.status === 'BLOCKED';
   const hasRetried = task.retry_count > 0;
   const duration = formatDuration(task.duration_seconds);
-  const blockLabel = task.block_id ? BLOCK_LABELS[task.block_id] || task.block_id : null;
+  const blockLabel = task.block_id ? blockName(task.block_id) : null;
   const nodeType = task.node_type || 'task';
-  const semanticLabel = nodeType === 'decision' ? '◆ 判定' : nodeType === 'checkpoint' ? '⚓ 检查点' : nodeType === 'join' ? '⇉ 汇合' : null;
+  const semanticLabel = nodeType === 'decision' ? '◆ 判定' : nodeType === 'checkpoint' ? '◆ 检查点' : nodeType === 'join' ? '◆ 汇总' : null;
   const classes = [
     'task-node', `task-node-${nodeType}`, selected && 'is-selected', isRunning && 'is-running',
     (isReviewing || isRetrying) && 'is-dashed',
@@ -61,25 +53,19 @@ export function TaskNode({ data, selected }: { data: TaskNodeData; selected?: bo
       {/* 负责 Block + 执行角色（D24：展示负责 Block） */}
       <span className="task-node-owner">
         {blockLabel ? `${blockLabel} · ` : ''}
-        {task.assignee}
+        {agentLabel(task.assignee)}
       </span>
 
-      {/* 可追踪：当前尝试 + 重试次数 + 耗时 + 输入版本 */}
       <div className="task-node-evidence">
-        <span title="派发编号 attempt_id">#{task.attempt_id || 0}</span>
+        <span title="第几次尝试">第 {task.attempt_id || 1} 次</span>
         {hasRetried && (
-          <span title="失败重派次数 retry_count" className="task-node-retry">
-            retry {task.retry_count}
+          <span title="重试次数" className="task-node-retry">
+            重试 {task.retry_count} 次
           </span>
         )}
         {(isRunning || isReviewing) && task.source === 'real' && task.started_at
           ? <Elapsed start={task.started_at} /> : duration && <span title="耗时">{duration}</span>}
         {task.priority && <span title="优先级">{task.priority}</span>}
-        {task.input_snapshot && (
-          <span title="输入快照版本" style={{ marginLeft: 'auto', fontFamily: 'monospace' }}>
-            {task.input_snapshot.slice(0, 7)}
-          </span>
-        )}
       </div>
 
       {isFailed && (

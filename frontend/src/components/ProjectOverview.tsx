@@ -5,7 +5,7 @@
  * 模拟模式下读取由真实编排器产出的本地 fixture，并明确标注。
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   deleteHistory,
   listDiscussionRuns,
@@ -50,6 +50,50 @@ interface Props {
   onDeleted?: (entries: HistoryRecordRef[]) => void;
 }
 
+function runStatusText(run: TaskRunSummary): string {
+  const status = run.status ?? 'PENDING';
+  if (status === 'RUNNING') {
+    if ((run.active_tasks ?? 0) > 0) return '正在执行';
+    if (run.execution_mode === 'mock') return '计划已生成，等待执行';
+    return '等待继续执行';
+  }
+  return narrativeForStatus(status);
+}
+
+/** 每个项目只展示一个代表运行：同一计划优先真实运行，同一项目优先最新已完成的运行。 */
+function pickProjectRuns(runs: TaskRunSummary[]): TaskRunSummary[] {
+  const byPlan = new Map<string, TaskRunSummary>();
+  const ordered = [...runs].sort((left, right) => (right.created_at ?? '').localeCompare(left.created_at ?? ''));
+  for (const run of ordered) {
+    const key = run.plan_id || run.run_id;
+    const existing = byPlan.get(key);
+    if (!existing) {
+      byPlan.set(key, run);
+      continue;
+    }
+    const preferRunner = run.execution_mode === 'runner' && existing.execution_mode !== 'runner';
+    const sameModeNewer = run.execution_mode === existing.execution_mode
+      && (run.created_at ?? '') > (existing.created_at ?? '');
+    if (preferRunner || sameModeNewer) byPlan.set(key, run);
+  }
+  const byProject = new Map<string, TaskRunSummary>();
+  for (const run of byPlan.values()) {
+    const key = run.project_id || run.plan_id || run.run_id;
+    const existing = byProject.get(key);
+    if (!existing) {
+      byProject.set(key, run);
+      continue;
+    }
+    const runScore = run.status === 'SUCCEEDED' ? 2 : 1;
+    const existingScore = existing.status === 'SUCCEEDED' ? 2 : 1;
+    if (runScore > existingScore || (runScore === existingScore
+      && (run.created_at ?? '') > (existing.created_at ?? ''))) {
+      byProject.set(key, run);
+    }
+  }
+  return [...byProject.values()].sort((left, right) => (right.created_at ?? '').localeCompare(left.created_at ?? ''));
+}
+
 function DeleteDiscussionDialog({ run, busy, error, onCancel, onConfirm }: {
   run: DiscussionRun;
   busy: boolean;
@@ -78,7 +122,7 @@ function DeleteDiscussionDialog({ run, busy, error, onCancel, onConfirm }: {
     >
       <h2 id="discussion-delete-title">删除需求讨论</h2>
       <p><strong>{run.idea}</strong> <span className="id-text">{run.run_id}</span></p>
-      <p>确认后将删除该讨论运行及其关联的会话、基线和观测记录，删除后无法恢复。</p>
+      <p>确认后将删除该讨论及其关联的记录，删除后无法恢复。</p>
       {error && <div className="alert error" role="alert">{error}</div>}
       <div className="modal-actions">
         <button ref={cancel} type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
@@ -197,23 +241,15 @@ export function ProjectOverview({
 
   const percent = currentProject ? progressPercent(currentProject.completed, currentProject.total) : 0;
   const discussionIdeas = new Map(discussions.map((run) => [run.run_id, run.idea]));
+  const visibleTaskRuns = useMemo(() => pickProjectRuns(taskRuns), [taskRuns]);
 
   return (
     <div className="stage-panel">
       <div className="page-head">
         <div className="page-head-text">
           <h2>项目总览</h2>
-          <p>
-            汇总平台里的项目：需求讨论、任务运行、当前阶段和完成进度。
-            所有数据来自后端接口或本地真实编排器产物，页面不会自行生成项目。
-          </p>
+          <p>汇总平台里的项目：需求讨论、开发任务、当前阶段和完成进度。</p>
         </div>
-      </div>
-
-      <div className={`source-note ${isReal ? 'real' : 'sim'}`}>
-        {isReal
-          ? '真实数据：正在读取 B02 的 /api/runs 与 /api/task-runs。'
-          : '演示数据：来自真实编排器生成的本地快照，不写入后端，也不标记为真实执行结果。'}
       </div>
 
       {modelSettings}
@@ -274,11 +310,11 @@ export function ProjectOverview({
       <div className="project-current-card">
         <div className="project-current-head">
           <div>
-            <h3>当前运行的项目</h3>
+            <h3>当前项目</h3>
             <p className="muted">
               {currentProject
-                ? `${currentProject.runId}${currentProject.projectId ? ` · ${currentProject.projectId}` : ''}`
-                : '尚未加载运行：请到「编排与执行」输入运行编号，或从下方项目列表进入。'}
+                ? `运行编号 ${currentProject.runId}${currentProject.projectId ? ` · ${currentProject.projectId}` : ''}`
+                : '尚未打开项目：请到「编排与执行」加载任务，或从下方列表进入。'}
             </p>
           </div>
           {currentProject && <span className="project-percent">{percent}%</span>}
@@ -297,7 +333,7 @@ export function ProjectOverview({
 
       {!isReal && simulationProjects.length > 0 && (
         <section className="project-section">
-          <h3>演示项目（本地快照）</h3>
+          <h3>演示项目</h3>
           <div className="project-grid">
             {simulationProjects.map((project) => {
               const value = progressPercent(project.completed, project.total);
@@ -310,7 +346,7 @@ export function ProjectOverview({
                 >
                   <span className="project-card-kind">演示运行</span>
                   <strong>{project.runId}</strong>
-                  <small>{project.projectId ?? '本地快照项目'}</small>
+                  <small>{project.projectId ?? '演示项目'}</small>
                   <div className="progress-track"><div className="progress-fill" style={{ width: `${value}%` }} /></div>
                   <span className="project-card-meta">{narrativeForStatus(project.status ?? 'PENDING')} · {value}%</span>
                 </button>
@@ -323,9 +359,9 @@ export function ProjectOverview({
       {isReal && (
         <>
           <section className="project-section">
-            <h3>需求讨论项目（{discussions.length}）</h3>
+            <h3>需求讨论（{discussions.length}）</h3>
             {discussions.length === 0 ? (
-              <p className="empty-state">后端还没有讨论运行。请到「项目主理人」提交项目想法创建。</p>
+              <p className="empty-state">还没有讨论项目。请到「项目主理人」提交想法创建。</p>
             ) : (
               <div className="project-grid">
                 {discussions.map((run) => (
@@ -362,23 +398,23 @@ export function ProjectOverview({
           </section>
 
           <section className="project-section">
-            <h3>开发任务运行（{taskRuns.length}）</h3>
-            {taskRuns.length === 0 ? (
-              <p className="empty-state">后端还没有任务运行。可从讨论结论或设计规格创建。</p>
+            <h3>开发任务（{visibleTaskRuns.length}）</h3>
+            {visibleTaskRuns.length === 0 ? (
+              <p className="empty-state">还没有开发任务。可从需求结论或设计规格创建。</p>
             ) : (
               <div className="project-grid">
-                {taskRuns.map((run) => (
+                {visibleTaskRuns.map((run) => (
                   <button
                     type="button"
                     key={run.run_id}
                     className={`project-card${selectedRunId === run.run_id ? ' active' : ''}`}
                     onClick={() => onOpenRun(run.run_id)}
                   >
-                    <span className="project-card-kind">任务运行</span>
+                    <span className="project-card-kind">{run.execution_mode === 'runner' ? '开发任务' : '计划演练'}</span>
                     <strong>{discussionIdeas.get(run.source_discussion_run_id ?? '') || run.plan_title || run.project_id || run.run_id}</strong>
                     <small>{run.run_id}{run.project_id ? ` · ${run.project_id}` : ''}</small>
                     <span className="project-card-meta">
-                      {narrativeForStatus(run.status ?? 'PENDING')} · {run.plan_version ?? '版本未知'}
+                      {runStatusText(run)} · {run.plan_version ?? '版本未知'}
                     </span>
                   </button>
                 ))}

@@ -31,7 +31,7 @@ const CHROME_CANDIDATES = [
   'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
   'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
 ];
-const PORT = 9333;
+const PORT = Number(process.env.B05_TEST_CDP_PORT || 9333);
 const profile = mkdtempSync(join(tmpdir(), 'b05-smoke-'));
 let failures = 0;
 
@@ -92,7 +92,7 @@ class Cdp {
       sessionId,
     );
     if (result.exceptionDetails) {
-      throw new Error(result.exceptionDetails.text || '页面脚本异常');
+      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text || '页面脚本异常');
     }
     return result.result.value;
   }
@@ -246,7 +246,7 @@ async function verifyStages(cdp) {
     ['需求讨论', '需求讨论'],
     ['需求与方案', '需求与方案'],
     ['规格与计划', '规格与计划'],
-    ['Agent 执行', 'Agent'],
+    ['智能体执行', '智能体'],
     ['成果交付', '成果交付'],
     ['观测与回溯', '观测与回溯'],
     ['历史项目', '历史项目'],
@@ -368,13 +368,13 @@ async function verifyDetailPanel(cdp) {
   check(Boolean(clicked), `点击了节点 ${clicked || ''}`);
   for (const section of [
     '人工介入',
-    '依赖（上游任务）',
-    '输入',
-    '输出产物',
+    '前置任务',
+    '输入内容',
+    '产出文件',
     '验收条件',
-    '规定测试编号',
+    '要求测试',
     '日志',
-    '提交',
+    '提交记录',
     '缺陷 / 异议',
   ]) {
     check(text.includes(section), `详情面板含「${section}」`);
@@ -494,6 +494,10 @@ async function verifyPlanEditing(cdp) {
   // DAG 纵向很长，放大无头视口才能把节点与连接点暴露给鼠标事件。
   await page.send('Emulation.setDeviceMetricsOverride', { width: 3000, height: 3600, deviceScaleFactor: 1, mobile: false });
   await sleep(600);
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (await page.evaluate(`document.querySelectorAll('.react-flow__edge').length > 0`)) break;
+    await sleep(150);
+  }
   const first = await page.evaluate(`
     (() => {
       const node = document.querySelector('.react-flow__node');

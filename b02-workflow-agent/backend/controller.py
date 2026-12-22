@@ -586,7 +586,19 @@ class DiscussionController:
                 candidate = r1_to_design_spec(run)
                 if candidate["design_review"]["structural_status"] != "PASSED":
                     failed = ", ".join(candidate["design_review"]["failed_checks"])
-                    raise AgentExecutionError(f"设计契约细化未通过结构校验：{failed}")
+                    contract = candidate_refinement.get("contract") or {}
+                    req_ids = [str(item.get("req_id")) for item in current.get("requirements") or []]
+                    model_refs = {
+                        str(ref)
+                        for entity in contract.get("data_model") or [] if isinstance(entity, dict)
+                        for ref in (entity.get("req_refs") or [])
+                    }
+                    missing = [req_id for req_id in req_ids if req_id not in model_refs]
+                    nonfunctional = contract.get("nonfunctional") or []
+                    raise AgentExecutionError(
+                        f"设计契约细化未通过结构校验：{failed}"
+                        f"（缺少数据实体: {', '.join(missing) or '无'}；非功能约束: {len(nonfunctional)} 条）"
+                    )
                 updated = r1_to_design_spec(run, self.baseline_history)
             except Exception:
                 if previous is None:

@@ -316,8 +316,11 @@ class TaskStateStore:
     def list_runs(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT run_id, plan_id, plan_version, project_id, status, created_at, updated_at "
-                "FROM task_runs ORDER BY created_at DESC"
+                "SELECT r.run_id, r.plan_id, r.plan_version, r.project_id, r.status, r.created_at, "
+                "r.updated_at, r.execution_mode, "
+                "(SELECT COUNT(*) FROM task_run_tasks t WHERE t.run_id=r.run_id "
+                "AND t.state IN ('RUNNING', 'REVIEWING')) AS active_tasks "
+                "FROM task_runs r ORDER BY r.created_at DESC"
             ).fetchall()
             return [dict(row) for row in rows]
 

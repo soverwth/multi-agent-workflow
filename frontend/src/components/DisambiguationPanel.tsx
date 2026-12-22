@@ -42,12 +42,12 @@ export function DisambiguationPanel({
     try {
       value = JSON.parse(draftValue);
     } catch {
-      setError('裁决值必须是合法 JSON。');
+      setError('内容格式不正确，请检查后重试。');
       return;
     }
     const reason = draftReason.trim();
     if (!reason) {
-      setError('请填写覆盖理由，便于追溯。');
+      setError('请填写修改理由。');
       return;
     }
     setBusyId(decision.decision_id);
@@ -62,9 +62,9 @@ export function DisambiguationPanel({
       onDesignSpecChange(result.design_spec);
       setEditingId('');
       setDraftReason('');
-      setNotice(`已覆盖 ${decision.decision_id} 并生成新基线；旧细化与语义评审已失效。`);
+      setNotice('已更新该设计取舍，关联的设计规格已重新生成。');
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : '覆盖失败。');
+      setError(caught instanceof Error ? caught.message : '保存失败。');
     } finally {
       setBusyId('');
     }
@@ -78,7 +78,7 @@ export function DisambiguationPanel({
       const result = await resetDesignDecision(apiBase, runId, decision.decision_id);
       onDesignSpecChange(result.design_spec);
       setEditingId('');
-      setNotice(`已恢复 ${decision.decision_id} 的默认裁决。`);
+      setNotice('已恢复默认选择。');
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : '恢复失败。');
     } finally {
@@ -87,14 +87,14 @@ export function DisambiguationPanel({
   };
 
   return (
-    <section className="card disambiguation-panel" aria-label="确定性消歧裁决">
+    <section className="card disambiguation-panel" aria-label="设计取舍确认">
       <div className="card-head">
         <div>
-          <h3>确定性消歧裁决</h3>
-          <p>R1 进入设计规格时由规则生成；默认裁决可人工覆盖，未决项需要先确认。</p>
+          <h3>设计取舍确认</h3>
+          <p>系统按规则给出了默认选择；你可以自行修改，标为待确认的项需要先处理。</p>
         </div>
         <span className={`badge ${unresolved.length ? 'local' : 'ready'}`}>
-          {decisions.length} 条裁决 / {unresolved.length} 条待确认
+          {decisions.length} 项设置 / {unresolved.length} 项待确认
         </span>
       </div>
 
@@ -103,11 +103,11 @@ export function DisambiguationPanel({
 
       {unresolved.length > 0 && (
         <div className="alert error">
-          <strong>以下歧义尚未唯一确定，进入细化前需要人工确认：</strong>
+          <strong>以下问题还没确定，进入下一步前需要你确认：</strong>
           <ul className="plain-list">
             {unresolved.map((item, index) => (
               <li key={`${item.category}-${index}`}>
-                <strong>{item.category || '未分类歧义'} · {item.applies_to.join('、') || '未标注需求'}</strong>
+                <strong>{item.category || '未分类'} · {item.applies_to.join('、') || '未标注需求'}</strong>
                 <br />
                 {item.detail || item.rule || '未提供说明'}
               </li>
@@ -123,20 +123,17 @@ export function DisambiguationPanel({
             return (
               <article className="decision-card" key={decision.decision_id}>
                 <div className="decision-head">
-                  <strong>{decision.decision_id} · {decision.category || '未分类'}</strong>
+                  <strong>{decision.category || '设计取舍'}</strong>
                   <span className={`badge ${overridden ? 'real' : decision.confidence === 'default' ? 'local' : 'ready'}`}>
-                    {overridden ? '已覆盖' : decision.confidence || 'default'}
+                    {overridden ? '已修改' : decision.confidence === 'default' ? '默认' : '建议'}
                   </span>
                 </div>
                 <p>{decision.question || '未记录问题'}</p>
                 <p className="muted">
-                  适用需求：{decision.applies_to.join('、') || '未标注'}；裁决：{decision.resolution || '未记录'}
+                  涉及需求：{decision.applies_to.join('、') || '未标注'}；当前选择：{decision.resolution || '未记录'}
                 </p>
                 <pre className="decision-value">{formatDecisionValue(decision.value)}</pre>
-                <p className="muted">
-                  来源：{decision.source || '未记录'}{decision.overridable ? '；可覆盖' : ''}
-                </p>
-                {decision.override_reason && <p className="muted">覆盖理由：{decision.override_reason}</p>}
+                {decision.override_reason && <p className="muted">修改理由：{decision.override_reason}</p>}
                 <div className="btn-row">
                   <button
                     type="button"
@@ -144,7 +141,7 @@ export function DisambiguationPanel({
                     onClick={() => startEdit(decision)}
                     disabled={busyId === decision.decision_id}
                   >
-                    {overridden ? '重新覆盖' : '覆盖裁决'}
+                    {overridden ? '重新修改' : '修改'}
                   </button>
                   {overridden && (
                     <button
@@ -160,7 +157,7 @@ export function DisambiguationPanel({
                 {editingId === decision.decision_id && (
                   <div className="decision-editor">
                     <label>
-                      裁决值（JSON）
+                      设置内容
                       <textarea
                         value={draftValue}
                         onChange={(event) => setDraftValue(event.target.value)}
@@ -169,12 +166,12 @@ export function DisambiguationPanel({
                       />
                     </label>
                     <label>
-                      覆盖理由
+                      修改理由
                       <input
                         value={draftReason}
                         onChange={(event) => setDraftReason(event.target.value)}
                         maxLength={500}
-                        placeholder="例如：团队确认权限收窄"
+                        placeholder="例如：团队确认缩小权限范围"
                       />
                     </label>
                     <div className="btn-row">
@@ -184,7 +181,7 @@ export function DisambiguationPanel({
                         onClick={() => void submit(decision)}
                         disabled={busyId === decision.decision_id}
                       >
-                        {busyId === decision.decision_id ? '保存中…' : '保存覆盖'}
+                        {busyId === decision.decision_id ? '保存中…' : '保存修改'}
                       </button>
                       <button
                         type="button"

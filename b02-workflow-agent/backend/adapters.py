@@ -658,7 +658,6 @@ class LocalAgentGateway:
         if not isinstance(raw_bounds, dict):
             raise AgentExecutionError("设计契约细化的 field_bounds 必须是对象。")
         scoped: dict[str, Any] = {}
-        used: set[str] = set()
         for operation in contract.get("operations") or []:
             if not isinstance(operation, dict) or not str(operation.get("op_id") or "").strip():
                 raise AgentExecutionError("设计契约细化的操作缺少 op_id。")
@@ -689,12 +688,8 @@ class LocalAgentGateway:
                 bound["operation_ref"] = op_id
                 scoped[bound_ref] = bound
                 field["bound_ref"] = bound_ref
-                used.update(candidates)
-        unused = sorted(set(raw_bounds) - used)
-        if unused:
-            raise AgentExecutionError(
-                "field_bounds 未关联任何操作请求字段: " + ", ".join(unused)
-            )
+        # 模型偶尔会为不存在或已改名的请求字段多写边界；这些孤立项不影响已绑定字段，
+        # 丢弃即可，避免为一处多余输出让整次真实细化失败。
         return scoped
 
     def _complete_with_compact_retry(

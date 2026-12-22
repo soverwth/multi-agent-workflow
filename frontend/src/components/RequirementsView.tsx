@@ -18,6 +18,7 @@ import {
   type VisualizationData,
 } from '../api/workbenchApi';
 import {
+  formatDateTime,
   narrativeForDiscussionStage,
   narrativeForDiscussionStatus,
 } from '../constants/naturalLanguage';
@@ -55,7 +56,7 @@ type WorkspaceTab = 'document' | 'discussion' | 'design';
 
 const PROPOSAL_LABELS: Record<string, string> = {
   title: '方案名称', background: '背景', summary: '方案说明', objectives: '产品目标',
-  mvp: 'MVP 范围', scope_in: '首期包含', scope_out: '首期不做', key_flows: '核心流程',
+  mvp: '首期范围', scope_in: '首期包含', scope_out: '首期不做', key_flows: '核心流程',
   privacy_and_security: '隐私与安全', architecture: '技术方案', risks: '风险与应对',
   risk: '风险', level: '等级', mitigation: '应对措施', validation_plan: '验证计划',
   hypotheses: '待验证假设', experiments: '验证方式', success_metrics: '成功指标',
@@ -419,7 +420,7 @@ export function RequirementsView({
     try {
       if (action === 'refine') await refineDesignContract(apiBase, selectedRunId);
       await reviewDesignSemantics(apiBase, selectedRunId);
-      setNotice('语义评审结果已更新。');
+      setNotice('评审结果已更新。');
     } catch (caught: unknown) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -515,7 +516,7 @@ export function RequirementsView({
       setDetail(result.run);
       setPrd(result.prd);
       setEditor(null);
-      setNotice(`修改已保存为 r${result.prd.revision}，旧设计细化、语义评审与风险确认已失效，请重新生成/复审。`);
+      setNotice(`修改已保存为 r${result.prd.revision}。之前的设计与风险确认需要重新生成。`);
       const latest = await getSpecificationReview(apiBase, selectedRunId);
       setReview(latest);
     } catch (caught: unknown) {
@@ -532,7 +533,6 @@ export function RequirementsView({
           <h2>需求与方案</h2>
           <p>把讨论结果整理成可阅读、可修改、可下载的产品需求文档。</p>
         </div>
-        <div className="source-note sim">当前是演示快照，不包含真实讨论。切换到「真实接口」即可查看项目需求文档。</div>
         <div className="prd-empty-guide">
           <h3>三步得到你的需求文档</h3>
           <ol>
@@ -600,7 +600,7 @@ export function RequirementsView({
         <>
           <nav className="prd-tabs" aria-label="需求与方案内容导航">
             <button type="button" className={activeTab === 'document' ? 'active' : ''} aria-current={activeTab === 'document' ? 'page' : undefined} onClick={() => setActiveTab('document')}>需求文档 <span>{prd.requirements.length}</span></button>
-            <button type="button" className={activeTab === 'discussion' ? 'active' : ''} aria-current={activeTab === 'discussion' ? 'page' : undefined} onClick={() => setActiveTab('discussion')}>讨论证据 <span>{board?.claims?.length ?? 0}</span></button>
+            <button type="button" className={activeTab === 'discussion' ? 'active' : ''} aria-current={activeTab === 'discussion' ? 'page' : undefined} onClick={() => setActiveTab('discussion')}>讨论过程 <span>{board?.claims?.length ?? 0}</span></button>
             <button type="button" className={activeTab === 'design' ? 'active' : ''} aria-current={activeTab === 'design' ? 'page' : undefined} onClick={() => setActiveTab('design')}>设计规格 <span>{specification?.design ? '已生成' : '待生成'}</span></button>
           </nav>
 
@@ -748,7 +748,7 @@ export function RequirementsView({
                 </section>
                 <section>
                   <h3>当前状态</h3>
-                  <dl className="kv"><dt>文档状态</dt><dd>{statusLabel(prd.status)}</dd><dt>当前版本</dt><dd>r{prd.revision}</dd><dt>确认方式</dt><dd>{prd.confirmed_by.includes('user') ? '用户确认修订' : prd.confirmed_by.length ? `${prd.confirmed_by.length} 位评审达成一致` : '待确认'}</dd><dt>最后更新</dt><dd>{prd.edited_at || prd.updated_at || '未记录'}</dd></dl>
+                  <dl className="kv"><dt>文档状态</dt><dd>{statusLabel(prd.status)}</dd><dt>当前版本</dt><dd>r{prd.revision}</dd><dt>确认方式</dt><dd>{prd.confirmed_by.includes('user') ? '用户确认修订' : prd.confirmed_by.length ? `${prd.confirmed_by.length} 位评审达成一致` : '待确认'}</dd><dt>最后更新</dt><dd>{formatDateTime(prd.edited_at || prd.updated_at)}</dd></dl>
                 </section>
                 <details className="prd-versions" open={prd.versions.length > 1}>
                   <summary>版本记录 <span>{prd.versions.length}</span></summary>
@@ -771,7 +771,7 @@ export function RequirementsView({
               </div>
 
               <section className="requirement-section">
-                <div className="prd-section-heading"><div><h3>四个角色的独立观点</h3><p>这些观点是方案的证据来源，不是 PRD 正文。</p></div></div>
+                <div className="prd-section-heading"><div><h3>四个角色的独立观点</h3><p>这些观点是方案的依据来源，不属于需求文档正文。</p></div></div>
                 {board?.claims?.length ? <div className="discussion-card-grid">{board.claims.map((claim) => <article className="discussion-card" key={claim.claim_id}><span>{claim.role}</span><h4>{claim.claim}</h4><p>{claim.reason || '未记录理由'}</p>{claim.evidence && <small>依据：{claim.evidence}</small>}</article>)}</div> : <p className="empty-state">尚未进行独立发散。</p>}
               </section>
 
@@ -790,14 +790,14 @@ export function RequirementsView({
               </section>
 
               <section className="requirement-section">
-                <h3>讨论演化与质量评分</h3>
+                <h3>讨论过程与质量评分</h3>
                 <div className="requirement-grid">
                   <div><b>观点与异议变化</b>{visualization?.visual_history.length ? <ul className="plain-list">{visualization.visual_history.map((item) => <li key={item.change_id}><strong>{item.change_id} · {item.action}</strong>：{item.reason || '未记录原因'}<br /><span className="muted">观点 +{item.added_claims?.length ?? 0} / -{item.removed_claims?.length ?? 0}；异议 +{item.added_objections?.length ?? 0} / -{item.removed_objections?.length ?? 0}</span></li>)}</ul> : <p>尚未记录变化。</p>}</div>
                   <div><b>质量评分（每项 5 分）</b>{visualization?.scorecard.length ? <ul className="plain-list">{visualization.scorecard.map((item, index) => <li key={`${item.stage}-${item.dimension}-${index}`}><strong>{item.stage} · {item.dimension}：{item.score}/5</strong><br /><span className="muted">{item.reason}</span></li>)}</ul> : <p>尚未执行共识评分。</p>}</div>
-                  <div><b>动态澄清历史</b>{visualization?.clarification_history.length ? <ul className="plain-list">{visualization.clarification_history.map((item) => <li key={item.round}><strong>第 {item.round} 轮 · {item.generation_source || '来源未记录'}</strong><br />回答：{item.answer || '本轮仅生成问题'}<br />问题：{item.questions.join('；') || '无'}</li>)}</ul> : <p>尚未发起动态澄清。</p>}</div>
+                  <div><b>追问与回答记录</b>{visualization?.clarification_history.length ? <ul className="plain-list">{visualization.clarification_history.map((item) => <li key={item.round}><strong>第 {item.round} 轮 · {item.generation_source || '来源未记录'}</strong><br />回答：{item.answer || '本轮仅生成问题'}<br />问题：{item.questions.join('；') || '无'}</li>)}</ul> : <p>尚未发起动态澄清。</p>}</div>
                 </div>
               </section>
-              {detail.failure && <div className="alert error">讨论失败：{detail.failure.message || '未知原因'}（{detail.failure.stage || detail.stage}）</div>}
+              {detail.failure && <div className="alert error">讨论失败：{detail.failure.message || '未知原因'}（{narrativeForDiscussionStage(detail.failure.stage || detail.stage)}）</div>}
             </div>
           )}
 
@@ -904,7 +904,7 @@ export function RequirementsView({
                       {reviewing === 'refine' ? '正在细化与复审…' : '细化设计并复审'}
                     </button>
                     <button type="button" className="btn" onClick={() => void handleDesignReview('review')} disabled={Boolean(reviewing) || !r1}>
-                      {reviewing === 'review' ? '正在评审…' : '重新执行语义评审'}
+                      {reviewing === 'review' ? '正在评审…' : '重新评审'}
                     </button>
                   </div>
                   <SpecificationDocumentView key={specification.design.filename} doc={specification.design} kind="设计规格" />

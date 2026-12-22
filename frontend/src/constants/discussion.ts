@@ -75,7 +75,7 @@ export const ROUNDTABLE_ACTION_LABELS: Record<RoundtableAction, string> = {
   call_on: '点名发言',
   follow_up: '追问观点',
   demand_evidence: '要求举证',
-  debate: '让两位 Agent 辩论',
+  debate: '让两位评审辩论',
 };
 
 export const DISCUSSION_STANCE_LABELS: Record<string, string> = {

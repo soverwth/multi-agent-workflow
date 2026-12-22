@@ -158,7 +158,7 @@ async function main() {
     await sleep(150);
     check(await evaluate(`!document.querySelector('.prd-requirement').open`), '需求条目可收起');
 
-    check(await clickText('.prd-tabs button', '讨论证据'), '切换到讨论证据');
+    check(await clickText('.prd-tabs button', '讨论过程'), '切换到讨论过程');
     await sleep(150);
     check(await evaluate(`document.body.innerText.includes('四个角色的独立观点')`), '讨论证据页可见');
     check(await clickText('.prd-tabs button', '设计规格'), '切换到设计规格');
@@ -171,7 +171,7 @@ async function main() {
     await evaluate(`(() => {
       const input = document.querySelector('#prd-problem');
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-      setter.call(input, input.value.replaceAll(' 浏览器验收修订。', '').replaceAll(' 交换双方应能通过校内账号确认进度。', '') + ' 交换双方应能通过校内账号确认进度。申请记录仅双方可见。');
+      setter.call(input, input.value.replaceAll(' 浏览器验收修订。', '').replaceAll('申请记录仅双方可见。', '').replaceAll(' 交换双方应能通过校内账号确认进度。', '') + ' 交换双方应能通过校内账号确认进度。申请记录仅双方可见。');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await sleep(150);

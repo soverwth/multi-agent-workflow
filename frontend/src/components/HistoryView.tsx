@@ -16,6 +16,7 @@ import {
   type TaskRunSummary,
 } from '../api/workbenchApi';
 import {
+  formatDateTime,
   narrativeForDiscussionStage,
   narrativeForDiscussionStatus,
   narrativeForStatus,
@@ -246,12 +247,6 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRequireme
         <h2>历史项目</h2>
       </div>
 
-      <div className={`source-note ${isReal ? 'real' : 'sim'}`}>
-        {isReal
-          ? '本机运行记录与仓库成果归档。'
-          : '切换到「真实接口」查看本机运行记录与仓库成果归档。'}
-      </div>
-
       {error && <div className="alert error" role="alert">读取历史记录失败：{error}</div>}
       {archiveError && <div className="alert error" role="alert">读取成果归档失败：{archiveError}</div>}
       {notice && <div className="alert success-alert" role="status">{notice}</div>}
@@ -267,8 +262,8 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRequireme
 
       {!isReal ? (
         <div className="stage-card">
-          <h3>当前为模拟推演</h3>
-          <p>切换到「真实接口」即可查看历史项目。</p>
+          <h3>演示模式不显示历史</h3>
+          <p>演示数据只包含当前任务的运行结果。切换到「真实接口」后可查看并管理全部历史项目。</p>
         </div>
       ) : (
         <>
@@ -330,7 +325,7 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRequireme
                         <td>{discussionEntries[index].title}</td>
                         <td>{narrativeForDiscussionStage(run.stage)} · {narrativeForDiscussionStatus(run.status)}</td>
                         <td>{run.round ?? 0} / {run.max_rounds ?? '—'}</td>
-                        <td>{run.updated_at ?? '—'}</td>
+                        <td>{formatDateTime(run.updated_at)}</td>
                         <td>
                           <div className="history-actions">
                             <button type="button" className="text-link" onClick={() => openDiscussion(run.run_id, onOpenDiscussion)}>查看过程与对话</button>
@@ -352,7 +347,7 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRequireme
           </section>
 
           <section className="requirement-section">
-            <h3>历史任务运行（{taskCount}）</h3>
+            <h3>历史开发任务（{taskCount}）</h3>
             {taskCount === 0 ? (
               <p className="empty-state">暂无任务运行</p>
             ) : (
@@ -368,7 +363,7 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRequireme
                           onChange={(checked) => updateSelection(taskEntries, checked)}
                         />
                       </th>
-                      <th>运行编号</th><th>项目 / 计划</th><th>状态</th><th>版本</th><th>创建时间</th><th>操作</th>
+                      <th>运行编号</th><th>项目 / 计划</th><th>状态</th><th>计划版本</th><th>创建时间</th><th>操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -401,11 +396,11 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRequireme
                         <td><span className="id-text">{run.run_id}</span></td>
                         <td>
                           <div>{taskEntries[index].title}</div>
-                          {run.plan_id && <span className="id-text history-plan-id">{run.plan_id}</span>}
+
                         </td>
                         <td>{narrativeForStatus(run.status ?? 'PENDING')}</td>
                         <td>{run.plan_version ?? '—'}</td>
-                        <td>{run.created_at ?? '—'}</td>
+                        <td>{formatDateTime(run.created_at)}</td>
                         <td>
                           <div className="history-actions">
                             <button type="button" className="text-link" onClick={() => onOpenRun(run.run_id)}>查看执行结果</button>

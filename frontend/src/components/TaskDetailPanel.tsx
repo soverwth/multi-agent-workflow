@@ -6,6 +6,7 @@
  */
 
 import { useState, type ReactNode } from 'react';
+import { agentLabel, blockName, capabilityLabel } from '../constants/agentLabels';
 import { statusColors } from '../constants/status';
 import type { StageKey } from '../constants/stages';
 import { executing, formatElapsed, problemRoot, progressLabel } from '../utils/executionProgress';
@@ -31,15 +32,6 @@ interface Props {
   busy?: boolean;
   onEditTask?: (taskId: string, changes: TaskContent) => void;
 }
-
-const BLOCK_LABELS: Record<string, string> = {
-  B01: 'B01 规格与计划',
-  B02: 'B02 任务编排',
-  B03: 'B03 状态持久化',
-  B04: 'B04 Agent 执行',
-  B05: 'B05 交互展示',
-  B06: 'B06 质量验收',
-};
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -200,31 +192,30 @@ export function TaskDetailPanel({
         ) : !isReal && <div className="hint">切到「真实接口」后可操作。</div>}
       </Section>
 
-      <Section title="负责与追踪">
-        <div>{BLOCK_LABELS[task.block_id ?? ''] || task.block_id || '—'}</div>
+      <Section title="分工与进度">
+        <div>{blockName(task.block_id) || '—'}</div>
         <div>
-          角色 {task.role_id || task.assignee || '—'} · 能力 {task.capability || '—'} · 优先级 {task.priority || '—'}
+          角色 {agentLabel(task.role_id || task.assignee)} · 能力 {capabilityLabel(task.capability) || '—'} · 优先级 {task.priority || '—'}
         </div>
         <div>
-          尝试 #{task.attempt_id} · 重试 {task.retry_count}
+          第 {task.attempt_id ?? 1} 次尝试 · 重试 {task.retry_count} 次
           {typeof task.duration_seconds === 'number' ? ` · 耗时 ${task.duration_seconds.toFixed(2)}s` : ''}
         </div>
-        <div className="mono">输入快照 {task.input_snapshot || '—'}</div>
       </Section>
 
-      <Section title="依赖（上游任务）">
+      <Section title="前置任务">
         <Chips items={task.depends_on} empty="无依赖（根任务）" onItemClick={onSelectTask} />
       </Section>
 
-      <Section title="输入">
+      <Section title="输入内容">
         <Chips items={task.inputs ?? []} empty="未声明输入" />
       </Section>
 
-      <Section title="预期输出">
-        <Chips items={task.planned_outputs ?? []} empty="未声明预期输出" />
+      <Section title="预期成果">
+        <Chips items={task.planned_outputs ?? []} empty="未声明预期成果" />
       </Section>
 
-      <Section title="输出产物">
+      <Section title="产出文件">
         {task.outputs.length ? (
           <ul className="plain-list">
             {task.outputs.map((artifact) => (
@@ -243,11 +234,11 @@ export function TaskDetailPanel({
         <Chips items={task.acceptance ?? []} empty="未声明验收条件" />
       </Section>
 
-      <Section title="规定测试编号">
-        <Chips items={task.required_test_ids ?? []} empty="未声明测试编号" />
+      <Section title="要求测试">
+        <Chips items={task.required_test_ids ?? []} empty="未声明要求测试" />
       </Section>
 
-      <Section title="证据与测试">
+      <Section title="测试结果">
         {task.evidence.length ? (
           <ul className="plain-list">
             {task.evidence.map((item) => (
@@ -258,7 +249,7 @@ export function TaskDetailPanel({
             ))}
           </ul>
         ) : (
-          <span className="muted">尚无证据</span>
+          <span className="muted">暂无测试结果</span>
         )}
       </Section>
 
@@ -266,9 +257,8 @@ export function TaskDetailPanel({
         {task.logs && task.logs.length ? (
           <ul className="plain-list">
             {task.logs.map((log) => (
-              <li key={log.name}>
+              <li key={log.name} title={`SHA-256: ${log.sha256}`}>
                 <code>{log.name}</code>
-                <span className="muted"> {log.sha256.slice(0, 12)}</span>
               </li>
             ))}
           </ul>
@@ -277,8 +267,8 @@ export function TaskDetailPanel({
         )}
       </Section>
 
-      <Section title="提交">
-        {task.candidate_commit ? <code>{task.candidate_commit}</code> : <span className="muted">尚无候选提交</span>}
+      <Section title="提交记录">
+        {task.candidate_commit ? <code>{task.candidate_commit}</code> : <span className="muted">暂无提交</span>}
       </Section>
 
       <Section title="缺陷 / 异议">
@@ -310,7 +300,7 @@ export function TaskDetailPanel({
         </Section>
       )}
 
-      <Section title="尝试历史">
+      <Section title="执行记录">
         {task.attempts.length ? (
           <ul className="plain-list">
             {task.attempts.map((attempt) => (
@@ -327,7 +317,7 @@ export function TaskDetailPanel({
             ))}
           </ul>
         ) : (
-          <span className="muted">尚无尝试记录</span>
+          <span className="muted">暂无执行记录</span>
         )}
       </Section>
     </aside>

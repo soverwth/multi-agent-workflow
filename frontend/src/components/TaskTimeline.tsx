@@ -37,7 +37,7 @@ export function TaskTimeline({ tasks, selectedId, onTaskClick }: Props) {
       <div className="gantt-header">
         <span>任务与依赖</span>
         <div className="gantt-scale">
-          {Array.from({ length: maxDepth + 2 }, (_, index) => <span key={index}>{index * 10}m</span>)}
+          {Array.from({ length: maxDepth + 2 }, (_, index) => <span key={index}>{index * 10} 分</span>)}
         </div>
       </div>
       <div className="gantt-rows">
@@ -62,7 +62,7 @@ export function TaskTimeline({ tasks, selectedId, onTaskClick }: Props) {
                   className="gantt-bar"
                   style={{ left: `${start * 2.2}%`, width: `${Math.max(7, duration * 1.7)}%`, background: statusColors[task.status] }}
                 >
-                  {duration}m
+                  {duration} 分
                 </span>
               </span>
             </button>

@@ -447,6 +447,8 @@ export interface TaskRunSummary {
   project_id?: string;
   source_discussion_run_id?: string | null;
   status?: string;
+  execution_mode?: string | null;
+  active_tasks?: number;
   created_at?: string;
   updated_at?: string;
 }

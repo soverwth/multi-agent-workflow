@@ -58,9 +58,9 @@ export function StageNav({ value, onChange, viewingArchive = false, doneKeys }: 
         </div>
       ))}
       <div className="sidebar-foot">
-        单端口单网页 · 全程无审批门
+        全程自动推进，无需逐项审批
         <br />
-        用户随时插话，流程不因等待而暂停
+        你随时可以插话补充
       </div>
     </nav>
   );
