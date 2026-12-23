@@ -12,6 +12,8 @@ import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from backend import exec_policy as policy
 from backend.repair_job import execute,ROOT,RepairState,snapshot,version
+
+REPAIR_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repair"
 from backend.app import RequestHandler,ApplicationService,B02HTTPServer
 from multiagent_quality.runner import run_case,ContractError
 from live_repair_validation import create
@@ -89,7 +91,7 @@ def test_generated_script_in_container(tmp_path):
 
 
 def test_http_sqlite_and_one_time_approval(tmp_path):
-    src=(ROOT.parent/"repair-validation/temperature/server.py").read_text()
+    src=(REPAIR_FIXTURES/"temperature/server.py").read_text()
     src=src.replace("class Handler",'''import sqlite3
 db=sqlite3.connect("/tmp/real.sqlite")
 db.execute("CREATE TABLE readings (value REAL)")
@@ -143,7 +145,7 @@ def test_ambiguous_connection_loss_does_not_resend():
     """Accept the real TCP connection, then drop it after receiving request bytes."""
     import socket
     from backend.llm import OpenAICompatibleClient
-    src=(ROOT.parent/"repair-validation/temperature/server.py").read_text()
+    src=(REPAIR_FIXTURES/"temperature/server.py").read_text()
     cfg,p=create("exec-network",src.replace("def fahrenheit(c):","def fahrenheit(c)"))
     with socket.socket() as listener:
         listener.bind(("127.0.0.1",0))

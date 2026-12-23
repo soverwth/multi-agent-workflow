@@ -37,6 +37,31 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+class WorkbenchModelStartupTests(unittest.TestCase):
+    def test_new_service_ignores_environment_and_previous_session(self):
+        env = {
+            "SE_WORKFLOW_LLM_ENABLED": "true", "SE_WORKFLOW_LLM_MODEL": "env-model",
+            "SE_WORKFLOW_LLM_API_KEY": "test-only", "DEEPSEEK_API_KEY": "test-only",
+            "SE_WORKFLOW_LLM_BASE_URL": "https://example.invalid",
+            "SE_WORKFLOW_LLM_TIMEOUT": "98", "SE_WORKFLOW_LLM_MAX_OUTPUT_TOKENS": "9000",
+            "SE_WORKFLOW_LLM_EXTRA_BODY": '{"test":true}',
+        }
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder, patch.dict("os.environ", env):
+            base = Path(folder)
+            for _ in range(2):
+                client = ApplicationService(base / "root", base / "task.db").llm_client
+                self.assertFalse(client.enabled())
+                self.assertEqual(client.config.public(), {
+                    "enabled": False, "key_configured": False, "provider": "",
+                    "base_url": "", "model": "", "timeout_seconds": None,
+                    "max_output_tokens": None, "extra_body": {},
+                })
+                client.configure(base_url="https://example.invalid", model="session",
+                                 api_key="test-session-only", enabled=True)
+                self.assertTrue(client.enabled())
+                self.assertNotIn("api_key", client.config.public())
+
+
 class TaskApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

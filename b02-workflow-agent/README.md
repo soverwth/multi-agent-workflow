@@ -80,14 +80,11 @@ JSON/Markdown 设计规格，不依赖校园案例。
 启用模型后的契约细化可补充具体的技术选型、界面交互、安全和部署设计，按项目范围生成适用章节。
 这些设计内容随基线登记，并由四角色语义评审核对。
 
-第一阶段的 R1 需求支持 OpenAI-compatible API。默认没有密钥时会使用本地领域规则生成需求，
-配置 `SE_WORKFLOW_LLM_API_KEY`、`SE_WORKFLOW_LLM_BASE_URL`、`SE_WORKFLOW_LLM_MODEL` 后，
-`RequirementGateway` 会调用模型并校验结构化 JSON。B05 统一工作台的「项目总览」提供「自定义模型设置」。
+第一阶段的 R1 需求支持 OpenAI-compatible API。工作台服务每次启动都清空模型配置，默认使用本地领域规则。
+在 B05「项目总览」的「自定义模型设置」中保存并启用后，`RequirementGateway` 会调用模型并校验结构化 JSON。
 详见 [`docs/LLM_INTEGRATION.md`](../docs/LLM_INTEGRATION.md)。
 
-可选环境变量：`SE_WORKFLOW_LLM_TIMEOUT`（单次调用端到端总时长上限，默认 45 秒，上限 300）、
-`SE_WORKFLOW_LLM_MAX_OUTPUT_TOKENS`（每次 `max_tokens` 的下限，默认 8192）、
-`SE_WORKFLOW_LLM_EXTRA_BODY`（JSON 对象，原样合并进请求体）。
+服务不会自动读取模型环境变量。填写模型配置时可选填超时、最大输出长度和 JSON 扩展参数。
 
 示例（B02 启动后）：
 

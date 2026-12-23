@@ -6,15 +6,18 @@ import urllib.request
 import uuid
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from backend.llm import LLMConfig
 from backend.app import RequestHandler, B02HTTPServer, ApplicationService
 from backend.repair_job import ROOT, RepairState, snapshot, version, digest, write
+
+REPAIR_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repair"
 
 
 def exercise(service,name):
     validation=ROOT.parent/"repair-validation"
-    profile=json.loads((validation/(name+".json")).read_bytes())
+    profile=json.loads((REPAIR_FIXTURES/(name+".json")).read_bytes())
     project=validation/(name+"-workflow-"+uuid.uuid4().hex[:8])
-    files=snapshot(validation/name)
+    files=snapshot(REPAIR_FIXTURES/name)
     source=profile["editable"][0]
     original=files[source]
     if name=="temperature":
@@ -83,7 +86,7 @@ test('use configured rates instead of a fixed multiplier',()=>{
 if __name__=="__main__":
     data=ROOT.parent/"repair-integration"
     (data/"data").mkdir(exist_ok=True,parents=True)
-    RequestHandler.service=ApplicationService(data,execution_mode="runner",
+    RequestHandler.service=ApplicationService(data,execution_mode="runner", llm_config=LLMConfig.from_env(),
         frontend_root=ROOT.parents[1]/"frontend"/"dist")
     ids=[exercise(RequestHandler.service,n) for n in sys.argv[1:] or ["temperature","invoice"]]
     with B02HTTPServer(("127.0.0.1",0),RequestHandler) as server:

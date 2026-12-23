@@ -36,3 +36,11 @@ b02-workflow-agent/data/
 
 # 文档打包产物：成员直接读 docs/ 下的 Markdown，不入库二进制压缩包
 *.zip
+
+# 本地交付物与运行时文件
+/docs/deliverables/
+*.db-wal
+*.db-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.pid.json

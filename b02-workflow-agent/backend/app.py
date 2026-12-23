@@ -34,7 +34,7 @@ from .errors import PlanValidationError, RevisionConflict, WorkflowError
 from .exporter import export_run
 from .phase_bridge import apply_semantic_review
 from .specification_review import design_document, requirements_document
-from .llm import OpenAICompatibleClient
+from .llm import LLMConfig, OpenAICompatibleClient
 from .prd import build_prd_document, export_prd
 from .prd_brief import brief_document
 from .prd_standard import standard_document
@@ -58,6 +58,7 @@ class ApplicationService:
         *,
         execution_mode: str = "mock",
         deliverables_root: Path | None = None,
+        llm_config: LLMConfig | None = None,
     ):
         self.root = root
         # B02 is the single HTTP origin for the integrated demo.  The built
@@ -71,7 +72,8 @@ class ApplicationService:
         self.version = os.environ.get("B02_VERSION", "dev")
         self.restart_report: dict[str, Any] = {"recovered_runs": [], "stale_processes": []}
         self.events = WorkflowEventHub()
-        self.llm_client = OpenAICompatibleClient()
+        # A new workbench must not inherit a developer's CLI credentials.
+        self.llm_client = OpenAICompatibleClient(llm_config or LLMConfig(base_url="", model=""))
         self.conversation = ConversationStore(root / "data" / "conversation.db")
         from b03_implementation.baseline_history import BaselineHistory  # type: ignore[import-not-found]
 

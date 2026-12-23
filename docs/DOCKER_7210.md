@@ -2,7 +2,7 @@
 
 后续演练已接入需求讨论快照、项目档案与独立启动复测。见[最新联调记录](PROJECT_RECORDS_7210.md)。下文保留首次导入规格的验证记录。
 
-本机独立副本在 `D:\School\multi-agent-workflow\work\local-preview`。原 7100 服务、系统 PATH 和其他项目的 Docker 配置不变。
+演练使用独立项目副本，启动方式见[本地联调与独立预览](LOCAL_PREVIEW.md)。原 7100 服务、系统 PATH 和其他项目的 Docker 配置不变。
 
 ## 查看结果
 

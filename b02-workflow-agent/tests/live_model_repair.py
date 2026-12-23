@@ -5,21 +5,23 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from backend.repair_job import ROOT, execute, snapshot, version, write, OpenAICompatibleClient
 
+REPAIR_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repair"
+
 
 def run(name):
     client=OpenAICompatibleClient()
     if not client.enabled():
         raise RuntimeError("configure real model")
     root=ROOT.parent/"repair-validation"
-    profile=json.loads((root/(name+".json")).read_bytes())
+    profile=json.loads((REPAIR_FIXTURES/(name+".json")).read_bytes())
     project=root/("model-"+name+"-"+uuid.uuid4().hex[:8])
-    files=snapshot(root/name)
+    files=snapshot(REPAIR_FIXTURES/name)
     p=profile["editable"][0]
     if name=="temperature":
         files[p]=files[p].replace(b"+ 32",b"- 32")
     else:
         files[p]=files[p].replace(b"1+rate",b"1-rate")
-    assert files[p]!=(root/name/p).read_bytes()
+    assert files[p]!=(REPAIR_FIXTURES/name/p).read_bytes()
     write(project,files)
     for k in ["start","test","build"]+ (["install"] if name=="invoice" else []):
         del profile[k]

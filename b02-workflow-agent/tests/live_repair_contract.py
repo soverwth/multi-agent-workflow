@@ -6,11 +6,13 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from backend.repair_job import ROOT, execute, snapshot, version, write
 
+REPAIR_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repair"
+
 
 if __name__=="__main__":
     root=ROOT.parent/"repair-validation"
     project=root/("invoice-api-"+uuid.uuid4().hex[:8])
-    files=snapshot(root/"invoice")
+    files=snapshot(REPAIR_FIXTURES/"invoice")
     src=files["app.js"].decode()
     route="""if (req.url.startsWith('/summary?')) {
     res.setHeader('Content-Type','application/json')
@@ -20,7 +22,7 @@ if __name__=="__main__":
     assert "res.end(String(" in src
     files["app.js"]=src.replace("res.end(String(",route+"res.end(String(").encode()
     write(project,files)
-    profile=json.loads((root/"invoice.json").read_bytes())
+    profile=json.loads((REPAIR_FIXTURES/"invoice.json").read_bytes())
     profile["project"]=project.name
     profile["accept"][-1]=profile["accept"][-1].replace("/?v=20","/summary?v=15")
     profile["expected"]='{"total":18}'

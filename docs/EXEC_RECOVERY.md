@@ -10,7 +10,7 @@ B02 使用 runner 模式派发任务。受信操作员在 work/repair-bindings/<
 
 ## 复现
 
-使用 Python 3.12 以上、Node.js 22 以上及 Linux Docker。项目执行配置在 work/repair-validation，JDK 17 ID 在 work/regression-1217-flash/jdk.txt。提前缓存并核对样例指定的 Python、Node、Corretto 固定镜像。B06_DOCKER_IMAGE 应为本机可信 Python 镜像完整 sha256 ID。缺少镜像时禁止回退宿主机。以下命令在 b02-workflow-agent 中执行。先在 frontend 下执行 npm ci 和 npm run build。
+使用 Python 3.12 以上、Node.js 22 以上及 Linux Docker。测试样例、执行配置和 JDK 17 镜像 ID 在 `b02-workflow-agent/tests/fixtures/repair/`，脚本把运行副本写入 `work/repair-validation/`。提前缓存并核对样例指定的 Python、Node、Corretto 固定镜像。B06_DOCKER_IMAGE 应为本机可信 Python 镜像完整 sha256 ID。缺少镜像时禁止回退宿主机。以下命令在 b02-workflow-agent 中执行。先在 frontend 下执行 npm ci 和 npm run build。
 
 ~~~text
 python -m pytest -v tests/live_exec_acceptance.py

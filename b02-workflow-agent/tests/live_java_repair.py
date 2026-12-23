@@ -2,7 +2,9 @@ import sys, json, uuid
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from backend.repair_job import ROOT, OpenAICompatibleClient, execute, write, snapshot, version
-root=ROOT.parent/"regression-1217-flash"
+
+REPAIR_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repair"
+root=ROOT.parent/"repair-validation"
 project=root/("java-"+uuid.uuid4().hex[:8])
 src="""import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
@@ -36,7 +38,7 @@ public class Test {
 }
 """
 write(project,{"Main.java":src.encode(),"Test.java":test.encode()})
-profile=dict(project=project.name,image=(root/"jdk.txt").read_text().strip(),editable=["Main.java"],
+profile=dict(project=project.name,image=(REPAIR_FIXTURES/"jdk.txt").read_text().strip(),editable=["Main.java"],
              test=["java","Test","-3","0","4"],health=["java","Test","2"],accept=["java","Test","7"],expected="49",allow_auto_source=True)
 cfg=project.with_suffix(".json")
 cfg.write_text(json.dumps(profile))

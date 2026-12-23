@@ -8,9 +8,11 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from live_repair_validation import create
 from backend.repair_job import ROOT, RepairState, snapshot, version
 
+REPAIR_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repair"
+
 
 if __name__=="__main__":
-    src=(ROOT.parent/"repair-validation/temperature/server.py").read_text()
+    src=(REPAIR_FIXTURES/"temperature/server.py").read_text()
     config,project=create("restart",src.replace("result = fahrenheit(number)","result = farenheit(number)"))
     base=version(snapshot(project))
     cmd=[sys.executable,"-B","-m","backend.repair_job",str(config)]

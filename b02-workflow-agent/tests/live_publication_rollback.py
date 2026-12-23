@@ -3,12 +3,14 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from backend.repair_job import ROOT, execute, snapshot, version, write, OpenAICompatibleClient
 
+REPAIR_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repair"
+
 if os.name!="nt":
     raise SystemExit("Windows read-only publication fault only")
 root=ROOT.parent/"repair-validation"
 p=root/("rollback-"+uuid.uuid4().hex[:8])
-cfg=json.loads((root/"temperature.json").read_bytes())
-files=snapshot(root/"temperature")
+cfg=json.loads((REPAIR_FIXTURES/"temperature.json").read_bytes())
+files=snapshot(REPAIR_FIXTURES/"temperature")
 files["server.py"]=files["server.py"].replace(b"def fahrenheit(c):",b"def fahrenheit(c)").replace(b"result = fahrenheit(number)",b"result = fahrenheit(number) + adjustment()")
 files["server.py"]=b"from adjust import adjustment\n"+files["server.py"]
 files["adjust.py"]=b"def adjustment():\n    return undefined_adjustment\n"

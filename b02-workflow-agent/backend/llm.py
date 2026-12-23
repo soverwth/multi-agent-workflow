@@ -88,14 +88,15 @@ class LLMConfig:
         )
 
     def public(self) -> dict[str, Any]:
+        configured = bool(self.base_url or self.model or self.api_key)
         return {
-            "enabled": bool(self.enabled and self.api_key),
-            "provider": "OpenAI-compatible",
+            "enabled": bool(self.enabled and self.api_key and self.base_url and self.model),
+            "provider": "OpenAI-compatible" if configured else "",
             "base_url": self.base_url,
             "model": self.model,
             "key_configured": bool(self.api_key),
-            "timeout_seconds": self.timeout_seconds,
-            "max_output_tokens": self.max_output_tokens,
+            "timeout_seconds": self.timeout_seconds if configured else None,
+            "max_output_tokens": self.max_output_tokens if configured else None,
             "extra_body": dict(self.extra_body),
         }
 
@@ -178,7 +179,10 @@ class OpenAICompatibleClient:
             if not isinstance(extra, dict):
                 raise AgentExecutionError("extra_body 必须是 JSON 对象。")
             values["extra_body"] = dict(extra)
-        self.config = replace(self.config, **values)
+        updated = replace(self.config, **values)
+        if updated.enabled and not (updated.base_url and updated.model and updated.api_key):
+            raise AgentExecutionError("启用模型需要填写服务地址、模型名称和访问密钥。")
+        self.config = updated
         return self.config
 
     def enabled(self) -> bool:

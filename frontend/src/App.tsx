@@ -233,11 +233,11 @@ function App() {
   // 模型 API 配置
   const [llmConfig, setLlmConfig] = useState<LlmConfigStatus | null>(null);
   const [llmApiKey, setLlmApiKey] = useState('');
-  const [llmBaseUrl, setLlmBaseUrl] = useState('https://api.deepseek.com');
-  const [llmModel, setLlmModel] = useState('deepseek-chat');
-  const [llmTimeout, setLlmTimeout] = useState('45');
-  const [llmMaxOutput, setLlmMaxOutput] = useState('8192');
-  const [llmExtraBody, setLlmExtraBody] = useState('{}');
+  const [llmBaseUrl, setLlmBaseUrl] = useState('');
+  const [llmModel, setLlmModel] = useState('');
+  const [llmTimeout, setLlmTimeout] = useState('');
+  const [llmMaxOutput, setLlmMaxOutput] = useState('');
+  const [llmExtraBody, setLlmExtraBody] = useState('');
   const [llmSaving, setLlmSaving] = useState(false);
   const [llmConfigError, setLlmConfigError] = useState('');
 
@@ -364,16 +364,20 @@ function App() {
   }, [isReal]);
 
   useEffect(() => {
+    let cancelled = false;
     void fetchLlmConfig(apiBase)
       .then((config) => {
+        if (cancelled) return;
         setLlmConfig(config);
-        setLlmBaseUrl(config.base_url);
-        setLlmModel(config.model);
-        setLlmTimeout(String(config.timeout_seconds ?? 45));
-        setLlmMaxOutput(String(config.max_output_tokens ?? 8192));
-        setLlmExtraBody(JSON.stringify(config.extra_body ?? {}));
+        setLlmApiKey('');
+        setLlmBaseUrl(config.base_url ?? '');
+        setLlmModel(config.model ?? '');
+        setLlmTimeout(String(config.timeout_seconds ?? ''));
+        setLlmMaxOutput(String(config.max_output_tokens ?? ''));
+        setLlmExtraBody(config.extra_body && Object.keys(config.extra_body).length ? JSON.stringify(config.extra_body) : '');
       })
-      .catch(() => setLlmConfig(null));
+      .catch(() => { if (!cancelled) setLlmConfig(null); });
+    return () => { cancelled = true; };
   }, [apiBase]);
 
   useEffect(() => {
@@ -1045,11 +1049,11 @@ function App() {
       } catch {
         throw new Error('高级参数格式不正确，请填写合法的 JSON 对象。');
       }
-      const timeout = Number(llmTimeout);
+      const timeout = Number(llmTimeout || 45);
       if (!Number.isFinite(timeout) || timeout < 5 || timeout > 300) {
         throw new Error('超时必须在 5—300 秒之间');
       }
-      const maxOutput = Number(llmMaxOutput);
+      const maxOutput = Number(llmMaxOutput || 8192);
       if (!Number.isInteger(maxOutput) || maxOutput < 256 || maxOutput > 131072) {
         throw new Error('最大回复长度必须在 256—131072 之间');
       }
@@ -1172,7 +1176,7 @@ function App() {
   const modelSettings = (
     <details className="card card-pad model-settings" open ref={modelSettingsRef}>
       <summary className="config-summary">自定义模型设置</summary>
-      <p className="muted">接入你自己的模型服务；不启用时使用本地规则演示。</p>
+      <p className="muted">默认使用本地规则。模型配置只在本次服务运行期间生效，重启后清空。</p>
       <div className="btn-row model-settings-toolbar">
         <button type="button" className="btn" onClick={() => {
           setLlmBaseUrl('https://api.deepseek.com');
@@ -1187,14 +1191,13 @@ function App() {
           <i />{llmConfig?.enabled ? '已启用 · ' + llmConfig.model : '使用本地规则'}
         </span>
       </div>
-      <form className="config-grid" onSubmit={(event) => { event.preventDefault(); void handleSaveLlmConfig(); }}>
+      <form className="config-grid" autoComplete="off" onSubmit={(event) => { event.preventDefault(); void handleSaveLlmConfig(); }}>
         <label>
           模型服务地址
           <input
             aria-label="模型 API 地址"
             value={llmBaseUrl}
             onChange={(event) => setLlmBaseUrl(event.target.value)}
-            placeholder="https://api.deepseek.com"
             required
           />
         </label>
@@ -1204,7 +1207,6 @@ function App() {
             aria-label="模型名称"
             value={llmModel}
             onChange={(event) => setLlmModel(event.target.value)}
-            placeholder="deepseek-chat"
             required
           />
         </label>
@@ -1215,11 +1217,12 @@ function App() {
             type="password"
             value={llmApiKey}
             onChange={(event) => setLlmApiKey(event.target.value)}
-            placeholder={llmConfig?.key_configured ? '已配置，输入新的密钥可替换' : '输入 API Key'}
+            autoComplete="new-password"
+            placeholder={llmConfig?.key_configured ? '已配置，输入新的密钥可替换' : ''}
           />
         </label>
         <label>
-          超时时间（秒）
+          超时时间（秒，可选）
           <input
             aria-label="超时（秒）"
             type="number"
@@ -1228,11 +1231,10 @@ function App() {
             step="any"
             value={llmTimeout}
             onChange={(event) => setLlmTimeout(event.target.value)}
-            required
           />
         </label>
         <label>
-          最大回复长度（token）
+          最大回复长度（token，可选）
           <input
             aria-label="最大输出 token"
             type="number"
@@ -1241,7 +1243,6 @@ function App() {
             value={llmMaxOutput}
             onChange={(event) => setLlmMaxOutput(event.target.value)}
             title="每次回复最多生成的 token 数"
-            required
           />
         </label>
         <details className="config-advanced">
@@ -1252,7 +1253,6 @@ function App() {
               aria-label="扩展请求参数（JSON）"
               value={llmExtraBody}
               onChange={(event) => setLlmExtraBody(event.target.value)}
-              placeholder="{}"
             />
           </label>
         </details>

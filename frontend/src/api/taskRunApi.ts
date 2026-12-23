@@ -100,9 +100,9 @@ export interface LlmConfigStatus {
   base_url: string;
   model: string;
   key_configured: boolean;
-  timeout_seconds: number;
+  timeout_seconds: number | null;
   /** 每次 max_tokens 的下限；强制思考的模型需要更大值容纳 reasoning。 */
-  max_output_tokens?: number;
+  max_output_tokens?: number | null;
   /** 厂商特有请求参数（如智谱 thinking），原样合并进请求体。 */
   extra_body?: Record<string, unknown>;
 }

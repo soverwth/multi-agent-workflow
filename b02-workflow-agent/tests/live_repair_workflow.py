@@ -9,12 +9,14 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from backend.app import RequestHandler, B02HTTPServer, ApplicationService
 from backend.repair_job import ROOT, RepairState, snapshot, version, digest, write
 
+REPAIR_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repair"
+
 
 def exercise(service,name):
     validation=ROOT.parent/"repair-validation"
-    profile=json.loads((validation/(name+".json")).read_bytes())
+    profile=json.loads((REPAIR_FIXTURES/(name+".json")).read_bytes())
     project=validation/(name+"-workflow-"+uuid.uuid4().hex[:8])
-    files=snapshot(validation/name)
+    files=snapshot(REPAIR_FIXTURES/name)
     source=profile["editable"][0]
     original=files[source]
     if name=="temperature":

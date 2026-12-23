@@ -8,24 +8,25 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from backend.repair_job import execute, ROOT, snapshot, version
 
+REPAIR_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repair"
+
 
 def create(name, source, **options):
     root=ROOT.parent/"repair-validation"
     target=root/(name+"-"+uuid.uuid4().hex[:8])
-    target.mkdir()
-    profile=json.loads((root/"temperature.json").read_bytes())
+    target.mkdir(parents=True)
+    profile=json.loads((REPAIR_FIXTURES/"temperature.json").read_bytes())
     profile["image"] = os.environ.get("B06_DOCKER_IMAGE") or profile["image"]
     profile.update(project=target.name,**options)
     cfg=target.with_suffix(".json")
     cfg.write_text(json.dumps(profile,indent=2))
     (target/"server.py").write_text(source)
-    (target/"test_api.py").write_bytes((root/"temperature/test_api.py").read_bytes())
+    (target/"test_api.py").write_bytes((REPAIR_FIXTURES/"temperature/test_api.py").read_bytes())
     return cfg,target
 
 
 def run():
-    root=ROOT.parent/"repair-validation"
-    source=(root/"temperature/server.py").read_text()
+    source=(REPAIR_FIXTURES/"temperature/server.py").read_text()
     assert "result = fahrenheit(number)" in source
     broken=source.replace("result = fahrenheit(number)","result = farenheit(number)")
     # Distinct function names avoid ambiguous near matches.

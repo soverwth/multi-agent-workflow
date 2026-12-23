@@ -27,6 +27,12 @@ python -m backend.app --host 127.0.0.1 --port 7100
 后端启动可附加 `--pid-file <路径> --log-file <路径> --version <版本>` 记录进程归属与交付版本；
 这些信息由 `GET /api/health` 暴露（新增 `pid` / `cwd` / `started_at` / `version` / `log_path` / `processes` 字段，旧字段不变）。
 
+### 模型设置
+
+每次启动工作台，模型配置均为空，默认使用本地规则。要使用模型，请在「项目总览」打开「自定义模型设置」，填写服务地址、模型名称和密钥，或先点击「DeepSeek 预设」再补充密钥。保存后仅对当前服务进程生效，重启后需重新填写。[模型接入说明](docs/LLM_INTEGRATION.md)
+
+本地运行记录和交付包保存在运行环境中，仓库只保留项目代码、文档和测试所需样例。请勿提交 `work/`、数据库或导出的项目成果。[启动独立的 7210 预览](docs/LOCAL_PREVIEW.md)
+
 ### 成果交付
 
 规格启动页可选择交付类型：默认 `single-page` 生成单页网页；选择 `full-web-project` 时，
