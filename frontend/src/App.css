@@ -420,6 +420,12 @@ code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, mono
 .discussion-decision h3, .discussion-decision p { margin: 0; white-space: pre-line; }
 .discussion-decision p { color: var(--text-2); }
 .discussion-decision .btn-row { margin-top: 4px; }
+.review-preview { width: 100%; border-block: 1px solid var(--line); padding-block: 10px; overflow-wrap: anywhere; }
+.review-preview summary { cursor: pointer; padding-top: 8px; font-weight: 600; }
+.review-preview details p, .review-preview ul { margin: 6px 0 0 20px; }
+.review-preview ul { padding-left: 16px; }
+.review-acknowledgment { display: flex; align-items: center; gap: 8px; }
+.review-acknowledgment input { width: auto; }
 .discussion-pending { color: var(--primary-ink); }
 .discussion-prompts { display: grid; gap: 6px; margin-top: 14px; }
 .discussion-prompts h4 { font-size: 13px; }

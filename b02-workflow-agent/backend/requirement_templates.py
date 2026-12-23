@@ -19,6 +19,11 @@ _EXCEPTION = re.compile(r"失败|拒绝|不匹配|为空|空标题|纯空格|超
 
 def _domain(idea: str) -> str:
     text = re.sub(r"微信(?:小程序|登录|支付|授权|分享|通知)", "", idea.lower())
+    if (re.search(r"agent|智能体", text) and re.search(r"调用|调度|路由|分派|匹配|选择", text)
+            and re.search(r"查询|检索|搜索|问答", text)):
+        return "agent_query"
+    if "笔记" in text and "笔记本电脑" not in text:
+        return "notes"
     title = re.split(r"[。！？；;：:\n]", text, maxsplit=1)[0]
     return next(
         (name for scope in (title, text) for name, terms in _DOMAINS if any(term in scope for term in terms)),
@@ -59,14 +64,95 @@ def _requirement(title, description, actor, *, before, steps, failures, checks, 
     }
 
 
+def default_scope_question(idea: str) -> str:
+    return f"对于“{idea}”，本轮最小可发布范围必须包含哪三类用户操作？"
+
+
+def local_proposal(idea: str, constraints: str, feedback: list[str]) -> dict:
+    """Describe the proposed product, not the workflow engine generating it."""
+    rows, scope = local_requirements(idea, constraints, feedback=feedback)
+    titles = [row["title"] for row in rows]
+    proposal = {
+        "summary": "建议首期流程为" + " → ".join(titles) + "。",
+        "scope_in": titles,
+        "validation_plan": ["逐项执行成功和异常用例，核对实际输出、失败提示与数据是否发生变化。"],
+    }
+    if _domain(idea) == "agent_query":
+        proposal["architecture"] = {
+            "frontend": "查询页负责提交任务、显示候选能力和匹配依据，按查询编号更新状态和结果。",
+            "backend": "路由服务从能力目录筛选可用 Agent，通过统一适配器调用选中的服务，区分超时、失败与空结果。",
+            "storage": "能力目录保存 Agent 编号、能力描述和启用状态。查询内容只在当前会话中使用。",
+            "api": "提交查询返回查询编号与候选项，确认候选后按编号读取处理状态、来源与结果。",
+        }
+        proposal["validation_plan"] = ["准备两种能力不同的测试 Agent，覆盖唯一命中、多项命中、无匹配、超时与迟到响应。"]
+    elif _domain(idea) == "notes" and "离线" in idea:
+        proposal["summary"] = "在本机保存笔记，按正文关键词检索。保存和读取均不依赖网络。"
+    if feedback:
+        proposal["user_context"] = feedback
+    return proposal
+
+
+def _query_requirements(idea: str) -> tuple[list[dict], dict]:
+    client = "桌面端" if re.search(r"桌面|电脑|pc端", idea.lower()) else "查询端"
+    actor = f"{client}用户"
+    query = _field("query", "任务描述")
+    agent = _field("agent_id", "选中的 Agent 编号")
+    request = _field("request_id", "查询编号")
+    rows = [
+        _requirement(f"在{client}提交查询任务", "输入自然语言任务，提交后可查看本次查询的处理状态。", actor,
+                     before=(f"已打开{client}查询页。",),
+                     steps=("输入任务描述并提交。", "校验输入，为有效请求分配查询编号并显示匹配状态。"),
+                     failures=("输入为空或只有空格时，提示填写任务描述，焦点返回输入框。",),
+                     checks=("提交有效描述后显示本次查询编号和处理中状态。", "空白输入不会创建查询或调用 Agent。"),
+                     fields=(query,), returns=(request, _field("status", "处理状态"))),
+        _requirement("按任务需求匹配 Agent", "根据任务意图与可用能力选择处理本次查询的 Agent，并展示匹配依据。", actor,
+                     before=("已登记至少两种能力不同的查询 Agent，且可读取其可用状态。",),
+                     steps=("读取任务描述，匹配已启用的能力。", "唯一命中时选中该 Agent，多项命中时列出候选及能力说明供用户选择。"),
+                     failures=("没有匹配项时说明可用能力，保留原文供修改，不向无关 Agent 发送请求。",),
+                     checks=("用两条分别唯一匹配不同能力的任务测试，选中的 Agent 编号应分别对应各自能力。",
+                             "出现多个候选时，用户选择前不发起调用。", "所有候选都不可用时显示无匹配提示，调用次数为零。"),
+                     fields=(query,), returns=(agent, _field("reason", "匹配依据"))),
+        _requirement("调用选中的 Agent 并查看结果", "将当前任务交给选中的 Agent，按查询编号关联返回内容和来源。", actor,
+                     before=("已确定可用的目标 Agent。",),
+                     steps=("向目标 Agent 发送任务和查询编号。", "返回后展示原问题、处理方和结果，区分有结果与无匹配数据。"),
+                     failures=("超时或调用失败时标明失败原因并保留输入，允许重试。", "已失效请求的迟到响应不覆盖当前结果。"),
+                     checks=("使用已知响应的两个 Agent 分别执行查询，结果内容、来源和查询编号均与对应请求一致。",
+                             "空结果显示未找到数据，不能沿用上一条结果。", "模拟超时后可重试，旧请求晚到时仍显示重试结果。"),
+                     fields=(request, agent, query), returns=(_field("result", "查询结果"), agent, request)),
+    ]
+    return rows, {
+        "goals": [f"用户在{client}输入任务，由平台按能力选择并调用 Agent，查看可追溯的查询结果。"],
+        "out_of_scope": ["首版只处理查询，不执行对外写入、删除或跨 Agent 串联任务。"],
+        "nonfunctional": ["只向选定的 Agent 转发当前任务，客户端不接触服务端调用凭据。"],
+    }
+
+
 def local_requirements(
     idea: str, constraints: str = "", *, feedback: list[str] | None = None
 ) -> tuple[list[dict], dict]:
     """按可识别的业务类型提供初版流程，无法确定的使用范围留在待确认项中。"""
     domain = _domain(idea)
     user_checks = _user_acceptance(idea, constraints, *(feedback or []))
-    scope: dict[str, list[str]] = {}
-    if domain == "video":
+    scope: dict = {}
+    if domain == "agent_query":
+        rows, scope = _query_requirements(idea)
+    elif domain == "notes":
+        rows = [
+            _requirement("创建与编辑笔记", "记录笔记正文，保存后可以重新打开并继续编辑。", "笔记使用者",
+                         before=("已打开笔记列表。",), steps=("新建笔记并输入正文。", "保存后从列表重新打开笔记并修改。"),
+                         failures=("保存失败时保留未提交内容并提示重试。",),
+                         checks=("保存后重新打开，正文与输入一致。", "编辑后再次保存，原笔记更新且不产生重复条目。"),
+                         fields=(_field("content", "笔记正文"),), returns=(_field("note_id", "笔记编号"),)),
+            _requirement("查找并阅读笔记", "在已保存的笔记中按关键词查找并打开匹配项。", "笔记使用者",
+                         before=("已有保存的笔记。",), steps=("输入关键词。", "选择匹配项并查看完整正文。"),
+                         failures=("没有匹配项时显示空状态，允许清除关键词。",),
+                         checks=("结果仅包含正文命中关键词的笔记。", "清除关键词后恢复笔记列表。"),
+                         fields=(_field("keyword", "关键词"),), returns=(_field("items", "笔记列表", "array"),)),
+        ]
+        if "离线" in idea:
+            scope["nonfunctional"] = ["断网时可在本机保存、重启后查看和搜索笔记。"]
+            rows[0]["acceptance"].append("断网保存后重启应用，仍能读取原文。")
+    elif domain == "video":
         rows = [
             _requirement("发布短视频", "创作者可以上传视频、填写标题并发布。", "创作者",
                          before=("创作者已登录，已选择要上传的视频。",),
@@ -216,6 +302,7 @@ def local_requirements(
                          checks=("未经授权的操作不会产生状态变更。", "失败信息能区分权限问题与输入问题。")),
         ]
         scope["open_questions"] = ["核心业务的具体参与者、业务字段、权限矩阵与完成标准需确认。"]
+        scope["needs_detail"] = True
 
     if user_checks:
         extra = [check for check in user_checks if not any(check in row["acceptance"] for row in rows)]

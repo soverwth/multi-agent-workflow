@@ -33,6 +33,21 @@ class ConversationBoundaryTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_feedback_at_approval_refreshes_preview_before_publication(self):
+        run = self.controller.create_run("根据任务调用智能体，桌面端查询")
+        for _ in range(15):
+            if run["stage"] == "PROPOSAL_REVIEW":
+                break
+            run = self.controller.step(run["run_id"])
+        self.controller.add_message(run["run_id"], "验收标准：输入纯空格时显示请输入任务")
+        preview = self.controller.step(run["run_id"], decision="PROPOSAL_REVIEW")
+        self.assertEqual("READY", preview["status"])
+        self.assertIsNone(preview["blackboard"]["r1"])
+        rows = preview["blackboard"]["requirements_draft"]["requirements"]
+        self.assertIn("输入纯空格时显示请输入任务", rows[-1]["acceptance"])
+        final = self.controller.step(run["run_id"], decision="PROPOSAL_REVIEW")
+        self.assertEqual("COMPLETED", final["status"])
+
     def test_automatic_step_rejects_a_stale_checkpoint(self):
         run = self.controller.create_run("自动讨论测试")
         event_id = run["events"][-1]["event_id"]

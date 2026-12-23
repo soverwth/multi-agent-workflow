@@ -392,7 +392,13 @@ export interface Blackboard {
     decisions: DiscussionScopeDecision[];
   };
   signoffs?: DiscussionSignoff[];
-  requirements_draft?: { requirements?: RequirementItem[] } | null;
+  requirements_draft?: {
+    requirements?: RequirementItem[];
+    generation_source?: string;
+    open_questions?: string[];
+    needs_detail?: boolean;
+    scope?: { goals?: string[]; out_of_scope?: string[]; open_questions?: string[] };
+  } | null;
   r1?: R1Result | null;
   discussion_issues?: DiscussionIssue[];
   completion_check?: CompletionCheck | null;

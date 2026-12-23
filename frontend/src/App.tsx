@@ -1578,6 +1578,7 @@ function App() {
                 source={source}
                 selectedRunId={discussionRunId}
                 onSelectRun={handleSelectSpecificationRun}
+                onReturnToDiscussion={(runId) => handleOpenDiscussion(runId)}
                 onCreateTaskRun={(runId) => void handleBridgeDiscussion(runId)}
               />
             </div>

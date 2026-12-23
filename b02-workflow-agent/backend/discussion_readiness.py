@@ -52,6 +52,11 @@ def evaluate_completion(run: dict[str, Any]) -> dict[str, Any]:
         str(item.get("objection_id")): item for item in objections if item.get("objection_id")
     }
     blockers: list[dict[str, Any]] = []
+    if requirements and not r1 and not signoffs:
+        blockers.append({
+            "type": "review", "code": "PROPOSAL_NOT_REVIEWED",
+            "message": "当前为待评审草案，尚未通过评审并定稿。",
+        })
     pending_issues: list[dict[str, Any]] = []
     accepted_items: list[dict[str, Any]] = []
     deferred_items: list[dict[str, Any]] = []

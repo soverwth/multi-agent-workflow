@@ -3,6 +3,14 @@ import { discussionDecision, shouldAutoStep } from './discussionFlow';
 
 const run = { run_id: 'test', idea: '笔记', stage: 'DIVERGE', status: 'READY' };
 
+it('区分未生成、待补充和可核对的离线草案', () => {
+  const checkpoint = { ...run, stage: 'PROPOSAL_REVIEW' };
+  const draft = { generation_source: 'local-heuristic', requirements: [{ req_id: 'R1', description: '查询', acceptance: ['显示结果'] }] };
+  expect(discussionDecision(checkpoint)?.action).toBe('生成评审草案');
+  expect(discussionDecision({ ...checkpoint, blackboard: { requirements_draft: { ...draft, needs_detail: true } } })?.action).toBe('更新草案');
+  expect(discussionDecision({ ...checkpoint, blackboard: { requirements_draft: draft } })?.detail).toContain('未调用大模型');
+});
+
 it('只在必要澄清时打断普通步骤', () => {
   const board = { open_questions: ['首版运行平台？'] };
   expect(shouldAutoStep({ ...run, blackboard: board })).toBe(true);

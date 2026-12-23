@@ -407,6 +407,7 @@ export function RoundTableView({
           busy={stepping}
           automatic={automatic}
           onApprove={onApprove}
+          onOpenRequirements={onOpenRequirements}
           onPause={onPause}
           sending={sending}
           canReconsider={canReconsider}

@@ -13,6 +13,7 @@ from backend.adapters import ROLES  # noqa: E402
 from backend.controller import DiscussionController  # noqa: E402
 from backend.errors import WorkflowError  # noqa: E402
 from backend.prd import build_prd_document, export_prd  # noqa: E402
+from backend.prd_standard import standard_document  # noqa: E402
 from backend.store import BlackboardStore  # noqa: E402
 
 
@@ -28,6 +29,56 @@ class PrdDocumentTests(unittest.TestCase):
     def completed_run(self):
         run = self.controller.create_run("构建校园教材交换平台", "移动端、隐私、成本可控", mode="minimal")
         return self.controller.run_until_control_point(run["run_id"])
+
+    def pending_review(self, idea="按任务需求调用不同 Agent 的平台，先实现桌面端查询"):
+        run = self.controller.create_run(idea)
+        for _ in range(15):
+            if run["stage"] == "PROPOSAL_REVIEW":
+                return run
+            run = self.controller.step(run["run_id"])
+        self.fail("未进入评审")
+
+    def test_preview_matches_published_query_workflow(self):
+        run = self.pending_review()
+        self.assertFalse(run["blackboard"]["r1"])
+        document = build_prd_document(run)
+        self.assertEqual([], document["open_questions"])
+        self.assertEqual(3, len(document["requirements"]))
+        self.assertFalse(self.controller.completion_check(run["run_id"])["ready"])
+        markdown = standard_document(document, run["blackboard"])["markdown"]
+        for term in ("桌面端", "匹配 Agent", "能力目录", "超时", "迟到", "8 条验收条件"):
+            self.assertIn(term, markdown)
+        for term in ("目标用户（待确认）", "完成核心业务操作", "必须包含哪三类", "尚未确定技术方案"):
+            self.assertNotIn(term, markdown)
+        final = self.controller.step(run["run_id"], decision="PROPOSAL_REVIEW")
+        self.assertEqual("COMPLETED", final["status"])
+        self.assertTrue(self.controller.completion_check(run["run_id"])["ready"])
+        self.assertEqual(4, len(final["blackboard"]["signoffs"]))
+        self.assertEqual([{**row, "status":"CONFIRMED"} for row in document["requirements"]],
+                         build_prd_document(final)["requirements"])
+
+    def test_old_checkpoint_preview_does_not_write_or_drop_unrelated_questions(self):
+        run = self.pending_review()
+        board = run["blackboard"]
+        board.update(requirements_draft=None, proposal_draft="", open_questions=["需要本地缓存吗？"])
+        self.store.save(run)
+        preview, design = self.controller.design_snapshot(run["run_id"], require_spec=False)
+        self.assertIsNone(design)
+        self.assertEqual(["需要本地缓存吗？"], build_prd_document(preview)["open_questions"])
+        self.assertEqual(3, len(build_prd_document(preview)["requirements"]))
+        self.assertEqual(run, self.store.get(run["run_id"]))
+        edit = self.payload(preview)
+        edit["requirements"][0]["description"] = "只查询团队文档。"
+        self.controller.update_prd(run["run_id"], edit)
+        result = self.controller.step(run["run_id"], decision="PROPOSAL_REVIEW")
+        self.assertEqual("只查询团队文档。", result["blackboard"]["r1"]["requirements"][0]["description"])
+
+    def test_generic_placeholder_cannot_be_approved_from_checkpoint(self):
+        run = self.pending_review("制作一个待细化的应用")
+        result = self.controller.step(run["run_id"], decision="PROPOSAL_REVIEW")
+        self.assertEqual("READY", result["status"])
+        self.assertIsNone(result["blackboard"]["r1"])
+        self.assertTrue(result["blackboard"]["requirements_draft"]["needs_detail"])
 
     def payload(self, run):
         document = build_prd_document(run)

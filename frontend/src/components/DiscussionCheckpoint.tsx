@@ -146,12 +146,13 @@ function checkpointReason(run: DiscussionRun, busy: boolean, canReconsider: bool
   };
 }
 
-export function DiscussionCheckpoint({ run, messages, busy, automatic, onApprove, onPause, sending, canReconsider, onSend }: {
+export function DiscussionCheckpoint({ run, messages, busy, automatic, onApprove, onPause, sending, canReconsider, onSend, onOpenRequirements }: {
   run: DiscussionRun;
   messages: ConversationMessage[];
   busy: boolean;
   automatic: boolean;
   onApprove: () => void;
+  onOpenRequirements: () => void;
   onPause: () => void;
   sending: boolean;
   canReconsider: boolean;
@@ -166,10 +167,18 @@ export function DiscussionCheckpoint({ run, messages, busy, automatic, onApprove
   const proposalReview = isAwaitingProposalRevision(run);
   const stoppedOnObjections = isAwaitingObjectionReview(run);
   const signoffs = board?.signoffs?.filter((item) => !['Agree', 'Conditional'].includes(item.stance)) ?? [];
-  const questions = [...new Set(board?.open_questions ?? [])].filter((item) => item.trim());
+  const reviewing = run.stage === 'PROPOSAL_REVIEW';
+  const draft = reviewing ? board?.requirements_draft : null;
+  const requirements = draft?.requirements ?? [];
+  const questions = [...new Set([...(board?.open_questions ?? []), ...(draft?.scope?.open_questions ?? []),
+    ...(draft?.open_questions ?? [])])].filter((item) => item.trim());
+  const [acknowledged, setAcknowledged] = useState('');
+  const questionKey = JSON.stringify([run.run_id, run.events?.at(-1)?.event_id, questions]);
   const canAnswer = (['READY', 'RUNNING', 'PAUSED'].includes(run.status) && !isAtDiscussionConfirmation(run))
     || proposalReview || stoppedOnObjections;
   const pending = messages.filter((item) => !item.consumed_at && item.kind !== 'agent_reply').length;
+  const refreshDraft = reviewing && pending > 0;
+  const needsAcknowledgment = reviewing && questions.length > 0 && requirements.length > 0 && !draft?.needs_detail && !refreshDraft;
   const feedback = (topic: string) => ({
     topic, latest: messages.find((item) => item.kind === 'user' && item.content.startsWith(topic + '\n')),
     onSend: async (text: string) => {
@@ -186,13 +195,33 @@ export function DiscussionCheckpoint({ run, messages, busy, automatic, onApprove
           <h3 id="discussion-checkpoint-title">{decision.title}</h3>
           <p>{decision.detail}</p>
           {run.stage === 'PROPOSAL_REVIEW' && <>
-            <p><strong>本次范围　</strong>{board?.discussion_scope?.scope || board?.problem || run.idea}</p>
+            <p><strong>本次范围　</strong>{board?.discussion_scope?.scope || draft?.scope?.goals?.join('；') || board?.problem || run.idea}</p>
             {run.constraints && <p><strong>约束　</strong>{run.constraints}</p>}
             {run.latest_consensus?.reason && <p><strong>收敛依据　</strong>{run.latest_consensus.reason}</p>}
-            {board?.proposal_draft && <details><summary>查看已有方案</summary><p>{board.proposal_draft}</p></details>}
+            {requirements.length > 0 && !draft?.needs_detail && (
+              <div className="review-preview">
+                <strong>{requirements.length} 项功能 · {requirements.reduce((n, item) => n + (Array.isArray(item.acceptance) ? item.acceptance.length : Number(Boolean(item.acceptance))), 0)} 条验收条件</strong>
+                {requirements.map((item) => (
+                  <details key={item.req_id}>
+                    <summary>{item.req_id}　{item.title || item.description}</summary>
+                    {item.title && <p>{item.description}</p>}
+                    <ul>{[item.acceptance].flat().map((check, index) => <li key={index}>{check}</li>)}</ul>
+                  </details>
+                ))}
+              </div>
+            )}
+            {needsAcknowledgment && <label className="review-acknowledgment">
+              <input type="checkbox" checked={acknowledged === questionKey}
+                onChange={event => setAcknowledged(event.target.checked ? questionKey : '')} />
+              我已核对下方 {questions.length} 项待确认事项，同意保留到后续处理
+            </label>}
           </>}
           <div className="btn-row">
-            <button className="btn primary" type="button" onClick={onApprove} disabled={sending || submitting > 0}>{decision.action}</button>
+            {(!draft?.needs_detail || refreshDraft) && <button className="btn primary" type="button" onClick={onApprove}
+              disabled={sending || submitting > 0 || (needsAcknowledgment && acknowledged !== questionKey)}>
+              {refreshDraft ? '读取补充并更新草案' : decision.action}
+            </button>}
+            {reviewing && requirements.length > 0 && <button className="btn" type="button" onClick={onOpenRequirements}>查看并编辑草案</button>}
             <button className="btn" type="button" onClick={onPause}>暂不推进</button>
           </div>
         </div>
@@ -212,7 +241,7 @@ export function DiscussionCheckpoint({ run, messages, busy, automatic, onApprove
       )}
       {canAnswer && questions.length > 0 && (
         <div className="discussion-prompts">
-          <h4>{run.stage === 'DIVERGE' && board?.needs_more_context ? '待补充的问题' : '可补充的问题'}</h4>
+          <h4>{reviewing ? '待确认事项' : run.stage === 'DIVERGE' && board?.needs_more_context ? '待补充的问题' : '可补充的问题'}</h4>
           {questions.map((question) => {
             const response = feedback(`澄清问题：${question}`);
             return (

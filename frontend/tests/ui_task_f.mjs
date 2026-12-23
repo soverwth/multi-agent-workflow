@@ -297,6 +297,26 @@ async function verifyObjectionGuidance({ cdp, base, openPage, openStage, check }
   check(messages.some((item) => item.content.includes('希望评审复核的做法') && !item.consumed_at), '选择现有做法会写入对应异议的待处理消息');
 }
 
+async function verifyQueryPreview({ cdp, base, openPage, openStage, check }) {
+  const page = await openPage(cdp, base);
+  await click(page, '.source-switch button', '真实接口');
+  await openStage(page, '项目总览');
+  await fill(page, '#project-idea', '按任务需求调用不同 agent 的平台，先实现桌面端查询');
+  await click(page, '.project-create-card button', '提交想法，创建项目');
+  await waitFor(page, contains('.review-preview', '3 项功能 · 8 条验收条件'));
+  check(await page.evaluate(contains('.discussion-decision', '未调用大模型')), '评审前展示真实来源、功能与验收数量');
+  await click(page, '.discussion-decision button', '查看并编辑草案');
+  await waitFor(page, contains('.prd-document', '按任务需求匹配 Agent'));
+  check(await page.evaluate(contains('.prd-document', '能力目录')), '待评审草案包含路由技术方案');
+  await click(page, '.prd-notice button', '返回需求讨论');
+  await waitFor(page, contains('.discussion-decision', '同意，评审并定稿'));
+  await click(page, '.discussion-decision button', '同意，评审并定稿');
+  await waitFor(page, contains('.discussion-checkpoint', '需求讨论已完成'));
+  await click(page, '.page-head-actions button', '查看需求与方案 →');
+  await waitFor(page, contains('.prd-document', '8 条验收条件'));
+  check(await page.evaluate(contains('.prd-document', '按任务需求匹配 Agent')), '同意后定稿保留同一份查询草案和验收条件');
+}
+
 async function verifySpecificationDocuments({ cdp, base, openPage, openStage, check }) {
   console.log('\n[需求与设计规格审查]');
   const post = async (path, payload) => {
@@ -508,6 +528,7 @@ export async function verifyTaskF(options) {
   await verifyInFlightFeedback(options);
   if (options.integration) {
     await verifyAutomaticDiscussion(options);
+    await verifyQueryPreview(options);
     await verifyObjectionGuidance(options);
     await verifySpecificationDocuments(options);
   }

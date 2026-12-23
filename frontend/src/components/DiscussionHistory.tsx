@@ -6,6 +6,17 @@ import { buildDiscussionHistory } from '../utils/discussionHistory';
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' });
 
+function proposalSummary(raw: string) {
+  const text = raw.replace(/<!--\s*generation_source:[\s\S]*?-->/g, '').trim();
+  if (text.startsWith('{')) {
+    try {
+      const proposal = JSON.parse(text);
+      if (typeof proposal.summary === 'string') return proposal.summary;
+    } catch { /* Older proposals may use plain text or Markdown. */ }
+  }
+  return text;
+}
+
 function displayTime(time: string) {
   const date = new Date(time);
   return Number.isNaN(date.valueOf()) ? time : timeFormat.format(date);
@@ -63,7 +74,7 @@ export function DiscussionHistory({ run, messages }: { run: DiscussionRun; messa
       {!dialogueOnly && board && (
         <details className="discussion-history-summary">
           <summary>查看最后保存的方案、评审意见和决定</summary>
-          {board.proposal_draft && <p className="discussion-history-lines">{board.proposal_draft.replace(/<!--\s*generation_source:[\s\S]*?-->/g, '').trim()}</p>}
+          {board.proposal_draft && <p className="discussion-history-lines">{proposalSummary(board.proposal_draft)}</p>}
           {board.signoffs?.map((item) => (
             <div className="discussion-history-line" key={item.role}>
               <b>{item.role} · {DISCUSSION_STANCE_LABELS[item.stance] ?? item.stance}</b>

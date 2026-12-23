@@ -14,6 +14,7 @@ from .discussion_readiness import evaluate_completion, semantic_risk_ids
 from .errors import AgentExecutionError, InvalidTransition, WorkflowError
 from .history import OBSERVATION_TABLES, delete_history_record
 from .prd import current_prd_revision, prd_snapshot
+from .requirement_templates import default_scope_question
 from .spec_quality import (
     accepted_risks_from_objections,
     accepted_risks_from_signoffs,
@@ -294,13 +295,22 @@ class DiscussionController:
         return run
 
     def get(self, run_id: str) -> dict:
-        return self.store.get(run_id)
+        run = self.store.get(run_id)
+        # Older offline checkpoints have no preview. Project it onto the detached
+        # read snapshot only. Never sign, persist or call a model from a GET.
+        board = run["blackboard"]
+        if (run["stage"] == "PROPOSAL_REVIEW" and run["status"] in ("READY", "PAUSED")
+                and not board.get("requirements_draft") and not board.get("proposal_draft")
+                and not board.get("r1") and not self._uses_model()
+                and board.get("generation_sources", {}).get("request_framing") == "local-offline-fallback"):
+            self._prepare_review(run, offline_snapshot=True)
+        return run
 
     def design_snapshot(self, run_id: str, *, require_spec: bool = True) -> tuple[dict, dict | None]:
         from .phase_bridge import r1_to_design_spec
 
         with self._history_lock:
-            run = self.store.get(run_id)
+            run = self.get(run_id)
             r1 = run["blackboard"].get("r1") or {}
             if require_spec or (run["status"] == "COMPLETED" and r1.get("status") == "CONFIRMED"):
                 return run, r1_to_design_spec(run, self.baseline_history)
@@ -336,7 +346,7 @@ class DiscussionController:
 
     def step(self, run_id: str, *, expected_event_id: str | None = None, decision: str | None = None) -> dict:
         with self._lock:
-            run = self.store.get(run_id)
+            run = self.get(run_id)
             if expected_event_id is not None and expected_event_id != run["events"][-1]["event_id"]:
                 raise InvalidTransition("讨论已在别处推进，请查看最新进度。", 409)
             if run["status"] == "PAUSED":
@@ -354,7 +364,7 @@ class DiscussionController:
             run["status"] = "RUNNING"
             self._record(run, "STAGE_STARTED", {"stage": run["stage"]})
             try:
-                self._execute_current_stage(run)
+                self._execute_current_stage(run, interactive_review=decision == "PROPOSAL_REVIEW")
             except Exception as error:
                 run["status"] = "BLOCKED"
                 run["failure"] = {"type": type(error).__name__, "message": str(error), "stage": run["stage"]}
@@ -369,7 +379,8 @@ class DiscussionController:
             self.step(run_id)
         raise WorkflowError("自动控制预算已用尽，请检查事件日志。")
 
-    def _execute_current_stage(self, run: dict) -> None:
+    def _execute_current_stage(self, run: dict, *, interactive_review: bool = False) -> None:
+        previous_context = list(run["blackboard"].get("user_context") or [])
         self._consume_user_messages(run)
         stage = run["stage"]
         board = run["blackboard"]
@@ -422,6 +433,19 @@ class DiscussionController:
         elif stage == "EVALUATE":
             self._evaluate_discussion(run)
         elif stage == "PROPOSAL_REVIEW":
+            draft = board.get("requirements_draft") or {}
+            changed = extra_context != previous_context
+            switch_to_model = self._uses_model() and draft.get("generation_source") == "local-heuristic"
+            if changed or switch_to_model or not draft:
+                self._prepare_review(run, refresh=changed or switch_to_model)
+                if interactive_review:
+                    run["status"] = "READY"
+                    self._record(run, "PROPOSAL_PREVIEW_UPDATED", {"reason": "草案已更新，请核对后再评审。"})
+                    return
+            if interactive_review and (board.get("requirements_draft") or {}).get("needs_detail"):
+                run["status"] = "READY"
+                self._record(run, "PROPOSAL_NEEDS_DETAIL", {"reason": "请先补充可验收的业务操作或编辑需求。"})
+                return
             self._review_proposal(run)
         else:
             raise InvalidTransition(f"阶段 {stage} 没有自动执行器。")
@@ -1113,6 +1137,15 @@ class DiscussionController:
                     "source_message_id": message["message_id"],
                 })
                 context.append(content)
+                # A checkpoint reply addresses exactly the prompt shown above
+                # its form. Keep the answer as a decision and in the PRD scope.
+                question, marker, answer = content.partition("\n我的补充：")
+                if marker and question.startswith("澄清问题：") and answer.strip():
+                    prompt = question.removeprefix("澄清问题：").strip()
+                    for owner in (board, board.get("requirements_draft") or {}):
+                        for target in (owner, owner.get("scope") or {}):
+                            if prompt in (target.get("open_questions") or []):
+                                target["open_questions"] = [q for q in target["open_questions"] if q != prompt]
             elif kind == "roundtable":
                 self._apply_roundtable_message(run, message)
                 context.append(str(message.get("content") or ""))
@@ -1177,6 +1210,8 @@ class DiscussionController:
                 # 快速模式签核期间收到了新说明，保留下一次推进的入口。
                 return
         run["stage"] = target
+        if target == "PROPOSAL_REVIEW":
+            self._prepare_review(run)
         run["status"] = "COMPLETED" if target == "COMPLETED" else "READY"
         self._record(run, event, {**payload, "from": previous, "to": target})
 
@@ -1524,7 +1559,7 @@ class DiscussionController:
 
     def completion_check(self, run_id: str, *, persist: bool = False) -> dict:
         with self._lock:
-            run = self.store.get(run_id)
+            run = self.get(run_id)
             report = evaluate_completion(run)
             if persist:
                 run["blackboard"]["completion_check"] = report
@@ -2237,17 +2272,46 @@ class DiscussionController:
             {"reason": "高影响分歧已由角色自动辩论并记录取舍。"},
         )
 
+    def _uses_model(self) -> bool:
+        return any(client.enabled() for client in (
+            getattr(self.agents, "llm_client", None), getattr(self.requirements, "llm_client", None)
+        ) if client is not None)
+
+    def _prepare_review(self, run: dict, *, refresh: bool = False, offline_snapshot: bool = False) -> None:
+        board = run["blackboard"]
+        if (board.get("requirements_draft") or {}).get("generation_source") == "user-edit":
+            return
+        extra_context = list(board.get("user_context") or [])
+        if offline_snapshot:
+            from .requirement_templates import local_proposal
+            board["proposal_draft"] = json.dumps(
+                local_proposal(board["idea"], board.get("constraints", ""), extra_context), ensure_ascii=False
+            )
+            board.setdefault("generation_sources", {})["proposal_draft"] = "local-offline-fallback"
+            draft = self.requirements._prepare_locally(board)
+        else:
+            if refresh or not board.get("proposal_draft"):
+                board["proposal_draft"] = self.agents.draft_proposal(board, extra_context)
+                self._record(run, "PROPOSAL_DRAFTED", {
+                    "length": len(board["proposal_draft"]), "proposal": board["proposal_draft"],
+                })
+            draft = self.requirements.prepare_draft(board)
+        if draft.get("generation_source") == "local-heuristic" and not draft.get("needs_detail"):
+            # The proposed operations answer the generic scope prompt. Never
+            # discard real questions, user objections or deferred checks.
+            prompt = default_scope_question(board["idea"])
+            for owner in (board, draft, draft["scope"]):
+                owner["open_questions"] = [q for q in owner.get("open_questions", []) if q != prompt]
+        board["requirements_draft"] = draft
+
     def _review_proposal(self, run: dict) -> None:
         board = run["blackboard"]
         extra_context = list(board.get("user_context") or [])
-        if not board["proposal_draft"]:
+        if not board.get("proposal_draft"):
             board["proposal_draft"] = self.agents.draft_proposal(board, extra_context)
             self._record(run, "PROPOSAL_DRAFTED", {
                 "length": len(board["proposal_draft"]), "proposal": board["proposal_draft"],
             })
-        draft = board.get("requirements_draft") or {}
-        if draft.get("generation_source") != "user-edit":
-            board["requirements_draft"] = self.requirements.prepare_draft(board)
         board["signoffs"] = self.agents.review_proposal(board, extra_context)
         if {item.get("role") for item in board["signoffs"]} != set(ROLES):
             raise AgentExecutionError("Proposal 审阅未覆盖四个角色。")
@@ -2455,7 +2519,7 @@ class DiscussionController:
     def update_prd(self, run_id: str, payload: dict) -> dict:
         """用户编辑生成新 PRD 版本；expected_revision 防止静默覆盖他人的修改。"""
         with self._lock:
-            run = self.store.get(run_id)
+            run = self.get(run_id)
             board = run["blackboard"]
             current_revision = current_prd_revision(run)
             try:

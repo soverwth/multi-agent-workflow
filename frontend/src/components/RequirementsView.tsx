@@ -40,6 +40,7 @@ interface Props {
   selectedRunId: string;
   onSelectRun: (runId: string) => void;
   onCreateTaskRun: (runId: string) => void;
+  onReturnToDiscussion: (runId: string) => void;
 }
 
 interface PrdEditorState {
@@ -55,6 +56,7 @@ interface PrdEditorState {
 type WorkspaceTab = 'document' | 'discussion' | 'design';
 
 const PROPOSAL_LABELS: Record<string, string> = {
+  user_context: '用户补充', frontend: '客户端', backend: '服务端', storage: '存储', api: '主要接口',
   title: '方案名称', background: '背景', summary: '方案说明', objectives: '产品目标',
   mvp: '首期范围', scope_in: '首期包含', scope_out: '首期不做', key_flows: '核心流程',
   privacy_and_security: '隐私与安全', architecture: '技术方案', risks: '风险与应对',
@@ -285,6 +287,7 @@ export function RequirementsView({
   selectedRunId,
   onSelectRun,
   onCreateTaskRun,
+  onReturnToDiscussion,
 }: Props) {
   const isReal = source === 'real';
   const [runs, setRuns] = useState<DiscussionRun[]>([]);
@@ -307,6 +310,7 @@ export function RequirementsView({
   const [semanticReason, setSemanticReason] = useState('');
   const [semanticBusy, setSemanticBusy] = useState(false);
   const [semanticError, setSemanticError] = useState('');
+  const [snapshotChange, setSnapshotChange] = useState(0);
   const detail = loadedRun?.run_id === selectedRunId ? loadedRun : null;
   const prd = loadedPrd?.run_id === selectedRunId ? loadedPrd : null;
   const specification = loadedReview?.run_id === selectedRunId && loadedReview.prd.revision === prd?.revision ? loadedReview : null;
@@ -360,7 +364,26 @@ export function RequirementsView({
         }
       });
     return () => controller.abort();
-  }, [apiBase, isReal, selectedRunId]);
+  }, [apiBase, isReal, selectedRunId, snapshotChange]);
+
+  // A user can open this tab while a step is in flight. Re-read the complete
+  // snapshot after the step, without polling finished documents or losing edits.
+  useEffect(() => {
+    if (!isReal || !detail || editor || saving || reviewing || detail.blackboard?.r1
+      || !['READY', 'RUNNING'].includes(detail.status)) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(async () => {
+      try {
+        const { run } = await getDiscussionRun(apiBase, detail.run_id, controller.signal);
+        if (!controller.signal.aborted && (run.events?.at(-1)?.event_id !== detail.events?.at(-1)?.event_id
+          || run.status !== detail.status || run.stage !== detail.stage)) {
+          window.clearInterval(timer);
+          setSnapshotChange(value => value + 1);
+        }
+      } catch { /* The current document remains readable while reconnecting. */ }
+    }, 2500);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [apiBase, detail, editor, isReal, reviewing, saving]);
 
   const board = detail?.blackboard;
   const r1 = board?.r1 ?? null;
@@ -576,7 +599,16 @@ export function RequirementsView({
       </div>
 
       {error && <div className="alert error" role="alert"><strong>操作未完成：</strong>{error}</div>}
-      {completion && (
+      {detail && prd && !r1 && !editor && (
+        <div className="alert prd-notice" role="status">
+          <span><strong>{prd.requirements.length ? '待评审草案' : '尚未生成需求草案'}</strong>
+            {prd.requirements.length
+              ? ` · ${sourceLabel(prd.generation_source)}。可先编辑并保存，再回到讨论核对并定稿。`
+              : '　当前讨论还没有形成可验收的功能，请返回讨论继续推进。'}</span>
+          <button type="button" className="btn" onClick={() => onReturnToDiscussion(detail.run_id)}>返回需求讨论</button>
+        </div>
+      )}
+      {completion && r1 && (
         <div className={`alert ${completion.ready ? 'success-alert' : 'blocked'}`} role="status">
           <strong>{completion.ready ? '满足进入开发条件' : '尚未满足进入开发条件'}</strong>
           {!completion.ready && (
@@ -610,18 +642,18 @@ export function RequirementsView({
                 <header className="prd-document-header">
                   <div>
                     <h3>{prd.title}</h3>
-                    <p>{reading?.summary || prd.overview.problem || '尚未形成问题定义，可在编辑模式中补充。'}</p>
+                    <p>{(prd.requirements.length > 0 && reading?.summary) || prd.overview.problem || '尚未形成问题定义，可在编辑模式中补充。'}</p>
                   </div>
                   {!editor && (
                     <div className="prd-document-actions">
                       <button type="button" className="btn" onClick={() => { setEditor(editorFromPrd(prd)); setNotice(''); }}>编辑文档</button>
-                      <button type="button" className="btn primary" disabled={!specification} aria-label="下载需求规格 Markdown"
+                      <button type="button" className="btn primary" disabled={!specification || !prd.requirements.length} aria-label="下载需求规格 Markdown"
                         onClick={() => shown && downloadSpecification(shown.filename, shown.markdown)}>{activeEdition === 'standard' ? '下载标准版' : activeEdition === 'brief' ? '下载精简版' : '下载文档'}</button>
                     </div>
                   )}
                 </header>
 
-                {!editor && specification?.brief && (
+                {!editor && prd.requirements.length > 0 && specification?.brief && (
                   <div className="prd-editions" role="group" aria-label="需求规格版本">
                     {specification.standard && <button type="button" aria-pressed={activeEdition === 'standard'} onClick={() => setEdition('standard')}>标准版</button>}
                     <button type="button" aria-pressed={activeEdition === 'brief'} onClick={() => setEdition('brief')}>精简版</button>
@@ -691,6 +723,13 @@ export function RequirementsView({
                     <div className="field"><label htmlFor="prd-open-questions">开放问题（每行一条）</label><textarea id="prd-open-questions" value={editor.openQuestions} onChange={(event) => setEditor({ ...editor, openQuestions: event.target.value })} /></div>
                     <p className="hint">保存会生成 r{prd.revision + 1} 并记录当前版本；如果其他人已先保存，系统会提示冲突而不会覆盖。</p>
                   </div>
+                ) : !prd.requirements.length ? (
+                  <section className="prd-doc-section">
+                    <h4>讨论中的想法</h4>
+                    <p>{prd.overview.problem || prd.title}</p>
+                    {prd.open_questions.length > 0 && <><h4>待补充的问题</h4>
+                      <ul>{prd.open_questions.map(question => <li key={question}>{question}</li>)}</ul></>}
+                  </section>
                 ) : (
                   <>
                     {shown?.sections.slice(0, 2).map((section) => (
@@ -744,11 +783,12 @@ export function RequirementsView({
                 <section>
                   <h3>阅读指南</h3>
                   <button className="btn sm" onClick={() => void saveArchive(prd.revision)}>下载本版讨论记录</button>
+                  <p>来源 · {sourceLabel(prd.generation_source)}</p>
                   <p>优先检查 P0 需求和验收条件。开放问题没有答案时，不应急着进入开发。</p>
                 </section>
                 <section>
                   <h3>当前状态</h3>
-                  <dl className="kv"><dt>文档状态</dt><dd>{statusLabel(prd.status)}</dd><dt>当前版本</dt><dd>r{prd.revision}</dd><dt>确认方式</dt><dd>{prd.confirmed_by.includes('user') ? '用户确认修订' : prd.confirmed_by.length ? `${prd.confirmed_by.length} 位评审达成一致` : '待确认'}</dd><dt>最后更新</dt><dd>{formatDateTime(prd.edited_at || prd.updated_at)}</dd></dl>
+                  <dl className="kv"><dt>文档状态</dt><dd>{statusLabel(prd.status)}</dd><dt>当前版本</dt><dd>r{prd.revision}</dd><dt>确认方式</dt><dd>{prd.confirmed_by.includes('user') ? '用户确认修订' : !prd.confirmed_by.length ? '待确认' : prd.generation_source === 'local-heuristic' ? '离线规则检查通过' : `${prd.confirmed_by.length} 位评审达成一致`}</dd><dt>最后更新</dt><dd>{formatDateTime(prd.edited_at || prd.updated_at)}</dd></dl>
                 </section>
                 <details className="prd-versions" open={prd.versions.length > 1}>
                   <summary>版本记录 <span>{prd.versions.length}</span></summary>

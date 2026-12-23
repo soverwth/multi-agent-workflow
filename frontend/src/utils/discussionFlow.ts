@@ -21,9 +21,22 @@ export function discussionDecision(run: DiscussionRun) {
     };
   }
   if (run.stage === 'PROPOSAL_REVIEW') {
+    const draft = board?.requirements_draft;
+    if (!draft?.requirements?.length) return {
+      title: '先生成可核对的方案草案',
+      detail: '草案生成后会停在这里，等你核对功能、范围与验收条件。',
+      action: '生成评审草案',
+    };
+    if (draft.needs_detail) return {
+      title: '还缺少具体业务操作',
+      detail: '离线规则只生成了通用模板。请先编辑需求，或补充一条可验证的规则，例如“输入空白关键词时提示重新填写”。',
+      action: '更新草案',
+    };
     return {
       title: '是否进入方案评审并在通过后定稿？',
-      detail: '四位评审将审核需求和验收条件。全部通过后生成需求定稿，进入开发仍需要你另行操作。',
+      detail: draft.generation_source === 'local-heuristic'
+        ? '当前草案由离线规则生成，未调用大模型。请核对建议范围和验收条件。通过检查后仅定稿需求，不会启动开发。'
+        : '将核对以下功能与验收条件。评审通过后仅定稿需求，不会启动开发。',
       action: '同意，评审并定稿',
     };
   }

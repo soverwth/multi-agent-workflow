@@ -17,7 +17,7 @@ from workflow_runtime.design_sections import normalize_design_sections, reviewab
 
 from .errors import AgentExecutionError, WorkflowError
 from .llm import OpenAICompatibleClient
-from .requirement_templates import local_requirements
+from .requirement_templates import default_scope_question, local_proposal, local_requirements
 from .spec_quality import accepted_risks_from_signoffs, merge_accepted_risks, objection_is_closed
 
 ROLES = ("产品经理", "用户研究员", "技术架构师", "质疑者")
@@ -65,7 +65,7 @@ class LocalAgentGateway:
         if any(token in text for token in ("成本", "预算", "性能", "隐私", "权限")):
             questions.append("你提到的约束中，哪一个是本轮不可妥协的验收条件？")
         if not questions:
-            questions.append(f"对于“{idea}”，本轮最小可发布范围必须包含哪三类用户操作？")
+            questions.append(default_scope_question(idea))
         if extra_context:
             questions.append(f"已消费用户回答“{extra_context[-1]}”，还需确认该回答改变了哪项验收条件？")
         return list(dict.fromkeys(questions))[:4]
@@ -593,18 +593,8 @@ class LocalAgentGateway:
             self._source(blackboard, "proposal_draft", "llm")
             return result["proposal"].strip() + "\n\n<!-- generation_source: llm -->"
         self._source(blackboard, "proposal_draft", "local-offline-fallback")
-        supplement = ""
-        if extra_context:
-            supplement = "\n\n## 阶段边界用户补充\n" + "\n".join(f"- {item}" for item in extra_context)
-        return (
-            f"# Proposal：{blackboard['idea']}\n\n"
-            "## 背景与问题\n形成范围明确、可验证、保留分歧的最小建设方案。\n\n"
-            "## 目标用户与价值\n目标用户及使用频率仍需验证；首期价值以可观察的核心流程为准。\n\n"
-            "## MVP 范围与非目标\n仅纳入经评审的核心能力；证据不足或未经确认的功能不进入基线。\n\n"
-            "## 技术方案概要\n使用职责明确的角色适配器、结构化黑板和受控 Workflow；模型输出不代替质量证据。\n\n"
-            "## 风险与成功指标\n重点检查隐私、权限、成本、失败路径；以规定用例和人工评审记录作为阶段证据。"
-            + supplement
-        )
+        proposal = local_proposal(blackboard["idea"], blackboard.get("constraints", ""), extra_context or [])
+        return json.dumps(proposal, ensure_ascii=False)
 
     def review_proposal(self, blackboard: dict, extra_context: list[str] | None = None) -> list[dict]:
         if self.llm_client.enabled():
@@ -1525,7 +1515,16 @@ class RequirementGateway:
         requirements, scope = local_requirements(
             idea, str(blackboard.get("constraints") or ""), feedback=feedback
         )
-        return self._draft(requirements, blackboard, source="local-heuristic", scope=scope)
+        for message in feedback:
+            question, marker, answer = message.partition("\n我的补充：")
+            if marker and question.startswith("澄清问题：") and answer.strip():
+                prompt = question.removeprefix("澄清问题：").strip()
+                scope["open_questions"] = [q for q in scope.get("open_questions", []) if q != prompt]
+                scope.setdefault("nonfunctional", []).append(f"用户补充 · {answer.strip()}")
+        draft = self._draft(requirements, blackboard, source="local-heuristic", scope=scope)
+        if scope.get("needs_detail"):
+            draft["needs_detail"] = True
+        return draft
 
     @staticmethod
     def _normalize_business_fields(raw: object) -> list[dict]:
