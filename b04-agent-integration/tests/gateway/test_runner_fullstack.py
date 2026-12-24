@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 from pathlib import Path
 
 from b04.gateway_runner import ModelFileRunner
@@ -68,6 +70,46 @@ def test_fullstack_prompt_does_not_force_inline_single_page():
     assert "不得写任何 API Key" in prompt
 
 
+def repair_request(tmp_path):
+    files = fullstack_response()["files"]
+    prior = tmp_path / "RUN-PARENT"
+    for name, body in files.items():
+        path = prior / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(body.encode())
+    return fullstack_request(delivery_context={"requirements": []}, rework={
+        "parent_run": prior.name, "role": "fix",
+        "prior_outputs": {k: hashlib.sha256(v.encode()).hexdigest() for k,v in files.items()},
+        "defects": [{"file":"backend/app.py", "targets":["DELIVERY-01"]}],
+        "original_sources": {"backend/app.py":files["backend/app.py"]},
+    })
+
+
+def test_targeted_repair_preserves_other_files_and_parent(tmp_path):
+    request = repair_request(tmp_path)
+    fake = FakeLLM({"edits":[{"path":"backend/app.py","old":"'api'","new":"'fixed'"}],
+                    "checks":fullstack_response()["checks"]})
+    result = ModelFileRunner(fake, deliverables_root=tmp_path)(request)
+    assert result["status"] == "SUCCEEDED", result
+    assert len(fake.calls) == 1 and "edits" in fake.calls[0]["system"]
+    for name, body in fullstack_response()["files"].items():
+        assert (tmp_path / "RUN-PARENT" / name).read_bytes() == body.encode()
+        expected = "print('fixed')\n" if name == "backend/app.py" else body
+        assert (tmp_path / request["run_id"] / name).read_bytes() == expected.encode()
+
+
+def test_targeted_repair_rejects_unrelated_edit_and_drift(tmp_path):
+    request = repair_request(tmp_path)
+    fake = FakeLLM({"edits":[{"path":"README.md","old":"数据目录","new":"变更"}],
+                    "checks":fullstack_response()["checks"]})
+    runner = ModelFileRunner(fake, deliverables_root=tmp_path)
+    assert runner(request)["status"] == "FAILED"
+    (tmp_path/"RUN-PARENT"/"README.md").write_text("changed")
+    assert runner(request)["status"] == "FAILED"
+    assert len(fake.calls) == 1
+    assert not (tmp_path / request["run_id"] / "backend/app.py").exists()
+
+
 def test_fullstack_requires_backend_and_frontend_entries(tmp_path):
     missing = ModelFileRunner(FakeLLM(fullstack_response()), deliverables_root=tmp_path)(
         fullstack_request(),
@@ -95,3 +137,32 @@ def test_platform_preexisting_entry_satisfies_manifest(tmp_path):
     partial["files"].pop("backend/app.py")
     result = ModelFileRunner(FakeLLM(partial), deliverables_root=tmp_path)(fullstack_request())
     assert result["status"] == "SUCCEEDED", result
+
+
+def test_staged_delivery_invalidates_changed_inputs_and_checks_before_publish(tmp_path):
+    request = fullstack_request(delivery_context={"requirements": []}, input_artifact_paths=["src/a.py"])
+    root = tmp_path / request["run_id"]
+    (root / "src").mkdir(parents=True)
+    source = root / "src/a.py"
+    source.write_text("x = 1")
+    stages = []
+
+    class Stages(FakeLLM):
+        def complete_json(self, **kwargs):
+            task = json.loads(kwargs["user"])["task"]
+            stage = task["delivery_stage"]
+            stages.append(stage)
+            if stage == "frontend" and stages.count(stage) == 1:
+                raise TimeoutError("大模型 API 超时")
+            if stage == "verification":
+                return {"files": {"README.md": "bad"}, "checks": self.response["checks"]}
+            return {"files": {p: v for p, v in self.response["files"].items() if p.startswith(stage + "/")}}
+
+    runner = ModelFileRunner(Stages(fullstack_response()), deliverables_root=tmp_path)
+    assert "MODEL_API_TIMEOUT" in runner(request)["error"]
+    source.write_text("x = 2")
+    result = runner({**request, "attempt_id": 2})
+    assert stages == ["backend", "frontend", "backend", "frontend", "verification"]
+    assert "CHECKS_FAILED" in result["error"]
+    assert not result["artifacts"]
+    assert list(root.iterdir()) == [root / "src"]

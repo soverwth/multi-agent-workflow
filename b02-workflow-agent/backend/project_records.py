@@ -7,6 +7,7 @@ import zipfile
 
 from .delivery import scan_secrets
 from .delivery_review import DeliveryReview
+from .requirement_cases import report_case
 from .errors import WorkflowError
 from .prd_brief import read_frozen, scrub
 
@@ -68,7 +69,13 @@ def _report(state, tasks):
              "", "## 需求复测"]
     for req in state["requirements"]:
         lines.extend(["", f"### {req['id']} · {req['title']} · {req['status']}",
-                      req["evidence"] or "未记录行为复测证据"])
+                      "自动核验　" + req["automatic"]["reason"],
+                      "人工复测　" + req["evidence"] if req["method"] == "manual" else ""])
+        for case in req.get("cases", []):
+            lines.extend(report_case(case))
+    for issue in state["issues"]:
+        lines.append(f"- {issue['id']} · {issue.get('req')} · {issue['targets']} · "
+                     + (issue.get("verification") or issue.get("child") or "待处理"))
     lines.extend(["", "## 页面检查"])
     for rule in state["rules"]:
         lines.append(f"- {rule['req']} · {rule['label']} {rule['value']} · {rule['status']}")

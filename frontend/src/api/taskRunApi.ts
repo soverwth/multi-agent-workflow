@@ -198,6 +198,7 @@ export function mapSnapshotTask(raw: Record<string, unknown>, source: DataSource
     retry_budget: asNumber(raw.retry_budget),
     progress: Array.isArray(raw.progress) ? phases(raw.progress) : undefined,
     can_recover: raw.can_recover === true,
+    can_reconcile_timeout: raw.can_reconcile_timeout === true,
     can_retry_program: raw.can_retry_program === true,
     write_scope: asStringArray(raw.write_scope),
     outputs: artifacts.map((item) => {
@@ -487,9 +488,10 @@ export async function controlTaskRun(
     action === 'run' ? { max_steps: maxSteps, max_parallel: maxParallel } : {}, signal);
 }
 
-export async function recoverTask(config: TaskApiConfig, taskId: string, signal: AbortSignal): Promise<void> {
+export async function recoverTask(config: TaskApiConfig, taskId: string, signal: AbortSignal, attempt?: number): Promise<void> {
   const base = config.baseUrl.replace(/\/+$/, '');
-  await postJson(`${base}/api/task-runs/${encodeURIComponent(config.runId)}/recover`, { task_id: taskId }, signal);
+  await postJson(`${base}/api/task-runs/${encodeURIComponent(config.runId)}/recover`,
+    { task_id: taskId, confirmed_timeout_attempt: attempt }, signal);
 }
 
 export function createProgramRun(config: TaskApiConfig): Promise<{ run: Pick<RunSnapshot, 'run_id' | 'status'> }> {

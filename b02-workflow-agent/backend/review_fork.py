@@ -11,7 +11,7 @@ from .errors import WorkflowError
 from workflow_runtime.canonical import plan_input_hash
 
 
-def fork_run(api, run, child, plan, info):
+def fork_run(api, run, child, plan, info, *, link_parent=True):
     if plan.get("input_hash") and plan_input_hash(plan) != plan["input_hash"]:
         raise WorkflowError("计划内容已改变，请重新确认规格。", 409)
     store, orch = api.store, api.orchestrator
@@ -69,8 +69,16 @@ def fork_run(api, run, child, plan, info):
                     db.execute("""INSERT INTO task_run_tasks (run_id,task_id,state,attempt_id,retry_count,rev)
                                VALUES (?,?,'PENDING',0,0,0)""", (child, key))
             link(child, info)
-            link(parent, {"action": "child", "ref": info["ref"], "refs": [info["ref"]], "run_id": child,
-                          "version": info["previous"]["version"]})
+            if link_parent:
+                refs = [info["ref"]]
+                if info.get("automatic_repair"):
+                    refs = []
+                    for issue in info["issues"]:
+                        refs.append(issue["id"])
+                        link(parent, {"action": "feedback", "ref": issue["id"], "issue": issue,
+                                      "version": info["previous"]["version"]})
+                link(parent, {"action": "child", "ref": info["ref"], "refs": refs, "run_id": child,
+                              "version": info["previous"]["version"]})
             Path(tmp).rename(dest)
     meta = api._delivery_meta(parent)
     api._save_delivery_meta(child, {"delivery_type": info["previous"]["baseline"]["delivery_type"],

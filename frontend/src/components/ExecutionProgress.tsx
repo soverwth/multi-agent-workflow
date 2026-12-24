@@ -43,7 +43,7 @@ export function ProblemAdvice({ task, onNavigate, onSelect, onRecover }: {
   task: Task;
   onNavigate: Navigate;
   onSelect?: (taskId: string) => void;
-  onRecover?: (taskId: string) => void;
+  onRecover?: (taskId: string, attempt?: number) => void;
 }) {
   const advice = issueAdvice(task);
   return <div className="problem-advice">
@@ -55,6 +55,11 @@ export function ProblemAdvice({ task, onNavigate, onSelect, onRecover }: {
       {onRecover && task.can_recover && <button className="btn sm" onClick={() => onRecover(task.task_id)}>
         重新排队 {task.task_id}
       </button>}
+      {onRecover && task.can_reconcile_timeout && <button className="btn sm" onClick={() => {
+        if (window.confirm(`已核对 ${task.task_id} 第 ${task.attempt_id} 次调用，确认重新排队？原请求可能已计费，再次调用可能重复计费。系统会先检查调用记录与文件，排队后点击「运行至完成」继续。`)) {
+          onRecover(task.task_id, task.attempt_id);
+        }
+      }}>核对后重新排队 {task.task_id}</button>}
     </div>
   </div>;
 }
@@ -72,7 +77,7 @@ interface MonitorProps {
   tasks: Task[];
   onSelect: (taskId: string) => void;
   onNavigate: Navigate;
-  onRecover?: (taskId: string) => void;
+  onRecover?: (taskId: string, attempt?: number) => void;
   stale?: boolean;
 }
 
@@ -90,12 +95,13 @@ export function ExecutionMonitor({ tasks, onSelect, onNavigate, onRecover, stale
       <button className="text-link" onClick={() => onNavigate('observation')}>查看调用耗时</button>
     </div>
     {live.map((task) => {
-      const model = task.progress?.find((phase) => phase.phase === 'model');
+      const model = task.progress?.filter((phase) => phase.phase === 'model').at(-1);
       const waiting = model && ['model', 'receive'].includes(task.progress?.at(-1)?.phase ?? '');
       const previous = task.attempts.at(-1)?.note;
       return <button key={task.task_id} className="live-task" onClick={() => onSelect(task.task_id)}>
         <b>{task.task_id}</b>
         <strong>{progressLabel(task)}</strong>
+        {waiting && model.delivery_stage && <span>{model.delivery_stage}</span>}
         {!stale && <Elapsed start={waiting ? model.started_at : task.progress?.at(-1)?.started_at || task.started_at}
           deadline={waiting ? model.timeout_seconds : undefined} />}
         {waiting && model.model && <span>{model.model}</span>}

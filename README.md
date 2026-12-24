@@ -24,6 +24,8 @@ python -m backend.app --host 127.0.0.1 --port 7100
 
 打开工作台，从「项目主理人」发起需求讨论，或从「规格与计划」用示例规格启动任务运行，再到「编排与执行」查看任务图。[本地工作台](http://127.0.0.1:7100/)
 
+首次在全新目录启动 main 时，模型配置和历史项目均为空。每次启动后端都需要重新配置模型，本机创建的历史项目会保留。查看 LabFlow 运行记录及交付成果请使用 [归档分支](https://github.com/soverwth/multi-agent-workflow/tree/archive/labflow-v1)。同一目录曾自动导入归档时，切回 main 后默认使用独立的 `b02-workflow-agent/data/main/` 和 `work/main/deliverables/`，原库仍可在归档分支查看。切换分支后请重新构建前端并重启后端。
+
 后端启动可附加 `--pid-file <路径> --log-file <路径> --version <版本>` 记录进程归属与交付版本；
 这些信息由 `GET /api/health` 暴露（新增 `pid` / `cwd` / `started_at` / `version` / `log_path` / `processes` 字段，旧字段不变）。
 
@@ -35,12 +37,14 @@ python -m backend.app --host 127.0.0.1 --port 7100
 
 ### 成果交付
 
+打开成果交付时，平台按需求核对文件、页面规则和独立测试。内置任务管理示例使用临时数据库进行浏览器测试，LabFlow V1 等已绑定用例的项目通过 B06 在独立 Docker 容器中复测。对于可定位的失败，可启用一次自动返工，保留原版并在新版本回归测试。详见[配置独立测试与自动返工](docs/AUTOMATIC_ACCEPTANCE.md)。
+
 规格启动页可选择交付类型：默认 `single-page` 生成单页网页；选择 `full-web-project` 时，
 交付任务会要求真实前后端源码与联调验收。在「成果交付」页可以：
 
-1. 生成确定性前后端脚手架（后端 REST API + SQLite 持久化，前端通过真实 `fetch` 调用接口）；
-2. 打包源码 ZIP + `MANIFEST.json` + `DELIVERY.md`，清单只记录路径/字节数/SHA-256，疑似凭据会阻断打包；
-3. 通过 `启动后端 / 停止后端 / 受控重启` 管理生成项目进程。操作需 `owner_token`，服务端校验归属后杀整棵进程树并等待健康检查；
+1. 静态预览前端页面。登录和数据读写需要在实际运行的应用中验证。
+2. 打包源码 ZIP、`MANIFEST.json` 和 `DELIVERY.md`。清单记录路径、字节数和 SHA-256，发现疑似凭据会阻断打包。
+3. 仅在完整前后端项目的模拟运行（`mock`）中生成任务管理示例并启动示例后端。停止和重启时服务端校验 `owner_token`。独立启动的应用由各自的启动工具管理。
 4. 查看前端构建版本（`GET /api/frontend/version`）与历史交付说明。
 
 相关接口：`GET /api/delivery/types`、`POST /api/delivery/{run_id}/scaffold`、`POST /api/delivery/{run_id}/package`、

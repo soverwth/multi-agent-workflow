@@ -157,7 +157,10 @@ function App() {
   const [feedbackTarget, setFeedbackTarget] = useState<{run:string; task:string}>();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
-  const [stage, setStage] = useState<StageKey>(reviewLink ? 'delivery' : prdLink ? 'requirements' : 'overview');
+  const [stage, setStage] = useState<StageKey>(() => {
+    if (reviewLink) return new URLSearchParams(location.search).get('view') === 'observation' ? 'observation' : 'delivery';
+    return prdLink ? 'requirements' : 'overview';
+  });
   const [archivedProject, setArchivedProject] = useState<ArchivedRun | null>(null);
   const archiveStage = archivedProject && stage !== 'history' ? stage : null;
   const localStage = archiveStage ? null : stage;
@@ -663,6 +666,8 @@ function App() {
   const packageUrl = deliveryMeta?.package_url ?? null;
   const notesUrl = deliveryMeta?.notes_url ?? null;
   const resolvedDeliveryType = deliveryMeta?.delivery_type ?? (tasks.some(t => t.write_scope.includes('application.exe')) ? 'exe' : 'single-page');
+  // 本机进程接口只支持内置任务管理示例，不能管理模型生成或独立启动的应用。
+  const showTaskExample = resolvedDeliveryType === 'full-web-project' && executionMode === 'mock';
   const deliveryLabel = resolvedDeliveryType === 'exe' ? 'Windows EXE' : resolvedDeliveryType === 'full-web-project' ? '完整前后端项目' : '单页网页';
   const reloadRun = real.reload;
   const deliveryKey = JSON.stringify([apiBase, activeRunId]);
@@ -1050,8 +1055,8 @@ function App() {
         throw new Error('高级参数格式不正确，请填写合法的 JSON 对象。');
       }
       const timeout = Number(llmTimeout || 45);
-      if (!Number.isFinite(timeout) || timeout < 5 || timeout > 300) {
-        throw new Error('超时必须在 5—300 秒之间');
+      if (!Number.isFinite(timeout) || timeout < 5 || timeout > 1200) {
+        throw new Error('超时必须在 5—1200 秒之间');
       }
       const maxOutput = Number(llmMaxOutput || 8192);
       if (!Number.isInteger(maxOutput) || maxOutput < 256 || maxOutput > 131072) {
@@ -1114,7 +1119,7 @@ function App() {
   };
   const recoverNode = isReal && !real.commandPending && !real.controlPending && !programBusy
     && !hasActiveTask && !taskRunPaused && taskRunStatus !== 'ABORTED' && !dirtyCount && !real.error
-    ? (taskId: string) => void real.recover(taskId) : undefined;
+    ? (taskId: string, attempt?: number) => void real.recover(taskId, attempt) : undefined;
   const executionMonitor = isReal && hasCurrentRun && (
     <>
       {legacyRunner && executionMode === 'runner' && <div className="alert info">
@@ -1222,12 +1227,12 @@ function App() {
           />
         </label>
         <label>
-          超时时间（秒，可选）
+          单次超时（5—1200 秒，可选）
           <input
             aria-label="超时（秒）"
             type="number"
             min={5}
-            max={300}
+            max={1200}
             step="any"
             value={llmTimeout}
             onChange={(event) => setLlmTimeout(event.target.value)}
@@ -1986,15 +1991,18 @@ function App() {
                     )}
                   </section>
                   <section className="requirement-section delivery-card delivery-local">
-                    <h3>交付类型与受控运行</h3>
+                    <h3>预览与打包</h3>
                     <p className="muted">当前交付类型：<b>{deliveryLabel}</b></p>
-                    {resolvedDeliveryType === 'full-web-project' && (
-                      <p className="muted">示例使用内置任务管理模板，独立于模型生成。静态预览仅展示页面，启动示例后端后可验证数据读写。</p>
+                    {resolvedDeliveryType === 'full-web-project' && previewUrl && (
+                      <p className="muted">静态预览仅展示前端页面。登录、数据读写等操作请在已启动的应用中验证。</p>
                     )}
                     <div className="delivery-primary-actions">
                       {previewUrl ? (
-                        <a className="btn primary" href={previewUrl} target="_blank" rel="noopener noreferrer">打开预览 ↗</a>
+                        <a className="btn primary" href={previewUrl} target="_blank" rel="noopener noreferrer">{resolvedDeliveryType === 'full-web-project' ? '静态预览' : '打开预览'} ↗</a>
                       ) : null}
+                      <button type="button" className="btn" onClick={() => void handleDeliveryAction('package')} disabled={Boolean(deliveryBusy)}>
+                        {deliveryBusy === 'package' ? '打包中…' : '打包源码与清单'}
+                      </button>
                       {packageUrl ? (
                         <a className="btn primary" href={deliveryPackageUrl(apiBase, activeRunId)} download={activeRunId+"-source.zip"}>下载源码包</a>
                       ) : null}
@@ -2005,33 +2013,24 @@ function App() {
                         <a className="btn" href={notesUrl} target="_blank" rel="noopener noreferrer">交付说明</a>
                       ) : null}
                     </div>
-                    <div className="toolbar">
-                      {resolvedDeliveryType === 'full-web-project' ? (
-                        <button type="button" onClick={() => void handleDeliveryAction('scaffold')} disabled={Boolean(deliveryBusy || executionMode === 'runner')}>
-                          生成任务管理示例项目
-                        </button>
-                      ) : null}
-                      <button type="button" onClick={() => void handleDeliveryAction('package')} disabled={Boolean(deliveryBusy)}>
-                        打包源码与清单
-                      </button>
-                      {resolvedDeliveryType === 'full-web-project' ? (
-                        <>
-                          <button type="button" onClick={() => void handleDeliveryAction('start')} disabled={Boolean(deliveryBusy || runtimeMeta)}>
-                            启动后端
-                          </button>
-                          <button type="button" onClick={() => void handleDeliveryAction('stop')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
-                            停止后端
-                          </button>
-                          <button type="button" onClick={() => void handleDeliveryAction('restart')} disabled={Boolean(deliveryBusy || !(ownerToken || runtimeMeta?.owner_token))}>
-                            受控重启
-                          </button>
-                        </>
-                      ) : null}
-                    </div>
-                    {runtimeMeta && <a className="btn" href={`http://127.0.0.1:${runtimeMeta.port}/`} target="_blank" rel="noopener noreferrer">打开运行中的应用</a>}
-                    {runtimeMeta ? (
-                      <p className="muted">后端进程：PID {runtimeMeta.pid} · {runtimeMeta.host}:{runtimeMeta.port} · 日志 {runtimeMeta.log_path}</p>
-                    ) : null}
+                    {showTaskExample && (
+                      <div className="delivery-primary-actions" role="group" aria-label="内置任务管理示例">
+                        {runtimeMeta ? (
+                          <>
+                            <a className="btn" href={`http://127.0.0.1:${runtimeMeta.port}/`} target="_blank" rel="noopener noreferrer">打开任务管理示例 ↗</a>
+                            {ownerToken && <>
+                              <button type="button" className="btn" onClick={() => void handleDeliveryAction('stop')} disabled={Boolean(deliveryBusy)}>停止示例后端</button>
+                              <button type="button" className="btn" onClick={() => void handleDeliveryAction('restart')} disabled={Boolean(deliveryBusy)}>重启示例后端</button>
+                            </>}
+                            <span className="muted">PID {runtimeMeta.pid} · {runtimeMeta.host}:{runtimeMeta.port} · 日志 {runtimeMeta.log_path}</span>
+                          </>
+                        ) : previewUrl ? (
+                          <button type="button" className="btn" onClick={() => void handleDeliveryAction('start')} disabled={Boolean(deliveryBusy)}>启动示例后端</button>
+                        ) : (
+                          <button type="button" className="btn" onClick={() => void handleDeliveryAction('scaffold')} disabled={Boolean(deliveryBusy)}>生成任务管理示例项目</button>
+                        )}
+                      </div>
+                    )}
                     {(deliveryRoot || packagePath || manifestPath || notesPath) && (
                       <dl className="kv delivery-paths">
                         {deliveryRoot && <><dt>交付目录</dt><dd><code>{deliveryRoot}</code></dd></>}
@@ -2116,6 +2115,7 @@ function App() {
                 key={[source, apiBase, submittedRunId, sourceDiscussionId].join('/')}
                 source={source}
                 executionMode={executionMode}
+                apiBase={isReal ? apiBase : undefined}
                 onQueryCalls={isReal && hasCurrentRun ? observation.queryCalls : undefined}
                 tasks={tasks}
                 eventCount={activityEvents.length}

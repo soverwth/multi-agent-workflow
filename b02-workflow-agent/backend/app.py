@@ -6,12 +6,14 @@ import mimetypes
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 from threading import RLock
 import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -49,6 +51,23 @@ if str(B03_ROOT) not in sys.path:
 from b03_implementation.conversation import ConversationStore  # noqa: E402
 
 
+def workbench_data(root: Path) -> Path:
+    """Keep archive imports intact when this checkout switches back to main."""
+    data = root / "data"
+    separate = data / "main"
+    db = data / "task-state.db"
+    if (separate / "task-state.db").is_file():
+        return separate
+    if db.is_file():
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            marker = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='imported_cases'"
+            ).fetchone()
+            if marker and conn.execute("SELECT 1 FROM imported_cases LIMIT 1").fetchone():
+                return separate
+    return data
+
+
 class ApplicationService:
     def __init__(
         self,
@@ -61,6 +80,9 @@ class ApplicationService:
         llm_config: LLMConfig | None = None,
     ):
         self.root = root
+        data = self.data_dir = workbench_data(root) if task_root is None else root / "data"
+        if data != root / "data" and deliverables_root is None:
+            deliverables_root = root.parent / "work" / "main" / "deliverables"
         # B02 is the single HTTP origin for the integrated demo.  The built
         # B05 bundle lives beside this package in ``frontend/dist`` and is
         # served by the same process, so the browser needs only port 7100.
@@ -74,13 +96,13 @@ class ApplicationService:
         self.events = WorkflowEventHub()
         # A new workbench must not inherit a developer's CLI credentials.
         self.llm_client = OpenAICompatibleClient(llm_config or LLMConfig(base_url="", model=""))
-        self.conversation = ConversationStore(root / "data" / "conversation.db")
+        self.conversation = ConversationStore(data / "conversation.db")
         from b03_implementation.baseline_history import BaselineHistory  # type: ignore[import-not-found]
 
-        self.baseline_history = BaselineHistory(root / "data" / "baseline-history.db")
+        self.baseline_history = BaselineHistory(data / "baseline-history.db")
         # runner 与讨论共用同一个模型客户端；Key 仍可由页面在启动后启用。
         self.task_api = TaskApi(
-            task_root or (root / "data" / "task-state.db"),
+            task_root or (data / "task-state.db"),
             execution_mode=execution_mode,
             llm_client=self.llm_client,
             deliverables_root=deliverables_root,
@@ -116,7 +138,7 @@ class ApplicationService:
             discussion_observer(run, event)
 
         self.controller = DiscussionController(
-            BlackboardStore(root / "data"),
+            BlackboardStore(data),
             agents=LocalAgentGateway(self.llm_client),
             requirements=RequirementGateway(self.llm_client),
             on_event=_publish_and_observe,
@@ -1035,7 +1057,7 @@ def main() -> None:
     parser.add_argument("--version", default=None, help="对外展示的交付/构建版本")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
-    task_db = Path(args.task_db) if args.task_db else root / "data" / "task-state.db"
+    task_db = Path(args.task_db) if args.task_db else None
     frontend_dir = Path(args.frontend_dir) if args.frontend_dir else None
     deliverables_root = Path(args.deliverables_root) if args.deliverables_root else None
     RequestHandler.service = ApplicationService(
@@ -1047,7 +1069,7 @@ def main() -> None:
     )
     service = RequestHandler.service
     service.version = args.version or service.version
-    log_path = Path(args.log_file) if args.log_file else root / "data" / "b02.log"
+    log_path = Path(args.log_file) if args.log_file else service.data_dir / "b02.log"
     service.log_path = str(log_path.resolve())
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1072,7 +1094,7 @@ def main() -> None:
     server.daemon_threads = True
     startup_log(f"B02 WorkflowAgent: http://{args.host}:{args.port}/")
     startup_log(f"Project root: {root}")
-    startup_log(f"Task state db: {task_db}")
+    startup_log(f"Task state db: {service.task_api.db_path}")
     startup_log(f"Version: {service.version}; pid: {os.getpid()}; log: {service.log_path}")
     try:
         server.serve_forever()

@@ -11,6 +11,73 @@ from backend import repair_binding as bridge
 
 
 class RepairIntegration(OrchestratorTestCase):
+    def test_delivery_timeout_requires_confirmation_and_resumes_only_unfinished_stages(self):
+        from backend.llm import LLMConfig, OpenAICompatibleClient, DeadlineExceeded
+        from backend.task_api import TaskApi
+        from b04.gateway_runner import ModelFileRunner
+
+        root = Path(self._temp.name) / "out"
+        client = OpenAICompatibleClient(LLMConfig(
+            base_url="https://example.test", model="fixture", api_key="test", enabled=True))
+        client.configure(timeout_seconds=900)
+        self.assertEqual(client.config.timeout_seconds, 900)
+        runner = ModelFileRunner(client, deliverables_root=root,
+                                 on_progress=lambda *args: orch.record_progress(*args))
+        orch = self.build(executor=runner)
+        api = TaskApi(self.db_path, orchestrator=orch, deliverables_root=root)
+        client.set_model_call_recorder(api.observation.record_model_call)
+        tasks = [make_task(write_scope=["src/a.py"]),
+                 make_task("T02", depends_on=("T01",), delivery_type="full-web-project", retry_budget=2,
+                           write_scope=["backend/**", "frontend/**", "README.md"])]
+        plan = orch.load_plan(make_plan(tasks))
+        rid = orch.create_run(plan["plan_id"], execution_mode="runner")["run_id"]
+        stages = []
+
+        def respond(request, timeout, on_headers):
+            body = json.loads(request.data)
+            task = json.loads(body["messages"][-1]["content"])["task"]
+            stage = task.get("delivery_stage", "upstream")
+            stages.append(stage)
+            if stage == "frontend" and stages.count(stage) == 1:
+                raise DeadlineExceeded("timeout")
+            files = {"upstream": {"src/a.py": "x=1"}, "backend": {"backend/app.py": "x=2"},
+                     "frontend": {"frontend/index.html": "<html><head></head><body>OK</body></html>"},
+                     "verification": {"README.md": "start"}}
+            checks = [{"test_id": "TC-1", "target": "src/a.py", "contains": ["x=1"]}]
+            if stage == "verification":
+                checks = [{"test_id": "TC-1", "target": "frontend/index.html", "contains": ["OK"]}]
+            data = {"files": files[stage], "checks": checks if task["required_test_ids"] else []}
+            return {"choices": [{"message": {"content": json.dumps(data)}}]}
+
+        with patch.object(client, "_request_with_deadline", side_effect=respond):
+            node = orch.run(rid)["run"]["tasks"][-1]
+            self.assertTrue(node["can_reconcile_timeout"], node)
+            self.assertFalse((root / rid / "backend").exists())
+            self.assertEqual(stages, ["upstream", "backend", "frontend"])
+            for payload in ({}, {"confirmed_timeout_attempt": 2}):
+                with self.assertRaises(TaskOrchestrationError):
+                    api.recover(rid, {"task_id": "T02", **payload})
+            confirmation = {"task_id": "T02", "confirmed_timeout_attempt": 1}
+            source = root / rid / "src/a.py"
+            source.write_bytes(b"x=3")
+            with self.assertRaisesRegex(TaskOrchestrationError, "上游"):
+                api.recover(rid, confirmation)
+            source.write_bytes(b"x=1")
+            existing = root / rid / "README.md"
+            existing.write_bytes(b"operator")
+            with self.assertRaisesRegex(TaskOrchestrationError, "已有文件"):
+                api.recover(rid, confirmation)
+            existing.unlink()
+            api.recover(rid, confirmation)
+            with self.assertRaises(TaskOrchestrationError):
+                api.recover(rid, confirmation)
+            final = orch.run(rid)["run"]
+            self.assertEqual(final["status"], "SUCCEEDED", final["tasks"][-1])
+            self.assertEqual(final["tasks"][-1]["attempts"][0]["state"], "BLOCKED")
+            self.assertEqual(stages, ["upstream", "backend", "frontend", "frontend", "verification"])
+            self.assertEqual(existing.read_bytes(), b"start")
+            self.assertFalse(list((root / ".runtime").rglob("*.json")))
+
     def test_ambiguous_result_is_never_retried(self):
         def executor(request):
             return dict(status="FAILED", error="MODEL_API_TIMEOUT: timeout", send_state="unknown",

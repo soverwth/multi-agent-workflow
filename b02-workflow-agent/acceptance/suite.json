@@ -1,0 +1,150 @@
+{
+  "cases": [
+    {
+      "id": "LF01",
+      "req": "REQ-V1-001",
+      "binding": "ba9bb79f918f8b23f0586a7e14b9f316ad80c0b7662b533b9e11ca1aa296f855",
+      "covers": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "expected": "GET /api/bookings 未登录 401，越权取消 403，重复账户 409、非法参数 422 后账户不变，旧会话撤销。 POST /api/users 200 后重启回读角色、会话和历史。",
+      "file": "backend/app.py",
+      "script": "labflow_v1.py"
+    },
+    {
+      "id": "LF02",
+      "req": "REQ-V1-002",
+      "binding": "5a499747937febbd84c67391cdf0dff835f5504e8e652c198cd9dd9e1c933626",
+      "covers": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "expected": "POST /api/labs 缩容冲突 409 后数据不变，缩至已批准人数成功，超容量待审批保留且批准 409。 DELETE /api/labs 返回 404、405 或 501，界面没有删除入口。停用后新申请与审批均返回 409 ，重启后回读配置和存量记录不变。",
+      "file": "backend/app.py",
+      "script": "labflow_v1.py"
+    },
+    {
+      "id": "LF03",
+      "req": "REQ-V1-003",
+      "binding": "a3504d5e862ac0bb234388565abf009fd6d07444e101ff5f5f1fd7fa58bc38bb",
+      "covers": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "expected": "GET /api/calendar 验证待审批、批准占用、取消释放、驳回、相邻边界、开放时间更新和异常 422 后预约不变。 GET /api/calendar 200 ，回读空闲与占用，非法请求不改变预约。",
+      "file": "backend/app.py",
+      "script": "labflow_v1.py"
+    },
+    {
+      "id": "LF04",
+      "req": "REQ-V1-004",
+      "binding": "a35a4e041261c7239c8f0a831785381582f2b9d93a8bd481df31b403fb1c87ee",
+      "covers": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "expected": "POST /api/bookings 非法参数 422，同人并发仅一笔成功，重叠 409，取消和驳回后可重提。 创建 200 后回读人数与历史。",
+      "file": "backend/app.py",
+      "script": "labflow_v1.py"
+    },
+    {
+      "id": "LF04-owner",
+      "req": "REQ-V1-004",
+      "binding": "a35a4e041261c7239c8f0a831785381582f2b9d93a8bd481df31b403fb1c87ee",
+      "covers": [
+        6
+      ],
+      "expected": "POST /api/bookings 未登录返回 401，教师及学生指定其他 student_id 代预约返回 403，重启后记录和历史保持不变。",
+      "file": "backend/app.py",
+      "script": "labflow_v1.py"
+    },
+    {
+      "id": "LF05",
+      "req": "REQ-V1-005",
+      "binding": "9368f39b5e81949c331f275081109ee39d007396c85d47646a885ff0b247d614",
+      "covers": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "expected": "POST /api/bookings/{id}/cancel 校验本人取消、单次历史、日历释放、越权 403 和重复取消 409。 取消 200 后重启回读状态和历史。",
+      "file": "backend/app.py",
+      "script": "labflow_v1.py"
+    },
+    {
+      "id": "LF06",
+      "req": "REQ-V1-006",
+      "binding": "6b68144af1e70f8c618a0ec93304bd4e440613a68f5e986662276a49b04dd966",
+      "covers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "expected": "POST /api/bookings/{id}/approve 验证容量冲突和并发互斥 409、驳回原因、审批历史、重启后占用一致。 同意 200 后重启回读审批、原因和占用。",
+      "file": "backend/app.py",
+      "script": "labflow_v1.py"
+    },
+    {
+      "id": "LF07",
+      "req": "REQ-V1-007",
+      "binding": "2fb3b93facef9a817ed937d989305c7005c3212d651dc7e0ada9142ae293f55d",
+      "covers": [
+        1,
+        3
+      ],
+      "expected": "POST /api/bookings 验证 401、403、422、409 后数据不变，重启后冲突和已注销会话仍被拒绝。",
+      "file": "backend/app.py",
+      "script": "labflow_v1.py"
+    },
+    {
+      "id": "LF07-race",
+      "req": "REQ-V1-007",
+      "binding": "2fb3b93facef9a817ed937d989305c7005c3212d651dc7e0ada9142ae293f55d",
+      "covers": [
+        2
+      ],
+      "expected": "POST /api/bookings 及审批、取消双请求仅一次 200 ，其余 409 。POST /api/labs 与批准并发时只有一个事务生效，重启后回读记录、历史和占用。",
+      "file": "backend/app.py",
+      "script": "labflow_v1.py",
+      "engine": "python"
+    },
+    {
+      "id": "LF07-ui",
+      "req": "REQ-V1-007",
+      "binding": "2fb3b93facef9a817ed937d989305c7005c3212d651dc7e0ada9142ae293f55d",
+      "covers": [
+        4
+      ],
+      "expected": "浏览器提交账户、实验室、预约、审批、驳回、取消请求，只有收到真实 200 后才显示成功并可回读，重复 POST /api/bookings 409 不显示成功。",
+      "file": "frontend/index.html",
+      "engine": "labflow_browser"
+    },
+    {
+      "id": "LF07-trace",
+      "req": "REQ-V1-007",
+      "binding": "2fb3b93facef9a817ed937d989305c7005c3212d651dc7e0ada9142ae293f55d",
+      "covers": [
+        5
+      ],
+      "expected": "验收报告逐项映射需求、用例、HTTP 请求、状态码和持久化复查。无执行证据的检查保留待验证。",
+      "file": "验收/测试报告.md",
+      "engine": "report"
+    }
+  ]
+}

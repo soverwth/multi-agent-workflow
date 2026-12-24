@@ -11,6 +11,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { getDiscussionRun, type DiscussionRun } from '../api/workbenchApi';
 import { agentLabel } from '../constants/agentLabels';
 import { statusColors } from '../constants/status';
 import type { ModelCall, ModelCallQuery, Observation } from '../api/workbenchApi';
@@ -18,6 +19,7 @@ import type { TaskExecutionMode } from '../api/taskRunApi';
 import type { DataSource, Task } from '../types/task';
 
 interface Props {
+  apiBase?: string;
   source: DataSource;
   tasks: Task[];
   eventCount: number;
@@ -75,7 +77,62 @@ const CALL_STATUS_LABELS: Record<string, string> = {
   needs_input: '待补充',
 };
 
+function TraceDialog({ call, tasks, apiBase, close }: {
+  call: ModelCall; tasks: Task[]; apiBase?: string; close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [discussion, setDiscussion] = useState<DiscussionRun>();
+  const [error, setError] = useState(false);
+  const isDiscussion = call.run_id.startsWith('RUN-');
+  const task = !isDiscussion && tasks.find(t => t.task_id === call.node_id);
+  const snapshot = call.input_snapshot?.trim();
+  const reference = snapshot && /^(sha256:)?[0-9a-f]{64}$/i.test(snapshot);
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  useEffect(() => {
+    if (!isDiscussion || apiBase === undefined) return;
+    const controller = new AbortController();
+    getDiscussionRun(apiBase, call.run_id, controller.signal).then(({run}) => {
+      if (!controller.signal.aborted && run.run_id === call.run_id) setDiscussion(run);
+    }).catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, [apiBase, call.run_id, isDiscussion]);
+
+  return <dialog ref={dialog} className="obs-trace" aria-labelledby="trace-heading"
+    onCancel={close} onClick={e => { if (e.target === dialog.current) close(); }}>
+    <div className="obs-trace-body">
+      <div className="obs-trace-head">
+        <h4 id="trace-heading">调用详情 · {agentLabel(call.role)} · {call.node_id}</h4>
+        <button type="button" className="btn sm" onClick={close}>关闭</button>
+      </div>
+      <p>{call.model} · {new Date(call.occurred_at).toLocaleString()} · {formatLatency(call.latency_ms)} · {formatTokens(call)}</p>
+      {isDiscussion && apiBase !== undefined && <div className="obs-context">
+        <b>讨论原始需求</b>
+        <div role="status">{discussion ? discussion.idea || '未记录需求原文' :
+          error ? '无法读取关联讨论，仍可核对下方摘要。' : '正在读取关联讨论…'}</div>
+        {discussion?.constraints && <div>约束　{discussion.constraints}</div>}
+      </div>}
+      {task && <div className="obs-context"><b>关联任务目标</b><div>{task.goal}</div>
+        <p>依赖　{task.depends_on.join('、') || '无'}　规格　{task.spec_version}</p></div>}
+      {snapshot && !reference
+        ? <div className="obs-context"><b>输入快照</b><div>{snapshot}</div></div>
+        : <p>此调用未保存完整提示词。关联上下文供追溯，摘要无法还原原文。</p>}
+      <dl className="obs-trace-item">
+        <dt>运行</dt><dd>{call.run_id}</dd>
+        <dt>调用</dt><dd>{call.call_id}</dd>
+        <dt>输入摘要</dt><dd><code>{call.input_hash}</code></dd>
+        {reference && snapshot !== call.input_hash && <><dt>规格快照</dt><dd><code>{snapshot}</code></dd></>}
+        <dt>输出摘要</dt><dd><code>{call.output_hash || '未登记'}</code></dd>
+      </dl>
+    </div>
+  </dialog>;
+}
+
 export function ObservationView({
+  apiBase,
   source,
   tasks,
   eventCount,
@@ -90,7 +147,7 @@ export function ObservationView({
 }: Props) {
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<ModelCall[] | null>(null);
-  const [trace, setTrace] = useState<ModelCall[] | null>(null);
+  const [trace, setTrace] = useState<ModelCall | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
   const [queryBusy, setQueryBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
@@ -112,11 +169,6 @@ export function ObservationView({
     } finally {
       if (!controller.signal.aborted) setQueryBusy(false);
     }
-  }
-
-  function openTrace(call: ModelCall) {
-    setTrace([call]);
-    if (call.output_hash) void queryCalls({ output_hash: call.output_hash }, setTrace);
   }
 
   const visibleCalls = matches ?? modelCalls;
@@ -267,33 +319,13 @@ export function ObservationView({
                   <td className="mono">{formatTokens(call)}</td>
                   <td className="mono">{formatLatency(call.latency_ms)}</td>
                   <td><span className={`badge ${call.status === 'success' ? 'obs-badge-ok' : 'obs-badge-bad'}`}>{CALL_STATUS_LABELS[call.status] ?? call.status}</span></td>
-                  <td><button type="button" className="btn sm" onClick={() => openTrace(call)}>查看输入</button></td>
+                  <td><button type="button" className="btn sm" aria-haspopup="dialog" onClick={() => setTrace(call)}>查看输入</button></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-        {trace !== null && (
-          <section className="obs-trace" aria-label="模型调用的输入快照">
-            <div className="obs-trace-head">
-              <h4>调用详情</h4>
-              <button type="button" className="btn sm" onClick={() => {
-                request.current?.abort();
-                setQueryBusy(false);
-                setTrace(null);
-              }}>关闭</button>
-            </div>
-            {trace.length === 0 && <p>没有匹配的调用记录</p>}
-            {trace.map((call) => (
-              <dl key={call.call_id} className="obs-trace-item">
-                <dt>调用</dt><dd>{agentLabel(call.role)} · {call.model} · {call.call_id}</dd>
-                <dt>输出摘要</dt><dd><code>{call.output_hash ?? '未登记'}</code></dd>
-                <dt>输入摘要</dt><dd><code>{call.input_hash}</code></dd>
-                <dt>输入内容</dt><dd><code>{call.input_snapshot ?? '未登记'}</code></dd>
-              </dl>
-            ))}
-          </section>
-        )}
+        {trace && <TraceDialog key={trace.call_id} call={trace} tasks={tasks} apiBase={apiBase} close={() => setTrace(null)} />}
       </section>
 
       <section className="card">
@@ -315,7 +347,7 @@ export function ObservationView({
           <div className="placeholder">
             <span className="todo">调用追溯</span>
             <b>查看结论来自哪次调用</b>
-            在上方表格点击「查看输入」，即可查看该次调用的输入与输出。
+            在上方表格点击「查看输入」，即可核对关联上下文及输入、输出摘要。
           </div>
           <div className="placeholder">
             <span className="todo">耗时与重试</span>
