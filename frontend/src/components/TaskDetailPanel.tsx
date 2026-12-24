@@ -19,7 +19,7 @@ interface Props {
   task: Task | null;
   tasks: Task[];
   onNavigate: (stage: StageKey) => void;
-  onRecover?: (taskId: string) => void;
+  onRecover?: (taskId: string, attempt?: number) => void;
   dataSource?: DataSource;
   onFeedback?: (taskId: string) => void;
   onClose?: () => void;

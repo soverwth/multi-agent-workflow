@@ -63,6 +63,8 @@ export interface TaskPhase {
   model?: string;
   token_limit?: number;
   timeout_seconds?: number;
+  delivery_stage?: string;
+  reused?: boolean;
   artifact_count?: number;
   check_count?: number;
 }
@@ -94,6 +96,7 @@ export interface Task {
   progress?: TaskPhase[];
   retry_budget?: number;
   can_recover?: boolean;
+  can_reconcile_timeout?: boolean;
   can_retry_program?: boolean;
   blocked_reason?: string | null;
   error?: string | null;

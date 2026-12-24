@@ -61,7 +61,7 @@ class LLMConfig:
         key = os.getenv("SE_WORKFLOW_LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or ""
         raw_timeout = os.getenv("SE_WORKFLOW_LLM_TIMEOUT", "45")
         try:
-            timeout = max(5.0, min(float(raw_timeout), 300.0))
+            timeout = max(5.0, min(float(raw_timeout), 1200.0))
         except ValueError:
             timeout = 45.0
         try:
@@ -164,7 +164,7 @@ class OpenAICompatibleClient:
         if "api_key" in values:
             values["api_key"] = str(values["api_key"]).strip()
         if "timeout_seconds" in values:
-            values["timeout_seconds"] = max(5.0, min(float(values["timeout_seconds"]), 300.0))
+            values["timeout_seconds"] = max(5.0, min(float(values["timeout_seconds"]), 1200.0))
         if "max_output_tokens" in values:
             values["max_output_tokens"] = max(256, int(values["max_output_tokens"]))
         if "extra_body" in values:
@@ -304,14 +304,18 @@ class OpenAICompatibleClient:
             except HTTPError as error:
                 detail = error.read().decode("utf-8", errors="replace")[:500]
                 raise AgentExecutionError(f"大模型 API 返回 HTTP {error.code}: {detail}") from error
-            except DeadlineExceeded as error:
+            except (DeadlineExceeded, TimeoutError) as error:
                 fault = AgentExecutionError(
                     f"大模型 API 超过 {self.config.timeout_seconds:.0f} 秒未完成。"
-                    "思考模型可在模型设置里把超时调大，或改用更快的模型。"
+                    "请先核对调用记录。单次超时可设置为 5—1200 秒，也可换用更快的模型。"
                 )
                 fault.send_state = "unknown"
                 raise fault from error
-            except (URLError, TimeoutError, OSError) as error:
+            except (URLError, OSError) as error:
+                if isinstance(getattr(error, "reason", None), TimeoutError):
+                    fault = AgentExecutionError("大模型 API 连接超时，请先核对调用记录。")
+                    fault.send_state = "unknown"
+                    raise fault from error
                 fault=AgentExecutionError(f"大模型 API 连接失败: {error}")
                 fault.send_state="unsent" if isinstance(getattr(error,"reason",error),ConnectionRefusedError) else "unknown"
                 raise fault from error

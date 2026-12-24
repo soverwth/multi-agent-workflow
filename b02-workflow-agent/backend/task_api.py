@@ -972,7 +972,49 @@ class TaskApi:
         task_id = payload.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
             raise WorkflowError("技术故障恢复必须指定 task_id。", 400)
-        return {"recovery": self.orchestrator.recover_technical_failure(run_id, task_id)}
+        verify = None
+        if "confirmed_timeout_attempt" in payload:
+            attempt = payload["confirmed_timeout_attempt"]
+            if type(attempt) is not int or attempt < 1:
+                raise WorkflowError("请核对并确认当前超时尝试编号。", 400)
+
+            def verify(request, record):
+                return self._verify_timeout(request, record, attempt)
+
+        return {"recovery": self.orchestrator.recover_technical_failure(
+            run_id, task_id, reconcile_timeout=verify)}
+
+    def _verify_timeout(self, request, record, attempt):
+        """Called under the dispatch lock. No dispatch or file writes here."""
+        from b04.gateway_runner import assert_in_scope
+
+        run_id, task_id = request["run_id"], request["task_id"]
+        if record["attempt_id"] != attempt:
+            raise TaskOrchestrationError("尝试编号已变化，请刷新后重新核对。", 409)
+        steps = record["result"]["progress"]
+        count = sum(step["phase"] == "model" for step in steps)
+        calls = [c for c in self.observation.list_model_calls(run_id, limit=-1)
+                 if c["node_id"] == task_id and c["attempt_id"] == attempt]
+        if (not calls or len(calls) != count or calls[-1]["status"] != "failed" or calls[-1]["output_hash"]
+                or any(c["input_snapshot"] != request["input_snapshot"] for c in calls)
+                or any(c["status"] != "success" or not c["output_hash"] for c in calls[:-1])):
+            raise TaskOrchestrationError("模型调用记录缺失或已有响应，不能确认本次超时。", 409)
+
+        root = (self.deliverables_root / run_id).resolve()
+        if not root.is_relative_to(self.deliverables_root) or not request["write_scope"]:
+            raise TaskOrchestrationError("无法核对交付范围。", 409)
+        for path in root.rglob("*"):
+            if (path.is_file() or path.is_symlink()) and assert_in_scope(
+                    path.relative_to(root).as_posix(), request["write_scope"]):
+                raise TaskOrchestrationError("该节点的写入范围已有文件，请先核对产物以免覆盖。", 409)
+        hashes = {a["path"]: a.get("sha256") for row in self.store.list_task_states(run_id)
+                  if row["state"] == "SUCCEEDED" for a in row["artifacts"]}
+        for relative in request["input_artifact_paths"]:
+            path = (root / relative).resolve()
+            if (not path.is_relative_to(root) or not path.is_file()
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != hashes.get(relative)):
+                raise TaskOrchestrationError("上游文件已变化或缺失，请先核对产物。", 409)
+        return calls[-1]["call_id"]
 
     def restore(self, run_id: str) -> dict[str, Any]:
         return {"restore": self.store.restore_run(run_id)}

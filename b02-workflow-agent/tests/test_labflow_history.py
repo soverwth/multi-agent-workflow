@@ -57,6 +57,12 @@ class LabFlowHistoryTests(unittest.TestCase):
             for rid in (ORIGINAL, FINAL):
                 run = api.get_run(rid)["run"]
                 self.assertEqual((run["completed"], run["total"]), (23, 23))
+                expected = SOURCE / "work/labflow-7100/final" / f"replay-{rid}.json"
+                self.assertEqual(api.orchestrator.replay(rid), json.loads(expected.read_text("utf-8")))
+                t23 = next(task for task in run["tasks"] if task["task_id"] == "T23")
+                self.assertFalse(t23["can_reconcile_timeout"])
+                self.assertEqual([item["state"] for item in t23["attempts"]],
+                                 ["BLOCKED", "BLOCKED", "SUCCEEDED"] if rid == ORIGINAL else ["SUCCEEDED"])
                 self.assertTrue(run["package_url"])
                 with zipfile.ZipFile(self.outputs / rid / "_package/source.zip") as bundle:
                     self.assertIn("frontend/index.html", bundle.namelist())

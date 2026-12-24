@@ -1054,8 +1054,8 @@ function App() {
         throw new Error('高级参数格式不正确，请填写合法的 JSON 对象。');
       }
       const timeout = Number(llmTimeout || 45);
-      if (!Number.isFinite(timeout) || timeout < 5 || timeout > 300) {
-        throw new Error('超时必须在 5—300 秒之间');
+      if (!Number.isFinite(timeout) || timeout < 5 || timeout > 1200) {
+        throw new Error('超时必须在 5—1200 秒之间');
       }
       const maxOutput = Number(llmMaxOutput || 8192);
       if (!Number.isInteger(maxOutput) || maxOutput < 256 || maxOutput > 131072) {
@@ -1118,7 +1118,7 @@ function App() {
   };
   const recoverNode = isReal && !real.commandPending && !real.controlPending && !programBusy
     && !hasActiveTask && !taskRunPaused && taskRunStatus !== 'ABORTED' && !dirtyCount && !real.error
-    ? (taskId: string) => void real.recover(taskId) : undefined;
+    ? (taskId: string, attempt?: number) => void real.recover(taskId, attempt) : undefined;
   const executionMonitor = isReal && hasCurrentRun && (
     <>
       {legacyRunner && executionMode === 'runner' && <div className="alert info">
@@ -1226,12 +1226,12 @@ function App() {
           />
         </label>
         <label>
-          超时时间（秒，可选）
+          单次超时（5—1200 秒，可选）
           <input
             aria-label="超时（秒）"
             type="number"
             min={5}
-            max={300}
+            max={1200}
             step="any"
             value={llmTimeout}
             onChange={(event) => setLlmTimeout(event.target.value)}

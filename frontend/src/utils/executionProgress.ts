@@ -27,6 +27,8 @@ export function progressLabel(task: Task) {
 
 export function phaseDetail(step: TaskPhase) {
   const parts = [];
+  if (step.delivery_stage) parts.push(step.delivery_stage);
+  if (step.reused) parts.push('复用已校验源码');
   if (step.model) parts.push(step.model);
   if (step.token_limit) parts.push(`输出上限 ${step.token_limit} tokens`);
   if (step.timeout_seconds) parts.push(`超时 ${step.timeout_seconds} 秒`);
@@ -76,6 +78,12 @@ export function issueAdvice(task: Task): Advice {
   const attempt = task.attempts.at(-1);
   const fault = attempt?.fault;
   if (fault?.action === 'reconcile') {
+    if (task.can_reconcile_timeout) {
+      const stage = task.progress?.filter((step) => step.phase === 'model').at(-1)?.delivery_stage;
+      return { title: `${stage || '模型请求'}超时，已暂停`,
+        detail: '请核对模型调用记录。确认后仅重新排队此节点，继续运行时会复用输入一致的已校验源码。原请求可能已计费。',
+        stage: 'observation', action: '核对调用记录' };
+    }
     return { title: '请求结果未知，已暂停', detail: '先核对模型调用记录和已写入的文件，避免重复请求或重复写入。',
       stage: 'observation', action: '核对调用记录' };
   }

@@ -48,6 +48,16 @@ describe('二阶段执行过程', () => {
     expect(task.can_recover).toBe(false);
   });
 
+  it('超时恢复指向最近一次请求，并标记复用的源码', () => {
+    const task = mapSnapshotTask({ state: 'BLOCKED', can_reconcile_timeout: true,
+      progress: [{ phase: 'model', started_at, delivery_stage: '1/3 后端接口' },
+        { phase: 'model', started_at, delivery_stage: '2/3 前端联调' }, { phase: 'receive', started_at }],
+      attempts: [{ attempt_id: 1, state: 'BLOCKED', fault: { code: 'RESULT_UNKNOWN', action: 'reconcile' } }] });
+    expect(issueAdvice(task).title).toContain('2/3 前端联调');
+    expect(issueAdvice(task).detail).toContain('计费');
+    expect(phaseDetail({ phase: 'validate', started_at, reused: true })).toContain('复用');
+  });
+
   it.each([
     ['MODEL_TRUNCATED: length', 'overview'], ['MODEL_API_TIMEOUT: slow', 'overview'],
     ['MODEL_OUTPUT_INVALID: 大模型 API 返回 HTTP 429: busy', 'overview'],

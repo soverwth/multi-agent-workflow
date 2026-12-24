@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 
 from b04.gateway_runner import ModelFileRunner
@@ -95,3 +96,32 @@ def test_platform_preexisting_entry_satisfies_manifest(tmp_path):
     partial["files"].pop("backend/app.py")
     result = ModelFileRunner(FakeLLM(partial), deliverables_root=tmp_path)(fullstack_request())
     assert result["status"] == "SUCCEEDED", result
+
+
+def test_staged_delivery_invalidates_changed_inputs_and_checks_before_publish(tmp_path):
+    request = fullstack_request(delivery_context={"requirements": []}, input_artifact_paths=["src/a.py"])
+    root = tmp_path / request["run_id"]
+    (root / "src").mkdir(parents=True)
+    source = root / "src/a.py"
+    source.write_text("x = 1")
+    stages = []
+
+    class Stages(FakeLLM):
+        def complete_json(self, **kwargs):
+            task = json.loads(kwargs["user"])["task"]
+            stage = task["delivery_stage"]
+            stages.append(stage)
+            if stage == "frontend" and stages.count(stage) == 1:
+                raise TimeoutError("大模型 API 超时")
+            if stage == "verification":
+                return {"files": {"README.md": "bad"}, "checks": self.response["checks"]}
+            return {"files": {p: v for p, v in self.response["files"].items() if p.startswith(stage + "/")}}
+
+    runner = ModelFileRunner(Stages(fullstack_response()), deliverables_root=tmp_path)
+    assert "MODEL_API_TIMEOUT" in runner(request)["error"]
+    source.write_text("x = 2")
+    result = runner({**request, "attempt_id": 2})
+    assert stages == ["backend", "frontend", "backend", "frontend", "verification"]
+    assert "CHECKS_FAILED" in result["error"]
+    assert not result["artifacts"]
+    assert list(root.iterdir()) == [root / "src"]

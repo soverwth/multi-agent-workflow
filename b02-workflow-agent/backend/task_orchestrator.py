@@ -781,6 +781,14 @@ class TaskOrchestrator:
                 request["expected_repair_job"] = expected
             if run.get("execution_mode") == "runner":
                 self._bind_runner_inputs(request, tasks, record)
+                if request.get("delivery_type") == "full-web-project":
+                    spec = plan.get("source_spec") or {}
+                    refs = tasks[task_id].get("req_refs") or []
+                    request["delivery_context"] = {
+                        "title": spec.get("title") or plan.get("title"),
+                        "requirements": [row for row in spec.get("requirements") or []
+                                         if isinstance(row, dict) and (not refs or row.get("req_id") in refs)],
+                    }
             if attempt_id > 1 and run.get("execution_mode") == "runner":
                 truncations = 0
                 for previous in reversed(self.store.list_attempts(run_id, task_id)):
@@ -1455,7 +1463,21 @@ class TaskOrchestrator:
                 return job
         return None
 
-    def recover_technical_failure(self, run_id: str, task_id: str, *, allow_failed_checks: bool = False) -> dict[str, Any]:
+    @staticmethod
+    def _timeout_pending(run, record):
+        result = (record or {}).get("result") or {}
+        fault = result.get("fault") or {}
+        steps = result.get("progress") or []
+        return bool(record and run.get("execution_mode") == "runner" and record["state"] == "BLOCKED"
+                    and str(record.get("blocked_reason")).startswith("MODEL_API_TIMEOUT:")
+                    and fault.get("code") == "RESULT_UNKNOWN" and fault.get("action") == "reconcile"
+                    and not result.get("repair_job") and not record.get("candidate_commit")
+                    and not record.get("artifacts") and record.get("finished_at")
+                    and steps and steps[-1]["phase"] in ("model", "receive")
+                    and not any(step["phase"] in ("write", "evidence") for step in steps))
+
+    def recover_technical_failure(self, run_id: str, task_id: str, *, allow_failed_checks: bool = False,
+                                  reconcile_timeout: Callable | None = None) -> dict[str, Any]:
         """显式重开已耗尽的模型网络/输出预算故障，不允许绕过业务或质量失败。
 
         原 FAILED 尝试、retry_count 与事件全部保留；下游仅在其阻断原因属于
@@ -1471,28 +1493,37 @@ class TaskOrchestrator:
                 raise TaskOrchestrationError(f"运行中没有任务 {task_id}", 404)
             record = self.store.get_task_state(run_id, task_id)
             job = self._published_repair(run, record)
-            if not job and (record is None or record["state"] != "FAILED"):
+            reconciled = None
+            if reconcile_timeout is not None:
+                if not self._timeout_pending(run, record):
+                    raise TaskOrchestrationError("超时状态已变化，请刷新后重新核对。", 409)
+                request = self.build_execution_request(run, tasks[task_id], record["attempt_id"])
+                self._bind_runner_inputs(request, tasks, record)
+                reconciled = reconcile_timeout(request, record)
+            if not job and not reconciled and (record is None or record["state"] != "FAILED"):
                 raise TaskOrchestrationError(f"{task_id} 当前无法恢复，请先核对阻塞原因和修复状态。", 409)
             reason = str(record.get("error") or record.get("blocked_reason") or "")
-            if not job and not self._can_recover_model_task(reason, allow_failed_checks=allow_failed_checks):
+            if not job and not reconciled and not self._can_recover_model_task(reason, allow_failed_checks=allow_failed_checks):
                 raise TaskOrchestrationError(f"{task_id} 不是可识别的模型技术故障，拒绝恢复。", 409)
 
             finished = now_iso()
             previous = self.store.list_attempts(run_id, task_id)
             details = previous[-1] if previous else {}
-            self.store.record_attempt(
-                run_id, task_id,
-                attempt_id=record["attempt_id"], retry_count=record["retry_count"],
-                state="TECHNICAL_RECOVERY", started_at=record.get("started_at"),
-                finished_at=record.get("finished_at") or finished, reason=f"technical_recovery:{reason}",
-                candidate_commit=record.get("candidate_commit"),
-                result={k: details.get(k) for k in ("progress", "fault", "repair_job", "retry_budget")},
-            )
+            if not reconciled:  # Preserve the original unknown attempt and its full audit trail.
+                self.store.record_attempt(
+                    run_id, task_id,
+                    attempt_id=record["attempt_id"], retry_count=record["retry_count"],
+                    state="TECHNICAL_RECOVERY", started_at=record.get("started_at"),
+                    finished_at=record.get("finished_at") or finished, reason=f"technical_recovery:{reason}",
+                    candidate_commit=record.get("candidate_commit"),
+                    result={k: details.get(k) for k in ("progress", "fault", "repair_job", "retry_budget")},
+                )
             self._transition(
                 run, task_id, "READY", event_type="TASK_READY",
                 payload={
                     "depends_on": list(tasks[task_id].get("depends_on") or []),
                     "technical_recovery": True, "previous_state": record["state"], "repair_job": job,
+                    **({"reconciled_call": reconciled} if reconciled else {}),
                     "previous_error": reason, "retry_count": record["retry_count"],
                     "retry_budget": int(tasks[task_id].get("retry_budget", 0) or 0),
                 },
@@ -1809,6 +1840,7 @@ class TaskOrchestrator:
                         ),
                         "known_issues": record["known_issues"],
                         "blocked_reason": record["blocked_reason"],
+                        "can_reconcile_timeout": self._timeout_pending(run, record),
                         "can_recover": bool(self._published_repair(run, record)) or record["state"] == "FAILED" and self._can_recover_model_task(
                             str(record.get("error") or "")
                         ),
@@ -1905,6 +1937,14 @@ class TaskOrchestrator:
             snapshot = self.snapshot(run_id)
             events = self.store.list_run_events(run_id, limit=1_000_000)
             replayed: dict[str, str] = {task["task_id"]: "PENDING" for task in snapshot["tasks"]}
+            # A selective rerun starts with verified copies. Its creation event
+            # records them once, without a new TASK_COMPLETED per inherited task.
+            if events and events[0]["type"] == "DELIVERY_REVIEW" and events[0]["sequence"] == 1:
+                origin = events[0].get("payload") or {}
+                if origin.get("action") == "fork" and origin.get("parent"):
+                    for inherited in origin.get("reuse", []):
+                        if inherited in replayed:
+                            replayed[inherited] = "SUCCEEDED"
             for event in events:
                 task_id = event.get("task_id")
                 target = EVENT_TO_STATE.get(event["type"])

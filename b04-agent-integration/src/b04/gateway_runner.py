@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from .evidence_bridge import SIGNED_LOG_DIR, build_evidence, evidence_context
+from .staged_delivery import StagedDelivery
 from .windows_package import WINDOWS_EXECUTABLE, WINDOWS_EXECUTABLE_KIND, build_windows_executable
 
 _RUN_ID = re.compile(r"^[A-Z0-9-]+$")
@@ -179,26 +180,37 @@ class ModelFileRunner:
             ))
             # 在发起模型请求前固定可读产物。并行节点的临时文件和新输出不参与本次检查。
             upstream = self._read_inputs(run_root, request.get("input_artifact_paths"))
-            payload = self._user_payload(request, upstream)
             extra = getattr(config, "extra_body", None) or {}
             actual_limit = min(token_limit, int(extra.get("max_completion_tokens", extra.get("max_tokens", token_limit))))
-            progress("model", model=getattr(config, "model", None),
-                     timeout_seconds=getattr(config, "timeout_seconds", None),
-                     token_limit=actual_limit, artifact_count=len(payload["existing_artifacts"]))
-            result = self.llm_client.complete_json(
-                system=self._system_prompt(request),
-                user=json.dumps(payload, ensure_ascii=False),
-                context={
-                    "run_id": run_id,
-                    "runner_progress": True,
-                    "attempt_id": request.get("attempt_id"),
-                    "node_id": request["task_id"],
-                    "input_snapshot": request.get("input_snapshot"),
-                    "role": request.get("role_id") or "ModelFileRunner",
-                    "max_tokens": token_limit,
-                    "output_token_limit": token_limit,
-                },
-            )
+
+            def generate(task, inputs, **details):
+                payload = self._user_payload(task, inputs)
+                if task.get("delivery_stage") in ("backend", "frontend"):
+                    payload["instruction"] = "只输出本阶段的完整源码文件，检查由最后一步统一生成。"
+                progress("model", model=getattr(config, "model", None),
+                         timeout_seconds=getattr(config, "timeout_seconds", None),
+                         token_limit=actual_limit, artifact_count=len(payload["existing_artifacts"]), **details)
+                return self.llm_client.complete_json(
+                    system=self._system_prompt(task), user=json.dumps(payload, ensure_ascii=False),
+                    context={
+                        "run_id": run_id,
+                        "runner_progress": True,
+                        "attempt_id": request.get("attempt_id"),
+                        "node_id": request["task_id"],
+                        "input_snapshot": request.get("input_snapshot"),
+                        "role": request.get("role_id") or "ModelFileRunner",
+                        "max_tokens": token_limit,
+                        "output_token_limit": token_limit,
+                    },
+                )
+
+            staged = None
+            if (_delivery_type(request) == "full-web-project" and "delivery_context" in request
+                    and {"backend/**", "frontend/**", "README.md"} <= set(request["write_scope"])):
+                staged = StagedDelivery(self.deliverables_root, request, upstream)
+                result = staged.generate(generate, self._validate_files, progress)
+            else:
+                result = generate(request, upstream)
             progress("validate")
             budget = (
                 max(self.max_output_chars, 200_000)
@@ -210,6 +222,8 @@ class ModelFileRunner:
             available = {**upstream, **files}
             test_results = self._run_checks(result.get("checks"), request, available)
             if any(item["status"] != "PASS" for item in test_results):
+                if staged:
+                    staged.clear()
                 detail = "；".join(
                     f"{item['test_id']}: {item['detail']}"
                     for item in test_results if item["status"] != "PASS"
@@ -221,6 +235,8 @@ class ModelFileRunner:
                 delivery_files[WINDOWS_EXECUTABLE] = build_windows_executable(files["index.html"])
             progress("write", artifact_count=len(delivery_files))
             artifacts = self._write_atomically(delivery_files, request, run_root)
+            if staged:
+                staged.clear()
             digest_source = "|".join(f"{item['path']}:{item['sha256']}" for item in artifacts)
             candidate_commit = _sha256(f"{run_id}:{request['task_id']}:{request['attempt_id']}:{digest_source}")[:12]
             output = self._result(
@@ -294,6 +310,27 @@ class ModelFileRunner:
                 "本任务只做静态产物核对，不得声称已执行浏览器、性能或真实业务交互；"
                 "未实测项标记 UNVERIFIED，不得仅凭计划或验收基线把缺陷写成 closed。"
                 "如果检查禁止某段文字，报告中的引文、示例和否定句也不能逐字写入该文字；用测试编号或证据字段标记。"
+            ) + checks
+        stage = request.get("delivery_stage")
+        if stage == "backend":
+            return common + (
+                "完整前后端 Web 项目交付第 1 步。只生成 backend/ 源码，入口 backend/app.py。"
+                "使用 Python 标准库实现需求中的真实 REST API、SQLite 持久化与错误处理，"
+                "支持 --host/--port/--db，同源托管相邻 frontend/ 的静态资源，根路径返回 index.html。"
+                "在 app.py 开头用简短注释列明每条路由、字段与响应结构，供前端对接。"
+                "优先复用上游逻辑，禁止生成前端、说明或密钥。checks 留空数组。"
+            )
+        if stage == "frontend":
+            return common + (
+                "完整前后端 Web 项目交付第 2 步。只生成 frontend/ 下的 HTML、CSS、JS，入口 frontend/index.html。"
+                "严格按所附 backend/app.py 的路由、字段、会话和响应实现真实同源 HTTP 交互，"
+                "覆盖需求的角色和异常状态。禁止内联假数据、后端、说明或密钥。checks 留空数组。"
+            )
+        if stage == "verification":
+            return common + (
+                "完整前后端 Web 项目交付第 3 步。源码已固定，只生成 README.md 和允许的交付说明、需求追溯表。"
+                "写明依赖安装、启动命令与 --host/--port/--db、数据目录、持久化、停止重启和日志，"
+                "禁止写密钥或声称已实测。根据所附源码为整个项目生成检查。"
             ) + checks
         if _delivery_type(request) == "full-web-project":
             return common + (

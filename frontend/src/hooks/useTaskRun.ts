@@ -59,7 +59,7 @@ export interface TaskRunState {
   reload: () => void;
   step: () => Promise<void>;
   runToCompletion: (maxSteps?: number) => Promise<void>;
-  recover: (taskId: string) => Promise<void>;
+  recover: (taskId: string, attempt?: number) => Promise<void>;
   commandPending: boolean;
   controlPending: boolean;
   changeControl: (action: TaskRunControlAction) => Promise<void>;
@@ -192,7 +192,7 @@ export function useTaskRun(options: UseTaskRunOptions): TaskRunState {
     [sendCommand, options.maxParallel],
   );
   const recover = useCallback(
-    (taskId: string) => sendCommand((config, signal) => recoverTask(config, taskId, signal)),
+    (taskId: string, attempt?: number) => sendCommand((config, signal) => recoverTask(config, taskId, signal, attempt)),
     [sendCommand],
   );
 
