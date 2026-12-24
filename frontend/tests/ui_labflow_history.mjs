@@ -21,7 +21,9 @@ await withBrowser(async (browser) => {
     [...document.querySelectorAll(selector)].some(el => el.innerText.includes(label)), selector, label), label);
 
   await nav('历史项目');
-  await content('tr', 'LabFlow V1 · 最终返工版');
+  await content('tr', 'LabFlow V1 · 人工复核版');
+  await content('tr', 'LabFlow V1 · 自动返工验收版');
+  await content('tr', 'LabFlow V1 · 自动返工前版本');
   await content('tr', 'LabFlow V1 · 原始执行与 T23 修复');
   await content('tr', 'RUN-6C293CAD0E');
   await click('.history-actions button', '查看过程与对话', 'RUN-6C293CAD0E');
@@ -47,5 +49,17 @@ await withBrowser(async (browser) => {
     el.href.endsWith('/api/delivery/' + id + '/package')), final));
   await click('.dr-panel button', '验收报告');
   await content('.dr-panel', '下载项目档案');
-  console.log('LabFlow history, execution, timeout trace and final delivery OK');
+  await nav('历史项目');
+  const latest = 'TASK-RUN-171C46B0D62A';
+  await click('.history-actions button', '查看交付成果', latest);
+  await content('.dr-panel', latest);
+  await content('.dr-panel .dr-reviewed', '复测通过');
+  await content('.dr-stats', '7 / 7');
+  await content('.dr-auto', '11 / 11');
+  await click('.dr-panel button', '问题与返工');
+  await content('.dr-card', '已复验');
+  await content('.dr-card', 'LF04-owner');
+  assert.ok(await run(id => [...document.querySelectorAll('a[download]')].some(el =>
+    el.href.endsWith('/api/delivery/' + id + '/package')), latest));
+  console.log('LabFlow history, execution, timeout trace and both deliveries OK');
 });

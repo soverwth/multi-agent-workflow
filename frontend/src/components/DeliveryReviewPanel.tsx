@@ -43,11 +43,42 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
   const [evidence,note] = useState('');
   useEffect(()=>{
     const ctl=new AbortController();
-    deliveryReview(base,runId,undefined,ctl.signal).then(d=>{
-      if (!ctl.signal.aborted && d.review) set(d.review);
-    }).catch(e=>{if(!ctl.signal.aborted)warn(String(e.message));});
+    const {signal}=ctl;
+    async function load() {
+      const initial=(await deliveryReview(base,runId,undefined,signal)).review;
+      if (signal.aborted || !initial) return;
+      set(initial);warn('');say('');lock(false);
+      if (initial.repair?.active || !initial.automatic?.needs_probe) return;
+      lock(true);
+      say('正在逐项执行隔离测试，原项目数据保持不变…');
+      try {
+        const result=await deliveryReview(base,runId,{revision:initial.revision,action:'auto'},signal);
+        if (!signal.aborted && result.review) set(result.review);
+      } finally {
+        if (!signal.aborted) {lock(false);say('');}
+      }
+    }
+    load().catch(e=>{if(!signal.aborted){lock(false);say('');warn(String(e.message));}});
     return ()=>ctl.abort();
   },[base,runId,runStatus]);
+
+  useEffect(()=>{
+    if (!s?.repair?.active) return;
+    const ctl=new AbortController();
+    let timer:number;
+    async function poll() {
+      try {
+        const result=await deliveryReview(base,runId,undefined,ctl.signal);
+        if (ctl.signal.aborted || !result.review) return;
+        set(result.review);
+        if (result.review.repair?.active) timer=window.setTimeout(poll,2500);
+      } catch {
+        if (!ctl.signal.aborted) warn('暂时无法获取返工进度，请刷新并复查。');
+      }
+    }
+    timer=window.setTimeout(poll,2500);
+    return ()=>{ctl.abort();window.clearTimeout(timer);};
+  },[base,runId,s?.repair?.active]);
 
   async function exportRecords(state:DeliveryState) {
     if (busy || state.run_id!==runId) return;
@@ -70,20 +101,25 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
     lock(true); warn(''); say('');
     try {
       const d=await deliveryReview(base,runId,action?{revision:s?.revision,action,...payload}:undefined);
+      if (!action && d.review?.automatic?.can_probe) {
+        say('正在重新执行各项需求的隔离测试…');
+        d.review=(await deliveryReview(base,runId,{revision:d.review.revision,action:'auto'})).review;
+      }
       if (d.review) {set(d.review);preview(undefined);}
       if (d.impact) preview({id:String(payload.ref),impact:d.impact});
       if (d.child) {onVersion(d.child);return true;}
       say(message);
       return true;
-    } catch(e) {warn(e instanceof Error?e.message:'操作失败');return false;}
+    } catch(e) {say('');warn(e instanceof Error?e.message:'操作失败');return false;}
     finally {lock(false);}
   }
 
   const current=s?.requirements.find(r=>r.id===req) ?? s?.requirements[0];
   const linked=(s?.tasks||[]).filter(t=>t.selectable);
   const comp=s?.comparisons[compare<0?(s.parent?0:s.comparisons.length-1):compare];
-  const opened=s?.issues.filter(i=>!i.closed&&!i.child).length || 0;
+  const opened=(s?.issues.filter(i=>!i.closed&&!i.child).length || 0) + (s?.repair?.defects.length || 0);
   const verified=s?.requirements.filter(r=>r.status==='pass').length || 0;
+  const cases=s?.requirements.flatMap(r=>r.cases||[]) || [];
 
   function issueCard(i:Issue) {
     const plan=scope?.id===i.id ? scope.impact : null;
@@ -122,7 +158,7 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
   return <section className="dr-panel" aria-label="交付验收与返工">
     <header className="dr-row"><h3>交付验收</h3>
       {s && <><Badge value={s.result}/><span>{statusText[s.mode]||s.mode} · {s.version.slice(0,10)}</span></>}
-      <button type="button" className="dr-end" disabled={busy} onClick={()=>void act('',{},'已按当前文件重新检查。')}>刷新并复查</button>
+      <button type="button" className="dr-end" disabled={busy||s?.repair?.active} onClick={()=>void act('',{},'已按当前文件重新检查。')}>刷新并复查</button>
     </header>
     {error && <p className="dr-error" role="alert">{error}</p>}
     {notice && <p className="dr-note" role="status">{notice}</p>}
@@ -133,6 +169,33 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
         <div><span>独立签名节点</span><strong>{s.checks.signed} / {s.tasks.length}</strong></div>
         <div><span>最终文件</span><strong>{Object.keys(s.files).length}</strong></div>
       </div>
+      {s.automatic && <section className="dr-auto" aria-label="自动验收结果" aria-live="polite">
+        <div className="dr-row"><strong>自动验收</strong>
+          <span>自动通过 {s.automatic.passed.length} 项</span>
+          <span>人工复核 {s.automatic.manual.length} 项</span>
+          <span>未通过 {s.checks.failed.length} 项</span>
+          <span>待验证 {s.checks.pending.length} 项</span>
+        </div>
+        {cases.length ? <p>独立检查 {cases.filter(c=>c.status==='pass').length} / {cases.length} 通过。应用测试使用隔离容器，报告检查核对实测证据。未覆盖的验收条件仍需复核。</p> : s.automatic.can_probe
+          ? <p>已匹配全栈样例，复查时将用临时数据库执行接口与浏览器测试。</p>
+          : !!s.checks.pending.length && <p>已检查交付文件、页面规则和独立测试证据。缺少验证的需求请补充受控测试或手动复测。</p>}
+        {s.automatic.warnings.map(w=><p key={w} className="dr-warn">待排查　{w}</p>)}
+        {s.repair?.active && <p role="status">正在自动返工并复测，完成后将更新结果。可在编排与执行中查看进度。</p>}
+        {s.repair?.message && <p role="status">{s.repair.message}</p>}
+        {s.repair?.defects.map(d=><p className="dr-warn" key={d.req+d.case}>
+          {d.req} · {d.case} · {d.file} → {ids(d.targets)}　{d.actual}
+        </p>)}
+        {s.repair?.enabled && <div className="dr-row">
+          <span>重跑 {ids(s.repair.redo||[])}，复用 {s.repair.reuse?.length} 个节点。将调用已配置模型生成独立版本，最多一轮。</span>
+          <button type="button" className="primary" disabled={busy} onClick={()=>void act('repair_auto',{max_rounds:1})}>自动返工并复测</button>
+        </div>}
+        {s.repair && !s.repair.enabled && !s.repair.active && s.automatic.can_probe && !s.repair.message &&
+          !s.children.length && !opened && !!cases.length && !s.checks.failed.length &&
+          <details><summary>失败时自动返工</summary>
+            <p>本次复测若定位到明确失败，将调用模型返工一轮并复测全部用例。保留当前版本。证据不足不会触发返工。</p>
+            <button type="button" disabled={busy} onClick={()=>void act('verify_repair',{max_rounds:1},'复测完成，未触发返工。')}>复测并在失败时自动返工</button>
+          </details>}
+      </section>}
       <p className="dr-meta">{s.run_id} · {s.baseline.spec} · {s.baseline.plan_version}
         {s.mode!=='runner' && ' · 演练数据不计入真实交付验收'}</p>
       {s.parent && <div className="dr-row dr-note">
@@ -158,10 +221,21 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
               <strong>{current.title}</strong><p>{current.description}</p>
               <p>关联节点　{ids(current.tasks)}</p>
               {!current.criteria.length && <p className="dr-warn">原规格缺少验收标准，无法认定通过。</p>}
-              <ul>{current.criteria.map((c,i)=><li key={i}>{c}</li>)}
-                {current.constraints.map((c,i)=><li key={'c'+i}>约束 · {c}</li>)}</ul>
+              <ol>{current.criteria.map((c,i)=><li key={i}>{c}</li>)}</ol>
+              <ul>{current.constraints.map((c,i)=><li key={'c'+i}>约束 · {c}</li>)}</ul>
+              {current.cases?.map(c=><article className="dr-card" key={c.id}>
+                <div className="dr-row"><Badge value={c.status}/><strong>{c.id}</strong><span>{c.file}</span>
+                  {c.seconds!==undefined && <span>{c.seconds} 秒</span>}</div>
+                <p>对应验收条件　{c.covers.join('、')||'补充检查'}</p>
+                <p>预期　{c.expected}</p><p>实际　{c.actual}</p>
+              </article>)}
+              {current.binding && <details><summary>独立测试配置</summary>
+                <p>在平台的可信测试清单中使用以下需求指纹绑定用例。验收条件修改后需重新核对用例。</p>
+                <code style={{overflowWrap:'anywhere'}}>{current.binding}</code>
+              </details>}
               {s.rules.filter(c=>c.req===current.id).map(c=><div key={c.id} className="dr-row">
                 <Badge value={c.status}/><span>{c.label}「{c.value}」</span></div>)}
+              {current.automatic && <p className="dr-auto"><b>自动核验　</b>{current.automatic.reason}</p>}
               <details><summary>添加页面检查</summary>
                 <p>只检查最终 HTML 的文字或按钮。动态内容与点击行为需实际复测。新增规则将重置本版复核状态，原证据保留在报告中。</p>
                 <form className="dr-row" onSubmit={async e=>{
@@ -173,11 +247,11 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
                   <button disabled={busy}>添加并检查</button>
                 </form>
               </details>
-              {current.evidence && <p>上次复测　{current.evidence}</p>}
+              {current.evidence && current.method!=='automatic' && <p>上次复测　{current.evidence}</p>}
               <label>行为复测证据<textarea rows={2} value={evidence} maxLength={1200} placeholder="在哪个页面执行了什么操作，实际结果如何？" onChange={e=>note(e.target.value)}/></label>
               <div className="dr-row">
                 {['pass','fail'].map(v=><button key={v} className={v==='pass'?'primary':''}
-                  disabled={busy||!evidence.trim()||(v==='pass'&&(!s.usable||!current.criteria.length||!current.tasks.length||s.rules.some(c=>c.req===current.id&&c.status!=='pass')))}
+                  disabled={busy||!evidence.trim()||(v==='pass'&&(current.automatic?.status==='fail'||!s.usable||!current.criteria.length||!current.tasks.length||s.rules.some(c=>c.req===current.id&&c.status!=='pass')))}
                   onClick={async()=>{if(await act('review',{req:current.id,evidence,verdict:v},'已保存复测证据。'))note('');}}>
                   {v==='pass'?'复测通过':'记录失败'}</button>)}
                 <button onClick={()=>{pick(current.id);choose([]);view(1);}}>反馈此需求</button>
@@ -186,8 +260,14 @@ export function DeliveryReviewPanel({base,runId,taskId,runStatus,onVersion,onExe
           </div>}
       </>}
       {tab===1 && <>
+        {s.repair?.defects.map(d=><article className="dr-card" key={d.req+d.case}>
+          <div className="dr-row"><strong>{d.req} · {d.case}</strong><Badge value="fail" /></div>
+          <p>定位　{d.file} → {ids(d.targets)}</p>
+          <p>预期　{d.expected}</p><p>实际　{d.actual}</p>
+          <button type="button" onClick={()=>{pick(d.req);note('');view(0);}}>查看关联需求</button>
+        </article>)}
         {[...s.issues].reverse().map(issueCard)}
-        <details open={!s.issues.length || !!taskId}><summary>提交新问题</summary>
+        <details open={!opened || !!taskId || !!req}><summary>提交新问题</summary>
           <form className="dr-form" onSubmit={async e=>{
             e.preventDefault();const f=e.currentTarget;
             if (await act('feedback',{...Object.fromEntries(new FormData(f)),req,targets},'问题已登记，请分析返工范围。')) {

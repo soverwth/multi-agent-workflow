@@ -103,6 +103,8 @@ def default_stack(
                 registered = dispatch_registered(request, llm_client, delivery_root=delivery_path)
                 if registered is not None:
                     return registered
+                from .acceptance_repair import add_source_context
+                add_source_context(request, delivery_path)
                 return runner_gateway(request)
             return mock_gateway(request)
     except ModuleNotFoundError as error:
@@ -168,6 +170,7 @@ class TaskApi:
         self.db_path = Path(db_path)
         self._plan_revision_lock = Lock()
         self._program_run_lock = Lock()
+        self._active_acceptance_repairs: set[str] = set()
 
     # ---------- DEL-01/DEL-03 成果交付 ----------
 

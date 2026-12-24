@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LabFlow 高校实验室综合管理平台</title>
+<style>
+:root{--ink:#172033;--muted:#667085;--line:#dde4ee;--brand:#2457d6;--bg:#f3f6fb;--danger:#b42318;--ok:#067647;--warn:#b54708;--side:#12254d;}
+*{box-sizing:border-box;}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg);}
+button{font:inherit;border:0;border-radius:7px;background:var(--brand);color:#fff;padding:8px 14px;cursor:pointer;}
+button:hover{filter:brightness(.93);}
+button:disabled{opacity:.5;cursor:not-allowed;}
+button.ghost{background:#eef2f9;color:var(--ink);}
+button.danger{background:var(--danger);}
+button.ok{background:var(--ok);}
+button.small{padding:4px 10px;font-size:13px;}
+input,select,textarea{font:inherit;width:100%;padding:8px 10px;border:1px solid #b8c3d3;border-radius:7px;background:#fff;color:var(--ink);}
+label{display:grid;gap:5px;font-size:13px;color:var(--muted);}
+/* 登录 */
+#loginView{min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#12254d,#2457d6);}
+.login-card{background:#fff;border-radius:14px;padding:34px;width:380px;box-shadow:0 14px 40px #0b1a3a55;}
+.login-card h1{margin:0 0 4px;font-size:24px;}
+.login-card p.sub{margin:0 0 20px;color:var(--muted);font-size:13px;}
+.login-card form{display:grid;gap:14px;}
+.login-hint{margin-top:16px;font-size:12px;color:var(--muted);line-height:1.7;background:#f6f8fc;border:1px solid var(--line);border-radius:8px;padding:10px 12px;}
+/* 布局 */
+#appView{display:none;min-height:100vh;}
+.layout{display:flex;min-height:100vh;}
+aside{width:216px;background:var(--side);color:#dbe4f7;display:flex;flex-direction:column;flex-shrink:0;}
+aside .brand{padding:20px 18px;font-size:19px;font-weight:700;color:#fff;border-bottom:1px solid #ffffff22;}
+aside .brand span{display:block;font-size:11px;font-weight:400;color:#9fb3dd;margin-top:3px;}
+nav{flex:1;padding:12px 0;}
+nav a{display:block;padding:11px 18px;color:#c4d2ef;cursor:pointer;font-size:14px;border-left:3px solid transparent;}
+nav a:hover{background:#ffffff12;color:#fff;}
+nav a.active{background:#ffffff1c;color:#fff;border-left-color:#6f9bff;}
+.main{flex:1;display:flex;flex-direction:column;min-width:0;}
+header.top{background:#fff;border-bottom:1px solid var(--line);padding:12px 24px;display:flex;align-items:center;justify-content:space-between;}
+header.top .who{display:flex;align-items:center;gap:12px;font-size:14px;}
+.role-tag{background:#e8efff;color:var(--brand);border-radius:20px;padding:2px 10px;font-size:12px;}
+.content{padding:22px 24px 48px;}
+.page{display:none;}
+.page.show{display:block;}
+h2.page-title{margin:0 0 16px;font-size:20px;}
+/* 卡片与表格 */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin-bottom:18px;}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px;box-shadow:0 2px 8px #182b4d0a;}
+.card .num{font-size:28px;font-weight:700;margin-top:6px;}
+.card .lbl{color:var(--muted);font-size:13px;}
+.panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px;box-shadow:0 2px 8px #182b4d0a;margin-bottom:18px;}
+.panel h3{margin:0 0 14px;font-size:16px;}
+.toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:14px;}
+.toolbar label{min-width:150px;}
+table{width:100%;border-collapse:collapse;font-size:14px;}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top;}
+th{color:var(--muted);font-size:12px;font-weight:600;background:#f8fafd;}
+tr:hover td{background:#fafcff;}
+.pill{display:inline-block;border-radius:20px;padding:2px 10px;font-size:12px;}
+.pill.pending{background:#fff4e5;color:var(--warn);}
+.pill.approved{background:#e6f6ec;color:var(--ok);}
+.pill.rejected{background:#fdecea;color:var(--danger);}
+.pill.cancelled{background:#eef1f6;color:var(--muted);}
+.pill.on{background:#e6f6ec;color:var(--ok);}
+.pill.off{background:#fdecea;color:var(--danger);}
+.pager{display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:12px;font-size:13px;color:var(--muted);}
+.empty{text-align:center;color:var(--muted);padding:28px 0;font-size:14px;}
+/* 日历 */
+.cal-bar{display:flex;height:34px;border-radius:8px;overflow:hidden;border:1px solid var(--line);margin:10px 0 16px;}
+.cal-bar .seg{display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff;overflow:hidden;white-space:nowrap;}
+.seg.free{background:#2e9e63;}
+.seg.busy{background:#d64545;}
+.legend{display:flex;gap:16px;font-size:12px;color:var(--muted);margin-bottom:8px;}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px;}
+.interval-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;}
+.interval{border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:13px;}
+.interval b{margin-right:6px;}
+/* 弹窗 */
+.mask{position:fixed;inset:0;background:#0b1a3a88;display:none;align-items:center;justify-content:center;z-index:50;}
+.mask.show{display:flex;}
+.modal{background:#fff;border-radius:12px;padding:22px;width:440px;max-width:94vw;max-height:88vh;overflow:auto;}
+.modal h3{margin:0 0 16px;font-size:17px;}
+.modal form{display:grid;gap:12px;}
+.modal .row2{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.modal .actions{display:flex;justify-content:flex-end;gap:10px;margin-top:6px;}
+.check{display:flex;align-items:center;gap:8px;color:var(--ink);font-size:14px;}
+.check input{width:auto;}
+.hist{font-size:13px;}
+.hist li{margin-bottom:8px;line-height:1.6;}
+.hist .at{color:var(--muted);font-size:12px;}
+/* 提示 */
+#toasts{position:fixed;top:16px;right:16px;z-index:99;display:grid;gap:8px;}
+.toast{background:#fff;border-left:4px solid var(--ok);border-radius:8px;box-shadow:0 6px 20px #12254d33;padding:11px 16px;font-size:14px;max-width:360px;}
+.toast.err{border-left-color:var(--danger);}
+.muted{color:var(--muted);font-size:13px;}
+</style>
+</head>
+<body>
+<div id="toasts"></div>
+
+<div id="loginView">
+  <div class="login-card">
+    <h1>LabFlow</h1>
+    <p class="sub">高校实验室综合管理平台 · 本地演示版 V1</p>
+    <form id="loginForm">
+      <label>用户名<input id="loginUser" autocomplete="username" required placeholder="如 student1"></label>
+      <label>演示口令<input id="loginPass" type="password" autocomplete="current-password" required placeholder="启动控制台打印的口令"></label>
+      <button type="submit">登 录</button>
+    </form>
+    <div class="login-hint">
+      演示账户（共用同一演示口令）：admin（系统管理员）、teacher（教师）、lab（实验室管理员）、student1 / student2（学生）。<br>
+      口令由后端环境变量 <b>LABFLOW_DEMO_CODE</b> 注入，未配置时在启动控制台随机打印。
+    </div>
+  </div>
+</div>
+
+<div id="appView">
+  <div class="layout">
+    <aside>
+      <div class="brand">LabFlow<span>实验室综合管理平台</span></div>
+      <nav id="nav"></nav>
+    </aside>
+    <div class="main">
+      <header class="top">
+        <div class="who"><b id="whoName"></b><span class="role-tag" id="whoRole"></span></div>
+        <button class="ghost" id="logoutBtn">退出登录</button>
+      </header>
+      <div class="content">
+
+        <section class="page" id="page-overview">
+          <h2 class="page-title">数据概览</h2>
+          <div class="cards" id="ovCards"></div>
+          <div class="panel"><h3>最新预约动态</h3><div id="ovRecent"></div></div>
+        </section>
+
+        <section class="page" id="page-calendar">
+          <h2 class="page-title">空闲时段日历</h2>
+          <div class="panel">
+            <div class="toolbar">
+              <label>实验室<select id="calLab"></select></label>
+              <label>日期<input type="date" id="calDate"></label>
+              <label>开始（可选）<input type="time" id="calStart"></label>
+              <label>结束（可选）<input type="time" id="calEnd"></label>
+              <button id="calQuery">查询</button>
+            </div>
+            <div id="calResult"></div>
+          </div>
+        </section>
+
+        <section class="page" id="page-apply">
+          <h2 class="page-title">预约申请</h2>
+          <div class="panel">
+            <h3>提交本人预约（整间实验室独占）</h3>
+            <form id="applyForm" class="toolbar" style="align-items:end">
+              <label>实验室<select id="applyLab" required></select></label>
+              <label>日期<input type="date" id="applyDate" required></label>
+              <label>开始<input type="time" id="applyStart" required></label>
+              <label>结束<input type="time" id="applyEnd" required></label>
+              <label>使用人数<input type="number" id="applyPeople" min="1" step="1" value="1" required></label>
+              <label style="min-width:220px">事由（可选）<input id="applyReason" placeholder="如：课程实验"></label>
+              <button type="submit">提交申请</button>
+            </form>
+            <p class="muted">提交后进入“待审批”，由教师审批；同一实验室同一时段审批通过后只保留一笔有效预约。</p>
+          </div>
+        </section>
+
+        <section class="page" id="page-bookings">
+          <h2 class="page-title" id="bkTitle">我的预约</h2>
+          <div class="panel">
+            <div class="toolbar">
+              <label>搜索（实验室 / 学生 / 事由）<input id="bkSearch" placeholder="输入关键字"></label>
+              <label>状态<select id="bkStatus">
+                <option value="">全部</option><option value="pending">待审批</option>
+                <option value="approved">已批准</option><option value="rejected">已驳回</option>
+                <option value="cancelled">已取消</option>
+              </select></label>
+              <button class="ghost" id="bkRefresh">刷新</button>
+            </div>
+            <div id="bkTable"></div>
+            <div class="pager" id="bkPager"></div>
+          </div>
+        </section>
+
+        <section class="page" id="page-approve">
+          <h2 class="page-title">统一审批中心</h2>
+          <div class="panel">
+            <div class="toolbar">
+              <label>搜索<input id="apSearch" placeholder="实验室 / 学生 / 事由"></label>
+              <button class="ghost" id="apRefresh">刷新</button>
+            </div>
+            <div id="apTable"></div>
+            <div class="pager" id="apPager"></div>
+          </div>
+        </section>
+
+        <section class="page" id="page-labs">
+          <h2 class="page-title">实验室维护</h2>
+          <div class="panel">
+            <div class="toolbar"><button id="labNew">新建实验室</button><button class="ghost" id="labRefresh">刷新</button></div>
+            <div id="labTable"></div>
+          </div>
+        </section>
+
+        <section class="page" id="page-users">
+          <h2 class="page-title">账户管理</h2>
+          <div class="panel">
+            <div class="toolbar">
+              <label>搜索<input id="usSearch" placeholder="用户名 / 姓名"></label>
+              <button id="usNew">新建账户</button>
+              <button class="ghost" id="usRefresh">刷新</button>
+            </div>
+            <div id="usTable"></div>
+          </div>
+        </section>
+
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="mask">
+  <div class="modal">
+    <h3 id="modalTitle"></h3>
+    <div id="modalBody"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* LabFlow V1 前端：仅通过同源 /api 真实 HTTP 与后端交互，会话存于 sessionStorage。 */
+const $=(s,el=document)=>el.querySelector(s);
+const state={user:null,token:sessionStorage.getItem("lab_session")||"",labs:[],bookings:[],users:[],
+  bkPage:1,apPage:1,bkQ:"",bkStatus:"",apQ:"",usQ:""};
+const ROLE_NAME={admin:"系统管理员",teacher:"教师",lab:"实验室管理员",student:"学生"};
+const STATUS_NAME={pending:"待审批",approved:"已批准",rejected:"已驳回",cancelled:"已取消"};
+const ACTION_NAME={created:"创建",approved:"同意",rejected:"驳回",cancelled:"取消"};
+
+function toast(msg,err){const t=document.createElement("div");t.className="toast"+(err?" err":"");
+  t.textContent=msg;$("#toasts").appendChild(t);setTimeout(()=>t.remove(),4200);}
+
+async function api(path,opt={}){
+  const headers={"Content-Type":"application/json"};
+  if(state.token)headers["X-Lab-Session"]=state.token;
+  const res=await fetch(path,{method:opt.method||"GET",headers,
+    body:opt.body!==undefined?JSON.stringify(opt.body):undefined});
+  let data=null;
+  try{data=await res.json();}catch(e){data=null;}
+  if(res.status===401&&path!=="/api/login"){forceLogout("会话已失效，请重新登录");throw new Error("401");}
+  if(!res.ok)throw new Error((data&&data.error)||("请求失败 "+res.status));
+  return data;
+}
+
+function forceLogout(msg){
+  state.token="";state.user=null;sessionStorage.removeItem("lab_session");
+  $("#appView").style.display="none";$("#loginView").style.display="flex";
+  if(msg)toast(msg,true);
+}
+
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));}
+function today(){const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+
+/* 弹窗 */
+function openModal(title,html){$("#modalTitle").textContent=title;$("#modalBody").innerHTML=html;$("#mask").classList.add("show");}
+function closeModal(){$("#mask").classList.remove("show");}
+$("#mask").addEventListener("click",e=>{if(e.target.id==="mask")closeModal();});
+
+/* 导航 */
+const NAV={
+  student:[["overview","数据概览"],["calendar","日历查询"],["apply","预约申请"],["bookings","我的预约"]],
+  teacher:[["overview","数据概览"],["approve","审批中心"],["calendar","日历查询"],["bookings","全部预约"]],
+  lab:[["overview","数据概览"],["labs","实验室维护"],["calendar","日历查询"],["bookings","全部预约"]],
+  admin:[["overview","数据概览"],["users","账户管理"],["calendar","日历查询"],["bookings","全部预约"]]
+};
+function buildNav(){
+  const nav=$("#nav");nav.innerHTML="";
+  NAV[state.user.role].forEach(([id,name],i)=>{
+    const a=document.createElement("a");a.textContent=name;a.dataset.page=id;
+    if(i===0)a.classList.add("active");
+    a.onclick=()=>showPage(id);nav.appendChild(a);
+  });
+}
+function showPage(id){
+  document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("active",a.dataset.page===id));
+  document.querySelectorAll(".page").forEach(p=>p.classList.remove("show"));
+  $("#page-"+id).classList.add("show");
+  ({overview:renderOverview,calendar:initCalendar,apply:initApply,
+    bookings:renderBookings,approve:renderApprovals,labs:renderLabs,users:renderUsers}[id]||(()=>{}))();
+}
+
+/* 数据加载 */
+async function refreshLabs(){state.labs=await api("/api/labs");}
+async function refreshBookings(){state.bookings=await api("/api/bookings");}
+function labOptions(sel,onlyEnabled){
+  sel.innerHTML="";
+  state.labs.filter(l=>!onlyEnabled||l.enabled).forEach(l=>{
+    const o=document.createElement("option");o.value=l.id;
+    o.textContent=l.name+"（"+l.opens+"-"+l.closes+"，容量"+l.capacity+"）";
+    sel.appendChild(o);
+  });
+}
+
+/* 概览 */
+async function renderOverview(){
+  await Promise.all([refreshLabs(),refreshBookings()]);
+  const c=$("#ovCards");
+  const pend=state.bookings.filter(b=>b.status==="pending").length;
+  const appr=state.bookings.filter(b=>b.status==="approved").length;
+  const mine=state.bookings.filter(b=>b.student_id===state.user.id).length;
+  const cards=[
+    ["实验室总数",state.labs.length],
+    ["启用实验室",state.labs.filter(l=>l.enabled).length],
+    ["待审批预约",pend],
+    ["已批准预约",appr]
+  ];
+  if(state.user.role==="student")cards.push(["我的预约",mine]);
+  cards.push(["预约总记录",state.bookings.length]);
+  c.innerHTML=cards.map(([l,n])=>`<div class="card"><div class="lbl">${l}</div><div class="num">${n}</div></div>`).join("");
+  const recent=[...state.bookings].sort((a,b)=>b.id-a.id).slice(0,8);
+  $("#ovRecent").innerHTML=recent.length?
+    "<table><tr><th>编号</th><th>实验室</th><th>学生</th><th>时间</th><th>人数</th><th>状态</th></tr>"+
+    recent.map(b=>`<tr><td>#${b.id}</td><td>${esc(b.lab_name)}</td><td>${esc(b.student_name)}</td>
+      <td>${b.date} ${b.start}-${b.end}</td><td>${b.people}</td>
+      <td><span class="pill ${b.status}">${STATUS_NAME[b.status]}</span></td></tr>`).join("")+"</table>"
+    :"<div class='empty'>暂无预约记录</div>";
+}
+
+/* 日历 */
+async function initCalendar(){
+  await refreshLabs();
+  labOptions($("#calLab"),false);
+  if(!$("#calDate").value)$("#calDate").value=today();
+}
+function minutes(t){const[a,b]=t.split(":");return +a*60+ +b;}
+async function queryCalendar(){
+  const labId=$("#calLab").value,date=$("#calDate").value;
+  const start=$("#calStart").value,end=$("#calEnd").value;
+  if(!labId||!date){toast("请选择实验室和日期",true);return;}
+  let url="/api/calendar?lab_id="+encodeURIComponent(labId)+"&date="+encodeURIComponent(date);
+  if(start||end){
+    if(!start||!end){toast("开始和结束需同时填写",true);return;}
+    url+="&start="+encodeURIComponent(start)+"&end="+encodeURIComponent(end);
+  }
+  let cal;
+  try{cal=await api(url);}catch(e){toast(e.message,true);return;}
+  const open=cal.open_time||"--",close=cal.close_time||"--";
+  const span=Math.max(minutes(close)-minutes(open),1);
+  const segs=[];
+  const busy=cal.busy||[];
+  let cur=minutes(open);
+  busy.forEach(iv=>{const s=minutes(iv.start),e=minutes(iv.end);
+    if(s>cur)segs.push({t:"free",a:cur,b:s});
+    segs.push({t:"busy",a:s,b:e});cur=Math.max(cur,e);});
+  if(cur<minutes(close))segs.push({t:"free",a:cur,b:minutes(close)});
+  const fmt=m=>String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0");
+  const bar=segs.map(sg=>{const w=((sg.b-sg.a)/span*100).toFixed(2);
+    return `<div class="seg ${sg.t}" style="width:${w}%" title="${fmt(sg.a)}-${fmt(sg.b)}">${sg.b-sg.a>=45?fmt(sg.a)+"-"+fmt(sg.b):""}</div>`;}).join("");
+  const listHTML=list=>list.length?`<div class="interval-list">`+
+    list.map(iv=>`<div class="interval"><b>${iv.start} - ${iv.end}</b></div>`).join("")+`</div>`
+    :"<div class='empty'>无</div>";
+  $("#calResult").innerHTML=
+    `<p>开放时间：<b>${open} - ${close}</b>（仅已批准预约形成占用）</p>
+     <div class="legend"><span><i style="background:#2e9e63"></i>空闲</span><span><i style="background:#d64545"></i>已批准占用</span></div>
+     <div class="cal-bar">${bar||"<div class='seg free' style='width:100%'>全天空闲</div>"}</div>
+     <h3>已批准占用</h3>${listHTML(busy)}
+     <h3 style="margin-top:16px">空闲时段</h3>${listHTML(cal.free||[])}`;
+}
+
+/* 预约申请（学生） */
+async function initApply(){
+  await refreshLabs();
+  labOptions($("#applyLab"),true);
+  if(!$("#applyDate").value)$("#applyDate").value=today();
+}
+async function submitApply(e){
+  e.preventDefault();
+  const people=Number($("#applyPeople").value);
+  if(!Number.isInteger(people)||people<1){toast("人数必须为正整数",true);return;}
+  try{
+    const b=await api("/api/bookings",{method:"POST",body:{
+      lab_id:Number($("#applyLab").value),date:$("#applyDate").value,
+      start:$("#applyStart").value,end:$("#applyEnd").value,
+      people,reason:$("#applyReason").value}});
+    toast("申请已提交，编号 #"+b.id+"，等待教师审批");
+    $("#applyReason").value="";
+  }catch(err){toast(err.message,true);}
+}
+
+/* 预约列表 */
+function bookingRows(list,mine){
+  if(!list.length)return "<div class='empty'>暂无记录</div>";
+  return "<table><tr><th>编号</th><th>实验室</th>"+(mine?"":"<th>学生</th>")+
+    "<th>日期</th><th>时段</th><th>人数</th><th>事由</th><th>状态</th><th>操作</th></tr>"+
+    list.map(b=>`<tr><td>#${b.id}</td><td>${esc(b.lab_name)}</td>${mine?"":"<td>"+esc(b.student_name)+"</td>"}
+      <td>${b.date}</td><td>${b.start} - ${b.end}</td><td>${b.people}</td><td>${esc(b.reason)||"—"}</td>
+      <td><span class="pill ${b.status}">${STATUS_NAME[b.status]}</span></td>
+      <td><button class="small ghost" data-hist="${b.id}">历史</button>${
+        state.user.role==="student"&&b.student_id===state.user.id&&(b.status==="pending"||b.status==="approved")
+        ?` <button class="small danger" data-cancel="${b.id}">取消</button>`:""}</td></tr>`).join("")+"</table>";
+}
+async function renderBookings(){
+  await refreshBookings();
+  const mine=state.user.role==="student";
+  $("#bkTitle").textContent=mine?"我的预约":"全部预约";
+  drawBookings(mine);
+}
+function drawBookings(mine){
+  let list=state.bookings;
+  if(state.bkStatus)list=list.filter(b=>b.status===state.bkStatus);
+  if(state.bkQ){const q=state.bkQ.toLowerCase();
+    list=list.filter(b=>(b.lab_name+" "+b.student_name+" "+(b.reason||"")).toLowerCase().includes(q));}
+  const per=10,pages=Math.max(Math.ceil(list.length/per),1);
+  state.bkPage=Math.min(state.bkPage,pages);
+  const page=list.slice((state.bkPage-1)*per,state.bkPage*per);
+  $("#bkTable").innerHTML=bookingRows(page,mine);
+  $("#bkPager").innerHTML=list.length?
+    `<button class="small ghost" ${state.bkPage<=1?"disabled":""} id="bkPrev">上一页</button>
+     <span>第 ${state.bkPage} / ${pages} 页 · 共 ${list.length} 条</span>
+     <button class="small ghost" ${state.bkPage>=pages?"disabled":""} id="bkNext">下一页</button>`:"";
+  if($("#bkPrev"))$("#bkPrev").onclick=()=>{state.bkPage--;drawBookings(mine);};
+  if($("#bkNext"))$("#bkNext").onclick=()=>{state.bkPage++;drawBookings(mine);};
+}
+document.addEventListener("click",async e=>{
+  const hist=e.target.dataset.hist,cancel=e.target.dataset.cancel;
+  if(hist){const b=state.bookings.find(x=>x.id===Number(hist));if(b)showHistory(b);}
+  if(cancel){
+    if(!confirm("确认取消该预约？"))return;
+    try{await api("/api/bookings/"+cancel+"/cancel",{method:"POST",body:{reason:"用户主动取消"}});
+      toast("预约已取消");await renderBookings();
+      if($("#page-approve").classList.contains("show"))renderApprovals();
+    }catch(err){toast(err.message,true);}
+  }
+});
+function showHistory(b){
+  const items=(b.history||[]).map(h=>
+    `<li><b>${ACTION_NAME[h.action]||h.action}</b>　操作人：${esc(h.actor)||"—"}
+     ${h.reason?"　原因："+esc(h.reason):""}<br><span class="at">${esc(h.at)}</span></li>`).join("");
+  openModal("预约 #"+b.id+" 流转历史",
+    `<p class="muted">${esc(b.lab_name)} · ${b.date} ${b.start}-${b.end} · ${b.people} 人 · 当前状态：${STATUS_NAME[b.status]}</p>
+     <ul class="hist">${items||"<li>暂无历史</li>"}</ul>
+     <div class="actions" style="display:flex;justify-content:flex-end;margin-top:10px">
+     <button class="ghost" onclick="document.getElementById('mask').classList.remove('show')">关闭</button></div>`);
+}
+
+/* 审批中心（教师） */
+async function renderApprovals(){
+  await refreshBookings();
+  drawApprovals();
+}
+function drawApprovals(){
+  let list=state.bookings.filter(b=>b.status==="pending").sort((a,b)=>a.id-b.id);
+  if(state.apQ){const q=state.apQ.toLowerCase();
+    list=list.filter(b=>(b.lab_name+" "+b.student_name+" "+(b.reason||"")).toLowerCase().includes(q));}
+  const per=10,pages=Math.max(Math.ceil(list.length/per),1);
+  state.apPage=Math.min(state.apPage,pages);
+  const page=list.slice((state.apPage-1)*per,state.apPage*per);
+  $("#apTable").innerHTML=page.length?
+    "<table><tr><th>编号</th><th>实验室</th><th>学生</th><th>日期</th><th>时段</th><th>人数</th><th>事由</th><th>操作</th></tr>"+
+    page.map(b=>`<tr><td>#${b.id}</td><td>${esc(b.lab_name)}</td><td>${esc(b.student_name)}</td>
+      <td>${b.date}</td><td>${b.start} - ${b.end}</td><td>${b.people}</td><td>${esc(b.reason)||"—"}</td>
+      <td><button class="small ok" data-approve="${b.id}">同意</button>
+          <button class="small danger" data-reject="${b.id}">驳回</button>
+          <button class="small ghost" data-hist="${b.id}">历史</button></td></tr>`).join("")+"</table>"
+    :"<div class='empty'>当前没有待审批的预约</div>";
+  $("#apPager").innerHTML=list.length?
+    `<button class="small ghost" ${state.apPage<=1?"disabled":""} id="apPrev">上一页</button>
+     <span>第 ${state.apPage} / ${pages} 页 · 共 ${list.length} 条</span>
+     <button class="small ghost" ${state.apPage>=pages?"disabled":""} id="apNext">下一页</button>`:"";
+  if($("#apPrev"))$("#apPrev").onclick=()=>{state.apPage--;drawApprovals();};
+  if($("#apNext"))$("#apNext").onclick=()=>{state.apPage++;drawApprovals();};
+}
+document.addEventListener("click",async e=>{
+  const ap=e.target.dataset.approve,rj=e.target.dataset.reject;
+  if(ap){
+    openModal("同意预约 #"+ap,
+      `<form id="apForm"><label>审批意见（可选）<input id="apReason" placeholder="如：同意使用"></label>
+       <div class="actions"><button type="button" class="ghost" id="apCancelBtn">取消</button>
+       <button type="submit" class="ok">确认同意</button></div></form>`);
+    $("#apCancelBtn").onclick=closeModal;
+    $("#apForm").onsubmit=async ev=>{ev.preventDefault();
+      try{await api("/api/bookings/"+ap+"/approve",{method:"POST",body:{reason:$("#apReason").value}});
+        closeModal();toast("已批准预约 #"+ap);renderApprovals();}
+      catch(err){toast(err.message,true);}};
+  }
+  if(rj){
+    openModal("驳回预约 #"+rj,
+      `<form id="rjForm"><label>驳回原因（必填）<input id="rjReason" required placeholder="请填写驳回原因"></label>
+       <div class="actions"><button type="button" class="ghost" id="rjCancelBtn">取消</button>
+       <button type="submit" class="danger">确认驳回</button></div></form>`);
+    $("#rjCancelBtn").onclick=closeModal;
+    $("#rjForm").onsubmit=async ev=>{ev.preventDefault();
+      try{await api("/api/bookings/"+rj+"/reject",{method:"POST",body:{reason:$("#rjReason").value}});
+        closeModal();toast("已驳回预约 #"+rj);renderApprovals();}
+      catch(err){toast(err.message,true);}};
+  }
+});
+
+/* 实验室维护（实验室管理员） */
+async function renderLabs(){
+  await refreshLabs();
+  $("#labTable").innerHTML=state.labs.length?
+    "<table><tr><th>编号</th><th>名称</th><th>开放时间</th><th>容量</th><th>状态</th><th>操作</th></tr>"+
+    state.labs.map(l=>`<tr><td>#${l.id}</td><td>${esc(l.name)}</td><td>${l.opens} - ${l.closes}</td>
+      <td>${l.capacity}</td><td><span class="pill ${l.enabled?"on":"off"}">${l.enabled?"启用":"停用"}</span></td>
+      <td><button class="small" data-labedit="${l.id}">编辑</button></td></tr>`).join("")+"</table>"
+    :"<div class='empty'>暂无实验室</div>";
+}
+function labForm(l){
+  openModal(l?"编辑实验室 #"+l.id:"新建实验室",
+    `<form id="labForm">
+      <label>名称<input id="lfName" required value="${l?esc(l.name):""}"></label>
+      <div class="row2"><label>开放开始<input type="time" id="lfOpens" required value="${l?l.opens:"08:00"}"></label>
+      <label>开放结束<input type="time" id="lfCloses" required value="${l?l.closes:"20:00"}"></label></div>
+      <label>容量（正整数）<input type="number" id="lfCap" min="1" step="1" required value="${l?l.capacity:10}"></label>
+      <label class="check"><input type="checkbox" id="lfEnabled" ${!l||l.enabled?"checked":""}> 启用该实验室</label>
+      <div class="actions"><button type="button" class="ghost" id="lfCancel">取消</button>
+      <button type="submit">保存</button></div></form>`);
+  $("#lfCancel").onclick=closeModal;
+  $("#labForm").onsubmit=async ev=>{ev.preventDefault();
+    const cap=Number($("#lfCap").value);
+    if(!Number.isInteger(cap)||cap<1){toast("容量必须为正整数",true);return;}
+    const body={name:$("#lfName").value,opens:$("#lfOpens").value,closes:$("#lfCloses").value,
+      capacity:cap,enabled:$("#lfEnabled").checked};
+    if(l)body.id=l.id;
+    try{await api("/api/labs",{method:"POST",body});
+      closeModal();toast("实验室配置已保存");renderLabs();}
+    catch(err){toast(err.message,true);}};
+}
+document.addEventListener("click",e=>{
+  const id=e.target.dataset.labedit;
+  if(id){const l=state.labs.find(x=>x.id===Number(id));if(l)labForm(l);}
+});
+
+/* 账户管理（系统管理员） */
+async function renderUsers(){
+  state.users=await api("/api/users");
+  drawUsers();
+}
+function drawUsers(){
+  let list=state.users;
+  if(state.usQ){const q=state.usQ.toLowerCase();
+    list=list.filter(u=>(u.username+" "+u.name).toLowerCase().includes(q));}
+  $("#usTable").innerHTML=list.length?
+    "<table><tr><th>编号</th><th>用户名</th><th>姓名</th><th>角色</th><th>状态</th><th>操作</th></tr>"+
+    list.map(u=>`<tr><td>#${u.id}</td><td>${esc(u.username)}</td><td>${esc(u.name)}</td>
+      <td>${ROLE_NAME[u.role]||u.role}</td>
+      <td><span class="pill ${u.enabled?"on":"off"}">${u.enabled?"启用":"停用"}</span></td>
+      <td><button class="small" data-useredit="${u.id}">编辑</button></td></tr>`).join("")+"</table>"
+    :"<div class='empty'>暂无账户</div>";
+}
+function userForm(u){
+  openModal(u?"编辑账户 #"+u.id:"新建账户",
+    `<form id="usForm">
+      ${u?"":`<div class="row2"><label>用户名<input id="ufUser" required pattern="[A-Za-z0-9_]{2,32}" title="2-32位字母数字下划线"></label>
+      <label>姓名<input id="ufName" required></label></div>`}
+      <label>角色<select id="ufRole">
+        ${["student","teacher","lab","admin"].map(r=>`<option value="${r}" ${u&&u.role===r?"selected":""}>${ROLE_NAME[r]}</option>`).join("")}
+      </select></label>
+      <label class="check"><input type="checkbox" id="ufEnabled" ${!u||u.enabled?"checked":""}> 启用该账户</label>
+      ${u?"":"<p class='muted'>新账户使用与演示账户相同的演示口令（LABFLOW_DEMO_CODE）。</p>"}
+      <div class="actions"><button type="button" class="ghost" id="ufCancel">取消</button>
+      <button type="submit">保存</button></div></form>`);
+  $("#ufCancel").onclick=closeModal;
+  $("#usForm").onsubmit=async ev=>{ev.preventDefault();
+    const body=u?{id:u.id,role:$("#ufRole").value,enabled:$("#ufEnabled").checked}
+      :{username:$("#ufUser").value,name:$("#ufName").value,
+        role:$("#ufRole").value,enabled:$("#ufEnabled").checked};
+    try{await api("/api/users",{method:"POST",body});
+      closeModal();toast("账户已保存，停用或改角色将立即撤销其会话");renderUsers();}
+    catch(err){toast(err.message,true);}};
+}
+document.addEventListener("click",e=>{
+  const id=e.target.dataset.useredit;
+  if(id){const u=state.users.find(x=>x.id===Number(id));if(u)userForm(u);}
+});
+
+/* 登录与启动 */
+$("#loginForm").addEventListener("submit",async e=>{
+  e.preventDefault();
+  try{
+    const data=await api("/api/login",{method:"POST",
+      body:{username:$("#loginUser").value.trim(),password:$("#loginPass").value}});
+    state.token=data.session;state.user=data.user;
+    sessionStorage.setItem("lab_session",data.session);
+    enterApp();
+    toast("欢迎，"+data.user.name);
+  }catch(err){toast(err.message==="401"?"登录失败":err.message,true);}
+});
+$("#logoutBtn").addEventListener("click",async()=>{
+  try{await api("/api/logout",{method:"POST",body:{}});}catch(e){}
+  forceLogout("已退出登录");
+});
+function enterApp(){
+  $("#loginView").style.display="none";
+  $("#appView").style.display="block";
+  $("#whoName").textContent=state.user.name+"（"+state.user.username+"）";
+  $("#whoRole").textContent=ROLE_NAME[state.user.role]||state.user.role;
+  buildNav();
+  showPage("overview");
+}
+/* 事件绑定 */
+$("#calQuery").addEventListener("click",queryCalendar);
+$("#applyForm").addEventListener("submit",submitApply);
+$("#bkRefresh").addEventListener("click",renderBookings);
+$("#apRefresh").addEventListener("click",renderApprovals);
+$("#labRefresh").addEventListener("click",renderLabs);
+$("#labNew").addEventListener("click",()=>labForm(null));
+$("#usRefresh").addEventListener("click",renderUsers);
+$("#usNew").addEventListener("click",()=>userForm(null));
+$("#bkSearch").addEventListener("input",e=>{state.bkQ=e.target.value;state.bkPage=1;drawBookings(state.user.role==="student");});
+$("#bkStatus").addEventListener("change",e=>{state.bkStatus=e.target.value;state.bkPage=1;drawBookings(state.user.role==="student");});
+$("#apSearch").addEventListener("input",e=>{state.apQ=e.target.value;state.apPage=1;drawApprovals();});
+$("#usSearch").addEventListener("input",e=>{state.usQ=e.target.value;drawUsers();});
+/* 启动：恢复会话 */
+(async()=>{
+  if(state.token){
+    try{state.user=await api("/api/me");enterApp();return;}
+    catch(e){forceLogout();}
+  }
+})();
+</script>
+</body>
+</html>

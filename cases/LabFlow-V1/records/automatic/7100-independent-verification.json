@@ -1,0 +1,168 @@
+[
+  {
+    "id": "LF01",
+    "req": "REQ-V1-001",
+    "file": "backend/app.py",
+    "expected": "GET /api/bookings 未登录 401，越权取消 403，重复账户 409、非法参数 422 后账户不变，旧会话撤销。 POST /api/users 200 后重启回读角色、会话和历史。",
+    "covers": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "engine": "python",
+    "status": "pass",
+    "actual": "独立容器中的断言全部通过。 HTTP 实测 GET /api/bookings 200，GET /api/bookings 401，GET /api/health 200，GET /api/labs 200，GET /api/me 200，GET /api/me 401，GET /api/users 200，POST /api/bookings/1/approve 200，POST /api/bookings/1/approve 403，POST /api/bookings/1/cancel 403，POST /api/bookings 200，POST /api/bookings 403，POST /api/labs 200，POST /api/labs 403，POST /api/login 200，POST /api/login 401，POST /api/users 200，POST /api/users 403，POST /api/users 409，POST /api/users 422",
+    "seconds": 2.22
+  },
+  {
+    "id": "LF02",
+    "req": "REQ-V1-002",
+    "file": "backend/app.py",
+    "expected": "POST /api/labs 缩容冲突 409 后数据不变，缩至已批准人数成功，超容量待审批保留且批准 409。 DELETE /api/labs 返回 404、405 或 501，界面没有删除入口。停用后新申请与审批均返回 409 ，重启后回读配置和存量记录不变。",
+    "covers": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "engine": "python",
+    "status": "pass",
+    "actual": "独立容器中的断言全部通过。 HTTP 实测 DELETE /api/labs/1 501，DELETE /api/labs 501，GET /api/bookings 200，GET /api/calendar 200，GET /api/health 200，GET /api/labs 200，POST /api/bookings/1/approve 200，POST /api/bookings/2/approve 200，POST /api/bookings/2/cancel 200，POST /api/bookings/3/approve 409，POST /api/bookings 200，POST /api/bookings 409，POST /api/bookings 422，POST /api/labs 200，POST /api/labs 409，POST /api/login 200",
+    "seconds": 1.62
+  },
+  {
+    "id": "LF03",
+    "req": "REQ-V1-003",
+    "file": "backend/app.py",
+    "expected": "GET /api/calendar 验证待审批、批准占用、取消释放、驳回、相邻边界、开放时间更新和异常 422 后预约不变。 GET /api/calendar 200 ，回读空闲与占用，非法请求不改变预约。",
+    "covers": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "engine": "python",
+    "status": "pass",
+    "actual": "独立容器中的断言全部通过。 HTTP 实测 GET /api/bookings 200，GET /api/calendar 200，GET /api/calendar 422，GET /api/health 200，GET /api/labs 200，POST /api/bookings/1/approve 200，POST /api/bookings/1/cancel 200，POST /api/bookings/2/reject 200，POST /api/bookings 200，POST /api/labs 200，POST /api/labs 409，POST /api/login 200",
+    "seconds": 1.39
+  },
+  {
+    "id": "LF04",
+    "req": "REQ-V1-004",
+    "file": "backend/app.py",
+    "expected": "POST /api/bookings 非法参数 422，同人并发仅一笔成功，重叠 409，取消和驳回后可重提。 创建 200 后回读人数与历史。",
+    "covers": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "engine": "python",
+    "status": "pass",
+    "actual": "独立容器中的断言全部通过。 HTTP 实测 GET /api/bookings 200，GET /api/health 200，GET /api/labs 200，POST /api/bookings/1/approve 200，POST /api/bookings/1/cancel 200，POST /api/bookings/3/cancel 200，POST /api/bookings/4/cancel 200，POST /api/bookings/5/reject 200，POST /api/bookings 200，POST /api/bookings 409，POST /api/bookings 422，POST /api/login 200",
+    "seconds": 1.27
+  },
+  {
+    "id": "LF04-owner",
+    "req": "REQ-V1-004",
+    "file": "backend/app.py",
+    "expected": "POST /api/bookings 未登录返回 401，教师及学生指定其他 student_id 代预约返回 403，重启后记录和历史保持不变。",
+    "covers": [
+      6
+    ],
+    "engine": "python",
+    "status": "pass",
+    "actual": "独立容器中的断言全部通过。 HTTP 实测 GET /api/bookings 200，GET /api/health 200，GET /api/labs 200，GET /api/users 200，POST /api/bookings 200，POST /api/bookings 401，POST /api/bookings 403，POST /api/login 200",
+    "seconds": 1.58
+  },
+  {
+    "id": "LF05",
+    "req": "REQ-V1-005",
+    "file": "backend/app.py",
+    "expected": "POST /api/bookings/{id}/cancel 校验本人取消、单次历史、日历释放、越权 403 和重复取消 409。 取消 200 后重启回读状态和历史。",
+    "covers": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "engine": "python",
+    "status": "pass",
+    "actual": "独立容器中的断言全部通过。 HTTP 实测 GET /api/bookings 200，GET /api/calendar 200，GET /api/health 200，GET /api/labs 200，POST /api/bookings/1/approve 409，POST /api/bookings/1/cancel 200，POST /api/bookings/1/cancel 403，POST /api/bookings/1/cancel 409，POST /api/bookings/2/approve 200，POST /api/bookings/2/approve 409，POST /api/bookings/2/cancel 200，POST /api/bookings/2/cancel 403，POST /api/bookings/2/cancel 409，POST /api/bookings/3/approve 409，POST /api/bookings/3/cancel 403，POST /api/bookings/3/cancel 409，POST /api/bookings/3/reject 200，POST /api/bookings/4/cancel 409，POST /api/bookings/5/cancel 200，POST /api/bookings/5/cancel 409，POST /api/bookings/6/approve 200，POST /api/bookings/6/cancel 200，POST /api/bookings 200，POST /api/login 200",
+    "seconds": 2.25
+  },
+  {
+    "id": "LF06",
+    "req": "REQ-V1-006",
+    "file": "backend/app.py",
+    "expected": "POST /api/bookings/{id}/approve 验证容量冲突和并发互斥 409、驳回原因、审批历史、重启后占用一致。 同意 200 后重启回读审批、原因和占用。",
+    "covers": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "engine": "python",
+    "status": "pass",
+    "actual": "独立容器中的断言全部通过。 HTTP 实测 GET /api/bookings 200，GET /api/calendar 200，GET /api/health 200，GET /api/labs 200，POST /api/bookings/1/approve 409，POST /api/bookings/1/cancel 200，POST /api/bookings/2/approve 409，POST /api/bookings/2/reject 200，POST /api/bookings/2/reject 422，POST /api/bookings/3/approve 200，POST /api/bookings/3/approve 409，POST /api/bookings/4/approve 409，POST /api/bookings 200，POST /api/labs 200，POST /api/login 200",
+    "seconds": 1.67
+  },
+  {
+    "id": "LF07",
+    "req": "REQ-V1-007",
+    "file": "backend/app.py",
+    "expected": "POST /api/bookings 验证 401、403、422、409 后数据不变，重启后冲突和已注销会话仍被拒绝。",
+    "covers": [
+      1,
+      3
+    ],
+    "engine": "python",
+    "status": "pass",
+    "actual": "独立容器中的断言全部通过。 HTTP 实测 GET /api/bookings 200，GET /api/calendar 200，GET /api/health 200，GET /api/labs 200，GET /api/me 401，GET /api/users 200，POST /api/bookings/1/approve 200，POST /api/bookings 200，POST /api/bookings 401，POST /api/bookings 403，POST /api/bookings 409，POST /api/bookings 422，POST /api/login 200，POST /api/logout 200",
+    "seconds": 1.56
+  },
+  {
+    "id": "LF07-race",
+    "req": "REQ-V1-007",
+    "file": "backend/app.py",
+    "expected": "POST /api/bookings 及审批、取消双请求仅一次 200 ，其余 409 。POST /api/labs 与批准并发时只有一个事务生效，重启后回读记录、历史和占用。",
+    "covers": [
+      2
+    ],
+    "engine": "python",
+    "status": "pass",
+    "actual": "独立容器中的断言全部通过。 HTTP 实测 GET /api/bookings 200，GET /api/calendar 200，GET /api/health 200，GET /api/labs 200，POST /api/bookings/1/approve 200，POST /api/bookings/1/approve 409，POST /api/bookings/1/cancel 200，POST /api/bookings/1/cancel 409，POST /api/bookings/2/approve 200，POST /api/bookings 200，POST /api/bookings 409，POST /api/labs 200，POST /api/labs 409，POST /api/login 200",
+    "seconds": 1.58
+  },
+  {
+    "id": "LF07-ui",
+    "req": "REQ-V1-007",
+    "file": "frontend/index.html",
+    "expected": "浏览器提交账户、实验室、预约、审批、驳回、取消请求，只有收到真实 200 后才显示成功并可回读，重复 POST /api/bookings 409 不显示成功。",
+    "covers": [
+      4
+    ],
+    "engine": "labflow_browser",
+    "status": "pass",
+    "actual": "浏览器实测登录、账户、实验室、申请、审批、驳回与取消，成功提示与 API 回读一致，冲突未误报成功。",
+    "seconds": 4.2
+  },
+  {
+    "id": "LF07-trace",
+    "req": "REQ-V1-007",
+    "file": "验收/测试报告.md",
+    "expected": "验收报告逐项映射需求、用例、HTTP 请求、状态码和持久化复查。无执行证据的检查保留待验证。",
+    "covers": [
+      5
+    ],
+    "engine": "report",
+    "status": "pass",
+    "actual": "已核对 7 项需求和 10 个用例的请求、状态码与数据复查记录。"
+  }
+]

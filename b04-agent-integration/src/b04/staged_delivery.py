@@ -45,6 +45,7 @@ def _inputs(stage, drafts, upstream):
 
 class StagedDelivery:
     def __init__(self, root: Path, request: dict, upstream: dict):
+        self.root = root.resolve()
         self.request = request
         self.upstream = upstream
         self.path = root / ".runtime" / "drafts" / request["run_id"] / (_digest(request["task_id"]) + ".json")
@@ -83,8 +84,46 @@ class StagedDelivery:
             # A cleanup error after publication must never trigger a second dispatch.
             pass
 
+    def _repair(self, task, generate, progress):
+        """Patch only the blamed sources, retaining this task's other verified outputs byte for byte."""
+        info = task["rework"]
+        allowed = {d["file"] for d in info["defects"] if task["task_id"] in d["targets"]}
+        original = info.get("original_sources", {})
+        parent = self.root / info["parent_run"]
+        if (parent.parent != self.root or parent.resolve() != parent or not allowed
+                or set(original) != allowed or not allowed <= info["prior_outputs"].keys()):
+            raise ValueError("REPAIR_BASE_INVALID: 无法核对原始文件与返工范围")
+        files = {}
+        for name, expected in info["prior_outputs"].items():
+            path = parent / name
+            if not path.is_relative_to(parent) or path.resolve() != path:
+                raise ValueError("PATH_OUT_OF_SCOPE: 返工基线越界")
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError("REPAIR_BASE_INVALID: 原交付文件已改变")
+            files[name] = data.decode("utf8")
+        if any(files[name] != original[name] for name in allowed):
+            raise ValueError("REPAIR_BASE_INVALID: 修复输入不匹配")
+        result = generate({**task, "delivery_stage": "repair"}, {}, delivery_stage="定位缺陷并局部修复")
+        changes = result.get("edits") if isinstance(result, dict) else None
+        if not isinstance(changes, list) or not 1 <= len(changes) <= 16 or "files" in result:
+            raise ValueError("MODEL_OUTPUT_INVALID: 返工需要 1 到 16 个定向替换")
+        for edit in changes:
+            if not isinstance(edit, dict) or not all(isinstance(edit.get(k), str) for k in ("path","old","new")):
+                raise ValueError("MODEL_OUTPUT_INVALID: 缺少替换路径、原文或新内容")
+            name, old, new = edit["path"], edit["old"], edit["new"]
+            if name not in allowed or not old.strip() or files[name].count(old) != 1:
+                raise ValueError("MODEL_OUTPUT_INVALID: 替换范围无效或未唯一匹配原文")
+            files[name] = files[name].replace(old, new, 1)
+        if any(files[name] == original[name] for name in allowed):
+            raise ValueError("MODEL_OUTPUT_INVALID: 返工未修改目标文件")
+        progress("validate", delivery_stage="校验定向替换与原交付文件")
+        return {"files": files, "checks": result.get("checks")}
+
     def generate(self, generate, validate, progress):
         task = {**self.request, "delivery_context": _brief(self.request["delivery_context"])}
+        if (task.get("rework") or {}).get("prior_outputs"):
+            return self._repair(task, generate, progress)
         parts, files = self._load(), {}
         for stage, label, entry in (("backend", "1/3 后端接口", "backend/app.py"),
                                     ("frontend", "2/3 前端联调", "frontend/index.html")):

@@ -1,0 +1,7 @@
+test_real_workflow (__main__.Web.test_real_workflow) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.935s
+
+OK
+Login, access control, booking, approval, restart, cancellation verified

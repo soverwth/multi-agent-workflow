@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 from backend.app import ApplicationService
 from backend.delivery_review import DeliveryReview
 from backend.project_records import project_records
+from backend.labflow_history import AUTO_RUN, BASE_RUN, PREVIOUS_SHA256, MANIFEST_SHA256, CASE
 
 SOURCE = ROOT.parent / "cases" / "LabFlow-V1"
 DISCUSSION = "RUN-6C293CAD0E"
@@ -48,11 +49,21 @@ class LabFlowHistoryTests(unittest.TestCase):
             self.assertFalse(service.llm_client.enabled())
             api = service.task_api
             self.assertEqual([r["run_id"] for r in service.controller.store.list()], [DISCUSSION])
-            self.assertEqual(len(api.list_runs()["runs"]), 3)
+            self.assertEqual(len(api.list_runs()["runs"]), 5)
+            auto = DeliveryReview(api).read(AUTO_RUN)
+            self.assertEqual(auto["result"], "reviewed")
+            self.assertEqual(auto["parent"], BASE_RUN)
+            self.assertTrue(auto["issues"][0]["closed"])
+            self.assertEqual(len(auto["automatic"]["passed"]), 7)
+            self.assertFalse(auto["automatic"]["needs_probe"])
+            self.assertEqual(sum(t["reused"] for t in auto["tasks"]), 22)
+            self.assertEqual([c["status"] for r in auto["requirements"] for c in r["cases"]], ["pass"] * 11)
+            self.assertEqual(DeliveryReview(api).read(BASE_RUN)["checks"]["failed"], ["REQ-V1-004"])
+            self.assertEqual(len(api.observation.list_model_calls(AUTO_RUN)), 1)
             self.assertEqual(len(api.observation.list_model_calls(DISCUSSION)), 28)
             self.assertEqual(len(api.observation.list_model_calls(ORIGINAL)), 27)
             with closing(sqlite3.connect(self.db)) as db:
-                for table, count in (("task_run_events", 252), ("task_attempts", 30), ("observations", 147)):
+                for table, count in (("task_run_events", 280), ("task_attempts", 33), ("observations", 165)):
                     self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], count)
             for rid in (ORIGINAL, FINAL):
                 run = api.get_run(rid)["run"]
@@ -79,6 +90,26 @@ class LabFlowHistoryTests(unittest.TestCase):
         api.delete_run(FINAL)
         self.assertNotIn(FINAL, [row["run_id"] for row in self.start().task_api.list_runs()["runs"]])
         self.assertFalse((self.outputs / FINAL).exists())
+
+    def test_incremental_update_preserves_edits_and_removed_runs(self):
+        self.install()
+        api = self.start().task_api
+        api.delete_run(AUTO_RUN)
+        api.delete_run(BASE_RUN)
+        api.delete_run(ORIGINAL)
+        file = self.outputs / FINAL / "README.md"
+        file.write_bytes(b"team edit")
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE imported_cases SET digest=? WHERE name=?", (PREVIOUS_SHA256, CASE))
+        self.assertEqual(self.start().restart_report["labflow"]["status"], "imported")
+        again = self.start()
+        self.assertEqual(again.restart_report["labflow"]["status"], "already_imported")
+        self.assertEqual(DeliveryReview(again.task_api).read(AUTO_RUN)["result"], "reviewed")
+        self.assertFalse((self.outputs / ORIGINAL).exists())
+        self.assertEqual(file.read_bytes(), b"team edit")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT digest FROM imported_cases WHERE name=?", (CASE,)).fetchone()[0],
+                             MANIFEST_SHA256)
 
     def test_keeps_unrelated_history_and_edits(self):
         original = self.start()

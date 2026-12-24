@@ -12,13 +12,19 @@ from .history import OBSERVATION_TABLES, TASK_RUN_TABLES
 
 
 CASE = "LabFlow-V1"
+AUTO_RUN = "TASK-RUN-171C46B0D62A"
+BASE_RUN = "TASK-RUN-3E22CE20BD84"
+NEW_RUNS = (BASE_RUN, AUTO_RUN)
 RUN_TITLES = {
-    "TASK-RUN-0AAFEA66FB0D": "LabFlow V1 · 最终返工版",
+    AUTO_RUN: "LabFlow V1 · 自动返工验收版",
+    BASE_RUN: "LabFlow V1 · 自动返工前版本",
+    "TASK-RUN-0AAFEA66FB0D": "LabFlow V1 · 人工复核版",
     "TASK-RUN-1B702DDF": "LabFlow V1 · 原始执行与 T23 修复",
     "TASK-RUN-A85BCB2F": "LabFlow V1 · 模拟初始记录",
 }
 # Pin the reviewed manifest. Never execute archived SQL, operator profiles or scripts.
-MANIFEST_SHA256 = "c07a97454cd350c3f4ea20f6c53d3285f0df843ac6b5297fb0f70f2eb54a0d7f"
+PREVIOUS_SHA256 = "c07a97454cd350c3f4ea20f6c53d3285f0df843ac6b5297fb0f70f2eb54a0d7f"
+MANIFEST_SHA256 = "27b991eaf629c53f21b94d21866ebb5d7e9403ab184bc25f60f64d73ea1e76e9"
 TABLES = {
     "main": ("task-state", ("task_plans", "task_runs",
                             *(t for t in TASK_RUN_TABLES if t != "task_runs"),
@@ -93,6 +99,19 @@ def _install_files(repo, files, created):
             stream.write(content)
 
 
+def _upgrade(db, rows, files):
+    # Never replay old records, including files that the owner edited or deleted.
+    for plan in rows["main", "task_plans"]:
+        if not db.execute("SELECT 1 FROM task_plans WHERE plan_id=? AND input_snapshot=? AND document_json=?",
+                          (plan["plan_id"], plan["input_snapshot"], plan["document_json"])).fetchone():
+            raise ValueError("原 LabFlow 计划已移除或更改，已保留本地历史")
+    additions = {key: [r for r in records if r.get("run_id") in NEW_RUNS]
+                 for key, records in rows.items() if key[0] == "main"}
+    paths = {f"work/deliverables/.runtime/{rid}.json" for rid in NEW_RUNS}
+    directories = tuple(f"work/deliverables/{rid}/" for rid in NEW_RUNS)
+    return additions, {k: v for k, v in files.items() if k in paths or k.startswith(directories)}
+
+
 def _import(repo: Path, archive: Path, database: Path) -> str:
     from b03_implementation.repair_state import RepairState
 
@@ -100,7 +119,7 @@ def _import(repo: Path, archive: Path, database: Path) -> str:
     data = database.parent
     with closing(sqlite3.connect(database, timeout=10)) as db:
         db.execute("CREATE TABLE IF NOT EXISTS imported_cases (name TEXT PRIMARY KEY, digest TEXT NOT NULL)")
-        if db.execute("SELECT 1 FROM imported_cases WHERE name=?", (CASE,)).fetchone():
+        if db.execute("SELECT 1 FROM imported_cases WHERE name=? AND digest=?", (CASE, MANIFEST_SHA256)).fetchone():
             return "already_imported"
         rows, files = _payload(archive)
         for target in (data / "conversation.db", data / "baseline-history.db",
@@ -115,12 +134,18 @@ def _import(repo: Path, archive: Path, database: Path) -> str:
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 # The marker belongs to the import, not individual records. Respect later deletions.
-                if not db.execute("INSERT OR IGNORE INTO imported_cases VALUES (?,?)",
-                                  (CASE, MANIFEST_SHA256)).rowcount:
+                marker = db.execute("SELECT digest FROM imported_cases WHERE name=?", (CASE,)).fetchone()
+                if marker == (MANIFEST_SHA256,):
                     return "already_imported"
+                if marker:
+                    if marker != (PREVIOUS_SHA256,):
+                        raise ValueError("本地已有其他版本的 LabFlow 档案，未覆盖")
+                    rows, files = _upgrade(db, rows, files)
                 for (alias, table), records in rows.items():
                     _merge(db, alias, table, records)
                 _install_files(repo, files, created)
+                db.execute("INSERT INTO imported_cases VALUES (?,?) ON CONFLICT(name) DO UPDATE SET digest=excluded.digest",
+                           (CASE, MANIFEST_SHA256))
         except Exception:
             for path in reversed(created):
                 path.unlink(missing_ok=True)

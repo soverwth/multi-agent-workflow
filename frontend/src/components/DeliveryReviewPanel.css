@@ -44,3 +44,6 @@
 .dr-table {max-height:340px;overflow:auto}
 .dr-table>div {display:grid;align-items:center;gap:8px;grid-template-columns:minmax(0,1fr) minmax(68px,16%) minmax(68px,16%);padding:9px 0;border-bottom:1px solid var(--line-soft);justify-items:start}
 @media(max-width:900px){.dr-panel {padding:13px}.dr-split,.dr-form{grid-template-columns:minmax(0,1fr)}.dr-list{max-height:175px}.dr-tabs{gap:9px}.dr-stats{grid-template-columns:repeat(2,1fr);row-gap:14px}.dr-stats div:nth-child(3){border:0}}
+.dr-auto {padding:12px 14px;margin:12px 0;background:var(--primary-soft);border-left:3px solid var(--primary);border-radius:6px;line-height:1.6;overflow-wrap:anywhere}
+.dr-auto .dr-row {gap:6px 18px}
+.dr-auto p {margin:6px 0 0}

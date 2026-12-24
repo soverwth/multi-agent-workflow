@@ -33,11 +33,13 @@ python -m backend.app --host 127.0.0.1 --port 7100
 | 入口 | 内容 |
 | --- | --- |
 | 需求讨论 `RUN-6C293CAD0E` | 查看过程与对话、需求与方案 |
-| LabFlow V1 · 最终返工版 | 点击「查看交付成果」，查看 7 项人工复核、验收报告，下载源码包或项目档案 |
+| LabFlow V1 · 自动返工验收版 | 点击「查看交付成果」，查看 7 项自动通过、11 项检查、已关闭缺陷及源码包 |
+| LabFlow V1 · 自动返工前版本 | 查看 REQ-V1-004 的代预约失败证据及对应返工版本 |
+| LabFlow V1 · 人工复核版 | 查看早期 7 项人工复核、验收报告和交付物 |
 | LabFlow V1 · 原始执行与 T23 修复 | 点击「查看执行结果」，进入「观测与回溯」核对两次超时和原始调用记录 |
 | LabFlow V1 · 模拟初始记录 | 保留编排初始状态，最终验收以返工版为准 |
 
-也可[直接打开最终交付](http://127.0.0.1:7100/?review=TASK-RUN-0AAFEA66FB0D)。返工版继承 22 个已完成节点，重做 T23。独立运行 LabFlow 请参考[项目启动说明](cases/LabFlow-V1/work/labflow-7100/final/V1/README.md)。
+也可[直接打开自动返工验收版](http://127.0.0.1:7100/?review=TASK-RUN-171C46B0D62A)。平台复用 22 个节点，调用 kimi-k3-1 重做 T23。已导入旧档案的工作台重启时仅追加两个新运行，保留旧项目的本地修改和删除记录。独立运行请参考[新版项目说明](cases/LabFlow-V1/work/deliverables/TASK-RUN-171C46B0D62A/README.md)。查看历史无需重新执行「刷新并复查」，主动复测需要配置[隔离测试环境](docs/AUTOMATIC_ACCEPTANCE.md)。
 
 原始执行保留 T23 两次 300 秒超时和后续人工接手记录。回放时，工作台从返工创建事件读取继承的节点，保留原有事件时间线。新建的完整 Web 交付任务会分步生成后端、前端及交付说明与检查。超时后可核对调用记录并确认恢复，详见[交付节点超时处理](docs/EXEC_RECOVERY.md#完整-web-交付节点超时)。
 
@@ -56,12 +58,14 @@ python -m backend.app --host 127.0.0.1 --port 7100
 
 ### 成果交付
 
+打开成果交付时，平台按需求核对文件、页面规则和独立测试。内置任务管理示例使用临时数据库进行浏览器测试，LabFlow V1 等已绑定用例的项目通过 B06 在独立 Docker 容器中复测。对于可定位的失败，可启用一次自动返工，保留原版并在新版本回归测试。详见[配置独立测试与自动返工](docs/AUTOMATIC_ACCEPTANCE.md)。
+
 规格启动页可选择交付类型：默认 `single-page` 生成单页网页；选择 `full-web-project` 时，
 交付任务会要求真实前后端源码与联调验收。在「成果交付」页可以：
 
-1. 生成确定性前后端脚手架（后端 REST API + SQLite 持久化，前端通过真实 `fetch` 调用接口）；
-2. 打包源码 ZIP + `MANIFEST.json` + `DELIVERY.md`，清单只记录路径/字节数/SHA-256，疑似凭据会阻断打包；
-3. 通过 `启动后端 / 停止后端 / 受控重启` 管理生成项目进程。操作需 `owner_token`，服务端校验归属后杀整棵进程树并等待健康检查；
+1. 静态预览前端页面。登录和数据读写需要在实际运行的应用中验证。
+2. 打包源码 ZIP、`MANIFEST.json` 和 `DELIVERY.md`。清单记录路径、字节数和 SHA-256，发现疑似凭据会阻断打包。
+3. 仅在完整前后端项目的模拟运行（`mock`）中生成任务管理示例并启动示例后端。停止和重启时服务端校验 `owner_token`。独立启动的应用由各自的启动工具管理。
 4. 查看前端构建版本（`GET /api/frontend/version`）与历史交付说明。
 
 相关接口：`GET /api/delivery/types`、`POST /api/delivery/{run_id}/scaffold`、`POST /api/delivery/{run_id}/package`、
