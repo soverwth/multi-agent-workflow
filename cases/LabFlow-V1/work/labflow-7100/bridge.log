@@ -1,0 +1,12 @@
+[('run_id', 'str'), ('prd', 'dict'), ('requirements', 'dict'), ('brief', 'dict'), ('standard', 'dict'), ('design', 'dict'), ('design_baseline', 'dict'), ('completion_check', 'dict')]
+08:59:34 release llm CONFIRMED f5469c015197 0
+08:59:34 design llm 7 7
+08:59:34 REQ-V1-001 本地账户与四角色权限 5
+08:59:34 REQ-V1-002 实验室与开放信息维护 5
+08:59:34 REQ-V1-003 服务端空闲时段日历 4
+08:59:34 REQ-V1-004 学生本人预约申请 6
+08:59:34 REQ-V1-005 学生本人取消预约 4
+08:59:34 REQ-V1-006 教师统一审批与历史追溯 6
+08:59:34 REQ-V1-007 异常处理、并发与重启一致性 5
+08:59:34 ready True []
+08:59:35 plan TASK-RUN-A85BCB2F PLAN-labflow-web-v1-v2-v3-71d56eaa-v1.0 mock 23 full-web-project

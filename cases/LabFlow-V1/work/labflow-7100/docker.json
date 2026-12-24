@@ -1,0 +1,155 @@
+{
+  "id": "cc6999ca87a746bd8ad65a866e0f5772",
+  "status": "PASSED",
+  "image": "sha256:e484a11851bc58292c6755ef9eb188c1a21601083ad015b13b279105ff4c7d65",
+  "events": [
+    {
+      "stage": "begin"
+    },
+    {
+      "stage": "discovery"
+    },
+    {
+      "stage": "container"
+    },
+    {
+      "stage": "sandbox",
+      "code": 0,
+      "elapsed": 0.28473782539367676
+    },
+    {
+      "stage": "upload",
+      "code": 0,
+      "elapsed": 0.13324260711669922
+    },
+    {
+      "stage": "install",
+      "code": 0,
+      "elapsed": 1.426786184310913
+    },
+    {
+      "stage": "build",
+      "code": 0,
+      "elapsed": 0.2988550662994385
+    },
+    {
+      "stage": "start",
+      "code": 0,
+      "elapsed": 0.15183377265930176
+    },
+    {
+      "stage": "health",
+      "code": 0,
+      "elapsed": 0.36534905433654785
+    },
+    {
+      "stage": "test",
+      "code": 0,
+      "elapsed": 4.388402223587036
+    },
+    {
+      "stage": "service_exit",
+      "code": 0,
+      "elapsed": 0.13851332664489746
+    },
+    {
+      "stage": "service_log",
+      "code": 0,
+      "elapsed": 0.14421820640563965
+    },
+    {
+      "stage": "integrity",
+      "code": 0,
+      "elapsed": 0.13536357879638672
+    },
+    {
+      "stage": "cleanup",
+      "code": 0
+    },
+    {
+      "stage": "container",
+      "gate": "B06"
+    },
+    {
+      "stage": "sandbox",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 0.17619800567626953
+    },
+    {
+      "stage": "upload",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 0.1315453052520752
+    },
+    {
+      "stage": "install",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 1.5827972888946533
+    },
+    {
+      "stage": "build",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 0.29129481315612793
+    },
+    {
+      "stage": "start",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 0.12250828742980957
+    },
+    {
+      "stage": "health",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 0.3286550045013428
+    },
+    {
+      "stage": "regression",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 4.653799533843994
+    },
+    {
+      "stage": "accept",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 0.3250710964202881
+    },
+    {
+      "stage": "service_exit",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 0.13021039962768555
+    },
+    {
+      "stage": "service_log",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 0.1351940631866455
+    },
+    {
+      "stage": "integrity",
+      "gate": "B06",
+      "code": 0,
+      "elapsed": 0.12610316276550293
+    },
+    {
+      "stage": "cleanup",
+      "gate": "B06",
+      "code": 0
+    },
+    {
+      "stage": "verdict",
+      "passed": true
+    },
+    {
+      "stage": "publish"
+    },
+    {
+      "stage": "PASSED"
+    }
+  ]
+}

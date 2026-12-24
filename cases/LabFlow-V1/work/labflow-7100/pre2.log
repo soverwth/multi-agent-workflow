@@ -1,0 +1,17 @@
+10:26:40 regression 0 tenance) ... ok
+test_03_calendar (__main__.Web.test_03_calendar) ... ok
+test_04_create (__main__.Web.test_04_create) ... ok
+test_05_cancel (__main__.Web.test_05_cancel) ... ok
+test_06_decisions (__main__.Web.test_06_decisions) ... ok
+test_07_consistency (__main__.Web.test_07_consistency) ... ok
+test_08_frontend (__main__.Web.test_08_frontend) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 4.301s
+
+OK
+
+10:26:41 accept 0 {"status": "ok", "service": "LabFlow"}
+
+10:26:41 verdict None True
+10:26:41 preflight passed

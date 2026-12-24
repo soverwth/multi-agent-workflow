@@ -1,0 +1,5 @@
+{"id": 1, "username": "student1", "name": "林言", "role": "student", "enabled": 1}
+{"id": 2, "username": "student2", "name": "江宁", "role": "student", "enabled": 1}
+{"id": 3, "username": "teacher", "name": "周老师", "role": "teacher", "enabled": 1}
+{"id": 4, "username": "lab", "name": "方管理员", "role": "lab", "enabled": 1}
+{"id": 5, "username": "admin", "name": "陈管理员", "role": "admin", "enabled": 1}

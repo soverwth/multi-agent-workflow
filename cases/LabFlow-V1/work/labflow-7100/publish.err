@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "D:\School\multi-agent-workflow\work\labflow-7100\lab_operator.py", line 74, in <module>
+    assert svc.deliverables_root==root
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError

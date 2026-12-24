@@ -1,0 +1,13 @@
+test_01_roles_sessions (__main__.Web.test_01_roles_sessions) ... ok
+test_02_maintenance (__main__.Web.test_02_maintenance) ... ok
+test_03_calendar (__main__.Web.test_03_calendar) ... ok
+test_04_create (__main__.Web.test_04_create) ... ok
+test_05_cancel (__main__.Web.test_05_cancel) ... ok
+test_06_decisions (__main__.Web.test_06_decisions) ... ok
+test_07_consistency (__main__.Web.test_07_consistency) ... ok
+test_08_frontend (__main__.Web.test_08_frontend) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 4.034s
+
+OK

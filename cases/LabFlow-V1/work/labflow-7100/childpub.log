@@ -1,0 +1,4 @@
+10:31:41 operator True
+10:32:05 SUCCEEDED 23 None None {'decision': 'ACCEPT', 'findings': [{'code': 'EVIDENCE_VERIFIED', 'severity': 'minor', 'message': '证据签名与上下文校验通过', 'ref': 'T23'}], 'defects': []}
+10:32:05 job 62edc170d02544fe8a1ce42149ddf3c9 PASSED
+{'missing': [], 'invalid': [], 'unverified': [], 'signed': 1, 'failed': [], 'pending': ['REQ-V1-001', 'REQ-V1-002', 'REQ-V1-003', 'REQ-V1-004', 'REQ-V1-005', 'REQ-V1-006', 'REQ-V1-007']}

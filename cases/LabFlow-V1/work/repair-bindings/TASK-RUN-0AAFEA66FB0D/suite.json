@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {
+      "test_id": "TC-DELIVERY-01",
+      "command": [
+        "python",
+        "-c",
+        "from pathlib import Path\nimport ast\nfor p in ['backend/app.py','backend/availability.py','backend/test_api.py']:\n ast.parse(Path(p).read_text('utf-8-sig'))\nfor p in ['README.md','frontend/index.html','frontend/ui.js','frontend/ui.css']:\n assert Path(p).stat().st_size>120\nassert 'backend/app.py' in Path('README.md').read_text('utf-8-sig')\nprint('LabFlow delivery and startup instructions verified')\n"
+      ],
+      "timeout_seconds": 90
+    },
+    {
+      "test_id": "TC-FULL-STACK-01",
+      "command": [
+        "python",
+        "-B",
+        "backend/test_api.py"
+      ],
+      "timeout_seconds": 90
+    },
+    {
+      "test_id": "TC-WEB-PREVIEW-01",
+      "command": [
+        "python",
+        "-B",
+        "backend/test_api.py",
+        "Web.test_08_frontend"
+      ],
+      "timeout_seconds": 90
+    }
+  ]
+}

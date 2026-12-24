@@ -1,0 +1,58 @@
+{
+  "project": "D:\\School\\multi-agent-workflow\\work\\deliverables\\TASK-RUN-1B702DDF",
+  "plan_version": "PLAN-labflow-web-v1-v2-v3-71d56eaa-v1.0",
+  "image": "sha256:e484a11851bc58292c6755ef9eb188c1a21601083ad015b13b279105ff4c7d65",
+  "editable": [
+    "backend/app.py"
+  ],
+  "delivery_files": [
+    "README.md",
+    "backend/app.py",
+    "backend/availability.py",
+    "backend/test_api.py",
+    "frontend/index.html",
+    "frontend/ui.css",
+    "frontend/ui.js"
+  ],
+  "require_signed_evidence": true,
+  "case_ids": {
+    "TC-DELIVERY-01": "test",
+    "TC-FULL-STACK-01": "test",
+    "TC-WEB-PREVIEW-01": "test"
+  },
+  "install": [
+    "python",
+    "-m",
+    "pip",
+    "check"
+  ],
+  "build": [
+    "python",
+    "-m",
+    "compileall",
+    "-q",
+    "backend"
+  ],
+  "start": [
+    "python",
+    "-B",
+    "-c",
+    "import os,runpy,sys,secrets;os.environ['LABFLOW_DEMO_CODE']=secrets.token_hex(12);sys.path.insert(0,'backend');sys.argv=['backend/app.py','--port','8090','--db','/tmp/lab.db'];runpy.run_path('backend/app.py',run_name='__main__')"
+  ],
+  "test": [
+    "python",
+    "-B",
+    "backend/test_api.py"
+  ],
+  "health": [
+    "python",
+    "-c",
+    "import urllib.request as u;print(u.urlopen('http://127.0.0.1:8090/api/health').read().decode())"
+  ],
+  "accept": [
+    "python",
+    "-c",
+    "import urllib.request as u;print(u.urlopen('http://127.0.0.1:8090/api/health').read().decode())"
+  ],
+  "expected": "{\"status\": \"ok\", \"service\": \"LabFlow\"}"
+}

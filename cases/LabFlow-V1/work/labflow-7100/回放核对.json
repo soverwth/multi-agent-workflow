@@ -1,0 +1,32 @@
+{
+  "run_id": "TASK-RUN-1B702DDF",
+  "consistent": true,
+  "mismatches": [],
+  "event_count": 212,
+  "last_sequence": 212,
+  "replayed_states": {
+    "T01": "SUCCEEDED",
+    "T02": "SUCCEEDED",
+    "T03": "SUCCEEDED",
+    "T04": "SUCCEEDED",
+    "T05": "SUCCEEDED",
+    "T06": "SUCCEEDED",
+    "T07": "SUCCEEDED",
+    "T08": "SUCCEEDED",
+    "T09": "SUCCEEDED",
+    "T10": "SUCCEEDED",
+    "T11": "SUCCEEDED",
+    "T12": "SUCCEEDED",
+    "T13": "SUCCEEDED",
+    "T14": "SUCCEEDED",
+    "T15": "SUCCEEDED",
+    "T16": "SUCCEEDED",
+    "T17": "SUCCEEDED",
+    "T18": "SUCCEEDED",
+    "T19": "SUCCEEDED",
+    "T20": "SUCCEEDED",
+    "T21": "SUCCEEDED",
+    "T22": "SUCCEEDED",
+    "T23": "SUCCEEDED"
+  }
+}

@@ -1,0 +1,4 @@
+pending {'missing': [], 'invalid': [], 'unverified': [], 'signed': 1, 'failed': [], 'pending': ['REQ-V1-001', 'REQ-V1-002', 'REQ-V1-003', 'REQ-V1-004', 'REQ-V1-005', 'REQ-V1-006', 'REQ-V1-007']} 30
+verified 7 32404e614725cf4fdc7793a3d432256129acae9c915d24e6d5e820f8fb12037c
+export verified 176
+supplement 89

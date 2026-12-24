@@ -1,0 +1,5 @@
+{"id": 1, "name": "A301 · 嵌入式系统", "opens": "08:00", "closes": "21:00", "capacity": 10, "enabled": 1}
+{"id": 2, "name": "B205 · 机器视觉", "opens": "09:00", "closes": "18:00", "capacity": 18, "enabled": 1}
+{"id": 3, "name": "C108 · 智能制造", "opens": "08:30", "closes": "20:00", "capacity": 24, "enabled": 1}
+{"id": 4, "name": "C111", "opens": "08:00", "closes": "20:00", "capacity": 10, "enabled": 1}
+{"id": 5, "name": "C1111", "opens": "08:00", "closes": "20:00", "capacity": 10, "enabled": 1}

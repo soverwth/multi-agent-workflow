@@ -1,0 +1,16 @@
+PASS student1 登录 预约日历
+PASS 创建待审批申请
+PASS teacher 登录 审批中心
+PASS 教师批准
+PASS 审批历史记录显示教师和决定
+PASS student1 登录 预约日历
+PASS 学生看到占用时段
+PASS 服务重启后占用保留
+PASS 学生取消成功
+PASS 重新查询日历释放时段
+PASS lab 登录 实验室管理
+PASS 维护配置后重新加载
+PASS admin 登录 账户管理
+PASS 新建账号后列表刷新
+PASS 手机宽度无横向溢出
+PASS 修改静态前端后普通刷新生效

@@ -1,0 +1,143 @@
+{
+  "run_id": "TASK-RUN-0AAFEA66FB0D",
+  "consistent": false,
+  "mismatches": [
+    {
+      "task_id": "T01",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T02",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T03",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T04",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T05",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T06",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T07",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T08",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T09",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T10",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T11",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T12",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T13",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T14",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T15",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T16",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T17",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T18",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T19",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T20",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T21",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    },
+    {
+      "task_id": "T22",
+      "snapshot": "SUCCEEDED",
+      "replayed": "PENDING"
+    }
+  ],
+  "event_count": 16,
+  "last_sequence": 16,
+  "replayed_states": {
+    "T01": "PENDING",
+    "T02": "PENDING",
+    "T03": "PENDING",
+    "T04": "PENDING",
+    "T05": "PENDING",
+    "T06": "PENDING",
+    "T07": "PENDING",
+    "T08": "PENDING",
+    "T09": "PENDING",
+    "T10": "PENDING",
+    "T11": "PENDING",
+    "T12": "PENDING",
+    "T13": "PENDING",
+    "T14": "PENDING",
+    "T15": "PENDING",
+    "T16": "PENDING",
+    "T17": "PENDING",
+    "T18": "PENDING",
+    "T19": "PENDING",
+    "T20": "PENDING",
+    "T21": "PENDING",
+    "T22": "PENDING",
+    "T23": "SUCCEEDED"
+  }
+}

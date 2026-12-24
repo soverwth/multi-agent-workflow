@@ -1,0 +1,9 @@
+test_09_ownership (__main__.Extra.test_09_ownership) ... ok
+test_10_old_and_pending (__main__.Extra.test_10_old_and_pending) ... ok
+test_11_overlap_conflict (__main__.Extra.test_11_overlap_conflict) ... ok
+test_12_parallel (__main__.Extra.test_12_parallel) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 5.870s
+
+OK

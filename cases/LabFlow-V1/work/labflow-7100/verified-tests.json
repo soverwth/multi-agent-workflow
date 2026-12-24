@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "context": {
+    "run_id": "TASK-RUN-1B702DDF",
+    "plan_version": "PLAN-labflow-web-v1-v2-v3-71d56eaa-v1.0",
+    "input_snapshot": "48e3efa08c9ed1938d6bc3d0205b3ca81a1b13df99c7be4f8910599b21375a73",
+    "task_id": "T23",
+    "attempt_id": 3,
+    "candidate_commit": "4cfd9271aa3d01336c80287a0a32afc275cb02a0"
+  },
+  "started_at": "2026-12-24T02:27:32.324380+00:00",
+  "finished_at": "2026-12-24T02:27:38.616632+00:00",
+  "cases": [
+    {
+      "test_id": "TC-DELIVERY-01",
+      "status": "PASS",
+      "exit_code": 0,
+      "duration_seconds": 0.4839999999385327,
+      "log_path": ".b06-evidence/d77022be69644188be1c259a04b1c637/case-0.log",
+      "log_sha256": "721ab0a0ad4eb70be5dff0cf7b1fcd87d77b96994b04059623ac85a59a5cec1b"
+    },
+    {
+      "test_id": "TC-FULL-STACK-01",
+      "status": "PASS",
+      "exit_code": 0,
+      "duration_seconds": 4.75,
+      "log_path": ".b06-evidence/d77022be69644188be1c259a04b1c637/case-1.log",
+      "log_sha256": "8e438f6ef6e9339f38c04d4539e9497039b687d76318ce7c548f71340ebd0189"
+    },
+    {
+      "test_id": "TC-WEB-PREVIEW-01",
+      "status": "PASS",
+      "exit_code": 0,
+      "duration_seconds": 1.0,
+      "log_path": ".b06-evidence/d77022be69644188be1c259a04b1c637/case-2.log",
+      "log_sha256": "c707dbe69eca4328380faf827a07a0b8cb9b9ff8beb081428362dac3f1728ff9"
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "README.md",
+      "sha256": "54d8beb4b1a20d75527734b70f33e48f3908d0d3cd6b12f2508dc64c06c89afa"
+    },
+    {
+      "path": "backend/app.py",
+      "sha256": "75015e7b3ce96f7c2bf95502c47c3b164471f64740a41622f90ab2811ca4f16d"
+    },
+    {
+      "path": "backend/availability.py",
+      "sha256": "554ef28ce3f8e1e404f7e30a80dab1fd5bd1a40fa1c678ee8b2716f3a06f3093"
+    },
+    {
+      "path": "backend/test_api.py",
+      "sha256": "bb76bd0eaa2a75e6435edcf690d731008cef5c2099d21658d3a458505956e8b2"
+    },
+    {
+      "path": "frontend/index.html",
+      "sha256": "325772d16f1b49ad94d36489eb2ef17c8713bc435f532e18e5e889242a84558e"
+    },
+    {
+      "path": "frontend/ui.css",
+      "sha256": "40f1d25fb3fc2db0c1e81204dc95b00b0283a51a78b539c2adff036a015f9c84"
+    },
+    {
+      "path": "frontend/ui.js",
+      "sha256": "1ffc0bba857bd42a008d91db59bde942cee21eaf440e2244ca884726ba0211a4"
+    }
+  ]
+}

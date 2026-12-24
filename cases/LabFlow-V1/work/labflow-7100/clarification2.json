@@ -1,0 +1,24 @@
+{
+  "note": "V1 按整间独占，每次申请填写使用人数（正整数，默认 1，不能超过容量），容量是每笔预约参与人数上限，不是并发名额。缩容若使未来 approved 预约人数超限则拒绝；pending 只在审批时重查。时间采用本地同日分钟精度左闭右开区间，相邻不冲突。同一学生、同一实验室、时段有重叠的 pending 或 approved 即视为重复，不因人数或理由变化而重复创建；取消或驳回后可重新申请。不同学生可同时待审但不能重叠获批。所有未明确的细节沿用上述一致性原则，选最小可执行默认值。",
+  "result": {
+    "queued": true,
+    "message_id": "MSG-E1365F2EECAB",
+    "pending_count": 1,
+    "message": {
+      "message_id": "MSG-E1365F2EECAB",
+      "run_id": "RUN-6C293CAD0E",
+      "stage": "EVALUATE",
+      "role": "user",
+      "kind": "user",
+      "action": null,
+      "target_role": null,
+      "opponent_role": null,
+      "ref_id": null,
+      "group_id": null,
+      "content": "V1 按整间独占，每次申请填写使用人数（正整数，默认 1，不能超过容量），容量是每笔预约参与人数上限，不是并发名额。缩容若使未来 approved 预约人数超限则拒绝；pending 只在审批时重查。时间采用本地同日分钟精度左闭右开区间，相邻不冲突。同一学生、同一实验室、时段有重叠的 pending 或 approved 即视为重复，不因人数或理由变化而重复创建；取消或驳回后可重新申请。不同学生可同时待审但不能重叠获批。所有未明确的细节沿用上述一致性原则，选最小可执行默认值。",
+      "created_at": "2026-12-24T00:50:57.315Z",
+      "consumed_at": null,
+      "applied_to": null
+    }
+  }
+}

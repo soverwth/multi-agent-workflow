@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LabFlow 账户、会话与角色权限</title>
+  <style>
+    :root { color-scheme: light; --ink:#172033; --muted:#667085; --line:#d9e0ea; --brand:#2457d6; --bg:#f4f7fb; --danger:#b42318; --ok:#067647; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+    header { background:#12254d; color:white; padding:24px max(20px,calc((100% - 1180px)/2)); }
+    header h1 { margin:0 0 6px; font-size:25px; }
+    header p { margin:0; color:#cfdbf5; }
+    main { max-width:1180px; margin:24px auto; padding:0 20px 48px; }
+    section { background:white; border:1px solid var(--line); border-radius:12px; padding:20px; margin:16px 0; box-shadow:0 2px 8px #182b4d0a; }
+    h2 { margin:0 0 14px; font-size:19px; } h3 { margin:18px 0 10px; font-size:16px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; align-items:end; }
+    label { display:grid; gap:6px; font-size:13px; color:var(--muted); }
+    input,select,textarea,button { font:inherit; }
+    input,select,textarea { width:100%; padding:9px 10px; border:1px solid #b8c3d3; border-radius:7px; background:white; color:var(--ink); }
+    textarea { min-height:70px; resize:vertical; }
+    .check { display:flex; align-items:center; gap:8px; min-height:39px; color:var(--ink); }
+    .check input { width:auto; }
+    button { border:0; border-radius:7px; background:var(--brand); color:white; padding:9px 15px; cursor:pointer; }
+    button:hover { filter:brightness(.94); } button.secondary { background:#526077; } button.danger { background:var(--danger); }
+    button.small { padding:6px 10px; font-size:13px; }
+    .hint { color:var(--muted); font-size:13px; line-height:1.7; }
+    .credentials { display:flex; flex-wrap:wrap; gap:8px 18px; padding:10px 12px; background:#f5f8ff; border-radius:8px; }
+    #session-bar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; background:#eaf1ff; }
+    #session-bar strong { margin-right:6px; }
+    .badge { display:inline-block; border-radius:999px; padding:3px 9px; background:#e7edf8; font-size:12px; }
+    .enabled { color:var(--ok); } .disabled { color:var(--danger); }
+    .table-wrap { overflow-x:auto; }
+    table { border-collapse:collapse; width:100%; font-size:14px; }
+    th,td { text-align:left; border-bottom:1px solid var(--line); padding:10px 8px; vertical-align:middle; }
+    th { background:#f8fafc; white-space:nowrap; }
+    td select { min-width:125px; }
+    .empty { color:var(--muted); padding:16px 4px; }
+    #result { border-left:4px solid var(--brand); }
+    #result.error { border-left-color:var(--danger); }
+    #api-status { font-weight:700; }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#101828; color:#e4e7ec; border-radius:8px; padding:13px; margin:10px 0 0; font-size:13px; }
+    code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; }
+    [hidden] { display:none !important; }
+    footer { color:var(--muted); font-size:12px; line-height:1.6; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>LabFlow 实验室预约工作台</h1>
+  <p>DS-REQ-V1-001 · 本地账户、真实持久化、会话失效与服务端角色鉴权参考实现</p>
+</header>
+<main>
+  <section id="login-panel">
+    <h2>本地账户登录</h2>
+    <div class="credentials hint">
+      <span>系统管理员：<code>sysadmin / Admin123!</code></span>
+      <span>学生：<code>student / Study123!</code></span>
+      <span>教师：<code>teacher / Teach123!</code></span>
+      <span>实验室管理员：<code>labadmin / Lab12345!</code></span>
+    </div>
+    <form id="login-form" class="grid" autocomplete="off">
+      <label>用户名<input id="login-username" name="username" required autocomplete="username"></label>
+      <label>密码<input id="login-password" name="password" type="password" required autocomplete="current-password"></label>
+      <button id="login-btn" type="submit">登录并建立会话</button>
+    </form>
+  </section>
+
+  <section id="session-bar" hidden>
+    <span>当前用户 <strong id="current-user"></strong></span>
+    <span>当前角色 <span id="current-role" class="badge"></span></span>
+    <span id="current-session" class="hint"></span>
+    <button id="logout-btn" class="secondary" type="button">退出并注销当前会话</button>
+  </section>
+
+  <section id="result" aria-live="polite">
+    <span id="api-status">等待操作</span>
+    <span id="api-message" class="hint"></span>
+    <pre id="result-body">{}</pre>
+  </section>
+
+  <div id="workbench" hidden>
+    <section id="me-panel">
+      <h2>本人工作台</h2>
+      <p id="me-summary" class="hint"></p>
+      <button id="refresh-btn" class="secondary" type="button">刷新授权数据</button>
+    </section>
+
+    <section id="account-panel" class="role-panel" hidden>
+      <h2>系统管理员 · 账户管理</h2>
+      <form id="account-form" class="grid">
+        <label>唯一用户名<input id="account-username" required pattern="[A-Za-z0-9_]{3,24}" placeholder="3–24 位字母、数字或下划线"></label>
+        <label>初始密码<input id="account-password" type="password" required minlength="6" maxlength="72"></label>
+        <label>账户角色<select id="account-role"><option value="student">学生</option><option value="teacher">教师</option><option value="lab_admin">实验室管理员</option><option value="sys_admin">系统管理员</option></select></label>
+        <label class="check"><input id="account-enabled" type="checkbox" checked>启用账户</label>
+        <button id="account-submit" type="submit">校验并创建账户</button>
+      </form>
+      <h3>账户列表与即时权限变更</h3>
+      <div class="table-wrap"><table><thead><tr><th>用户名</th><th>当前角色</th><th>状态</th><th>新角色</th><th>启用</th><th>操作</th></tr></thead><tbody id="account-list"></tbody></table></div>
+      <p class="hint">保存停用或角色变更后，服务端会立即删除该账户的全部旧会话；历史预约的 ownerId 与审批的 approverId 不会被改写。</p>
+    </section>
+
+    <section id="reservation-panel" class="role-panel" hidden>
+      <h2>学生 · 本人预约</h2>
+      <form id="reservation-form" class="grid">
+        <label>实验室<select id="reservation-lab" required></select></label>
+        <label>开始时间<input id="reservation-start" type="datetime-local" required></label>
+        <label>结束时间<input id="reservation-end" type="datetime-local" required></label>
+        <label>用途<input id="reservation-purpose" required maxlength="200" placeholder="实验用途"></label>
+        <button id="reservation-submit" type="submit">提交本人预约</button>
+      </form>
+      <h3>我的预约记录</h3>
+      <div class="table-wrap"><table><thead><tr><th>实验室</th><th>时间</th><th>用途</th><th>状态</th><th>审批人</th><th>操作</th></tr></thead><tbody id="reservation-list"></tbody></table></div>
+    </section>
+
+    <section id="approval-panel" class="role-panel" hidden>
+      <h2>教师 · 预约审批</h2>
+      <div class="table-wrap"><table><thead><tr><th>预约学生</th><th>实验室</th><th>时间</th><th>用途</th><th>状态</th><th>操作</th></tr></thead><tbody id="approval-list"></tbody></table></div>
+    </section>
+
+    <section id="lab-panel" class="role-panel" hidden>
+      <h2>实验室管理员 · 实验室维护</h2>
+      <form id="lab-form" class="grid">
+        <label>实验室名称<input id="lab-name" required maxlength="60"></label>
+        <label>位置<input id="lab-location" required maxlength="100"></label>
+        <label class="check"><input id="lab-enabled" type="checkbox" checked>开放预约</label>
+        <button id="lab-submit" type="submit">新增实验室</button>
+      </form>
+      <div class="table-wrap"><table><thead><tr><th>名称</th><th>位置</th><th>状态</th><th>操作</th></tr></thead><tbody id="lab-list"></tbody></table></div>
+    </section>
+  </div>
+
+  <section>
+    <h2>接口行为说明</h2>
+    <p class="hint">所有业务入口都先检查会话，再按会话建立时的当前角色和资源归属鉴权。未认证为 401，已认证但越权为 403，重复用户名为 409，非法参数为 400。失败分支在任何业务写入之前返回。</p>
+    <p class="hint">可在浏览器控制台使用 <code>labFlowServer.login(username, password)</code> 和 <code>labFlowServer.request(token, action, payload)</code> 重放令牌并观察真实响应。<code>labFlowServer.snapshot()</code> 可检查持久化状态。此单文件实现用于本地验收，密码散列方案不作为生产环境安全方案。</p>
+  </section>
+  <footer>数据保存在当前浏览器的 localStorage；当前标签页登录令牌保存在 sessionStorage。清除站点数据可恢复初始演示数据。</footer>
+</main>
+<script>
+(() => {
+  "use strict";
+  const STORAGE_KEY = "labflow-ds-req-v1-001-state-v1";
+  const TOKEN_KEY = "labflow-ds-req-v1-001-current-token";
+  const ROLES = ["student", "teacher", "lab_admin", "sys_admin"];
+  const ROLE_NAMES = { student:"学生", teacher:"教师", lab_admin:"实验室管理员", sys_admin:"系统管理员" };
+  const STATUS_NAMES = { pending:"待审批", approved:"已批准", rejected:"已拒绝", cancelled:"已取消" };
+  const clone = (value) => JSON.parse(JSON.stringify(value));
+  const id = () => (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const now = () => new Date().toISOString();
+
+  function hashPassword(password, salt) {
+    let hash = 2166136261;
+    const source = `${salt}:${password}:labflow-local-reference`;
+    for (let round = 0; round < 1200; round += 1) {
+      for (let index = 0; index < source.length; index += 1) {
+        hash ^= source.charCodeAt(index) + round;
+        hash = Math.imul(hash, 16777619);
+      }
+    }
+    return (hash >>> 0).toString(16).padStart(8, "0");
+  }
+
+  function seedUser(username, password, role) {
+    const salt = id();
+    return { id:id(), username, usernameKey:username.toLowerCase(), role, enabled:true, salt, passwordHash:hashPassword(password, salt), createdAt:now(), updatedAt:now() };
+  }
+
+  function seedState() {
+    return {
+      version:1,
+      users:[
+        seedUser("sysadmin", "Admin123!", "sys_admin"),
+        seedUser("student", "Study123!", "student"),
+        seedUser("teacher", "Teach123!", "teacher"),
+        seedUser("labadmin", "Lab12345!", "lab_admin")
+      ],
+      labs:[{ id:id(), name:"基础物理实验室", location:"A 栋 201", enabled:true, createdAt:now() }],
+      reservations:[],
+      sessions:[]
+    };
+  }
+
+  function load() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY));
+      if (parsed && parsed.version === 1 && ["users","labs","reservations","sessions"].every((key) => Array.isArray(parsed[key]))) return parsed;
+    } catch (error) {
+      console.warn("本地数据无法读取，将使用初始数据", error);
+    }
+    return seedState();
+  }
+
+  let state = load();
+  let currentToken = sessionStorage.getItem(TOKEN_KEY) || null;
+
+  function save() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  }
+  save();
+
+  const publicUser = (user) => ({ id:user.id, username:user.username, role:user.role, enabled:user.enabled, createdAt:user.createdAt, updatedAt:user.updatedAt });
+  const response = (status, message, data) => ({ status, message, data:data === undefined ? null : data });
+  const deny = (status, message) => response(status, message, null);
+  const findSession = (token) => token ? state.sessions.find((item) => item.token === token) : null;
+
+  function login(username, password) {
+    const key = String(username || "").trim().toLowerCase();
+    const user = state.users.find((item) => item.usernameKey === key);
+    if (!user || hashPassword(String(password || ""), user.salt) !== user.passwordHash) return deny(401, "用户名或密码错误");
+    if (!user.enabled) return deny(403, "账户已停用，不能登录");
+    const session = { token:id() + id(), userId:user.id, role:user.role, createdAt:now() };
+    state.sessions.push(session);
+    save();
+    return response(200, "登录成功，会话已建立", { token:session.token, user:publicUser(user), session:{ createdAt:session.createdAt, role:session.role } });
+  }
+
+  function revokeUserSessions(userId) {
+    state.sessions = state.sessions.filter((item) => item.userId !== userId);
+  }
+
+  function validAccountInput(payload, creating) {
+    if (creating) {
+      const username = String(payload.username || "").trim();
+      if (!/^[A-Za-z0-9_]{3,24}$/.test(username)) return { error:deny(400, "用户名须为 3–24 位字母、数字或下划线") };
+      if (typeof payload.password !== "string" || payload.password.length < 6 || payload.password.length > 72) return { error:deny(400, "密码长度须为 6–72 个字符") };
+      if (typeof payload.enabled !== "boolean") return { error:deny(400, "启用状态必须为布尔值") };
+      if (!ROLES.includes(payload.role)) return { error:deny(400, "非法账户角色") };
+      return { username };
+    }
+    return {};
+  }
+
+  function createAccount(session, payload) {
+    const checked = validAccountInput(payload, true);
+    if (checked.error) return checked.error;
+    const usernameKey = checked.username.toLowerCase();
+    if (state.users.some((item) => item.usernameKey === usernameKey)) return deny(409, "用户名已存在");
+    const salt = id();
+    const user = { id:id(), username:checked.username, usernameKey, role:payload.role, enabled:payload.enabled, salt, passwordHash:hashPassword(payload.password, salt), createdAt:now(), updatedAt:now() };
+    state.users.push(user);
+    save();
+    return response(201, "账户已创建并持久化", publicUser(user));
+  }
+
+  function updateAccount(session, payload) {
+    const target = state.users.find((item) => item.id === payload.id);
+    if (!target) return deny(404, "账户不存在");
+    const nextRole = payload.role === undefined ? target.role : payload.role;
+    const nextEnabled = payload.enabled === undefined ? target.enabled : payload.enabled;
+    if (!ROLES.includes(nextRole)) return deny(400, "非法账户角色");
+    if (typeof nextEnabled !== "boolean") return deny(400, "启用状态必须为布尔值");
+    if (payload.password !== undefined && (typeof payload.password !== "string" || payload.password.length < 6 || payload.password.length > 72)) return deny(400, "密码长度须为 6–72 个字符");
+    const mustRevoke = target.role !== nextRole || (target.enabled && !nextEnabled);
+    target.role = nextRole;
+    target.enabled = nextEnabled;
+    target.updatedAt = now();
+    if (payload.password !== undefined) {
+      target.salt = id();
+      target.passwordHash = hashPassword(payload.password, target.salt);
+    }
+    if (mustRevoke) revokeUserSessions(target.id);
+    save();
+    return response(200, mustRevoke ? "账户已更新，全部旧会话已撤销" : "账户已更新", publicUser(target));
+  }
+
+  function createReservation(session, payload) {
+    if (payload.ownerId !== undefined && payload.ownerId !== session.userId) return deny(403, "不能代替他人提交预约");
+    const lab = state.labs.find((item) => item.id === payload.labId && item.enabled);
+    if (!lab) return deny(400, "实验室不存在或未开放");
+    const startMs = Date.parse(payload.startAt);
+    const endMs = Date.parse(payload.endAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return deny(400, "预约时间非法");
+    const purpose = String(payload.purpose || "").trim();
+    if (!purpose || purpose.length > 200) return deny(400, "预约用途须为 1–200 个字符");
+    const reservation = { id:id(), ownerId:session.userId, labId:lab.id, startAt:new Date(startMs).toISOString(), endAt:new Date(endMs).toISOString(), purpose, status:"pending", approverId:null, createdAt:now(), updatedAt:now() };
+    state.reservations.push(reservation);
+    save();
+    return response(201, "本人预约已提交", reservation);
+  }
+
+  function cancelReservation(session, payload) {
+    const reservation = state.reservations.find((item) => item.id === payload.id);
+    if (!reservation) return deny(404, "预约不存在");
+    if (reservation.ownerId !== session.userId) return deny(403, "只能取消本人预约");
+    if (!['pending','approved'].includes(reservation.status)) return deny(409, "当前状态不能取消");
+    reservation.status = "cancelled";
+    reservation.updatedAt = now();
+    reservation.cancelledAt = now();
+    save();
+    return response(200, "本人预约已取消", reservation);
+  }
+
+  function decideReservation(session, payload) {
+    const reservation = state.reservations.find((item) => item.id === payload.id);
+    if (!reservation) return deny(404, "预约不存在");
+    if (!['approved','rejected'].includes(payload.decision)) return deny(400, "审批决定必须为 approved 或 rejected");
+    if (reservation.status !== "pending") return deny(409, "仅待审批预约可以审批");
+    reservation.status = payload.decision;
+    reservation.approverId = session.userId;
+    reservation.decidedAt = now();
+    reservation.updatedAt = now();
+    save();
+    return response(200, "审批结果已保存，归属保持不变", reservation);
+  }
+
+  function createLab(session, payload) {
+    const name = String(payload.name || "").trim();
+    const location = String(payload.location || "").trim();
+    if (!name || name.length > 60 || !location || location.length > 100) return deny(400, "实验室名称或位置非法");
+    if (typeof payload.enabled !== "boolean") return deny(400, "实验室状态必须为布尔值");
+    if (state.labs.some((item) => item.name.toLowerCase() === name.toLowerCase())) return deny(409, "实验室名称已存在");
+    const lab = { id:id(), name, location, enabled:payload.enabled, createdAt:now() };
+    state.labs.push(lab);
+    save();
+    return response(201, "实验室已保存", lab);
+  }
+
+  function updateLab(session, payload) {
+    const lab = state.labs.find((item) => item.id === payload.id);
+    if (!lab) return deny(404, "实验室不存在");
+    if (typeof payload.enabled !== "boolean") return deny(400, "实验室状态必须为布尔值");
+    lab.enabled = payload.enabled;
+    lab.updatedAt = now();
+    save();
+    return response(200, "实验室状态已更新", lab);
+  }
+
+  const permissions = {
+    "me":ROLES,
+    "labs.list":ROLES,
+    "logout":ROLES,
+    "account.list":["sys_admin"],
+    "account.create":["sys_admin"],
+    "account.update":["sys_admin"],
+    "lab.create":["lab_admin"],
+    "lab.update":["lab_admin"],
+    "reservation.create":["student"],
+    "reservation.list":["student","teacher"],
+    "reservation.cancel":["student"],
+    "reservation.decide":["teacher"]
+  };
+
+  function request(token, action, payload = {}) {
+    const session = findSession(token);
+    if (!session) return deny(401, "未登录或会话已失效");
+    const user = state.users.find((item) => item.id === session.userId);
+    if (!user || !user.enabled) return deny(401, "未登录或会话已失效");
+    const allowed = permissions[action];
+    if (!allowed) return deny(404, "未知接口");
+    if (!allowed.includes(session.role)) return deny(403, "当前角色无权执行此操作");
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return deny(400, "请求参数必须为对象");
+
+    switch (action) {
+      case "me": return response(200, "本人工作台", { user:publicUser(user), session:{ role:session.role, createdAt:session.createdAt } });
+      case "labs.list": return response(200, "实验室列表", clone(state.labs));
+      case "logout": {
+        state.sessions = state.sessions.filter((item) => item.token !== token);
+        save();
+        return response(200, "当前会话已注销", { loggedOut:true });
+      }
+      case "account.list": return response(200, "账户列表", state.users.map(publicUser));
+      case "account.create": return createAccount(session, payload);
+      case "account.update": return updateAccount(session, payload);
+      case "lab.create": return createLab(session, payload);
+      case "lab.update": return updateLab(session, payload);
+      case "reservation.create": return createReservation(session, payload);
+      case "reservation.list": {
+        const records = session.role === "student" ? state.reservations.filter((item) => item.ownerId === session.userId) : state.reservations;
+        return response(200, session.role === "student" ? "本人预约列表" : "审批预约列表", clone(records));
+      }
+      case "reservation.cancel": return cancelReservation(session, payload);
+      case "reservation.decide": return decideReservation(session, payload);
+      default: return deny(404, "未知接口");
+    }
+  }
+
+  const byId = (elementId) => document.getElementById(elementId);
+  const esc = (value) => String(value ?? "").replace(/[&<>'"]/g, (char) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "'":"&#39;", '"':"&quot;" }[char]));
+  const fmt = (value) => value ? new Date(value).toLocaleString() : "—";
+  const userName = (userId) => state.users.find((item) => item.id === userId)?.username || `历史账户 ${userId}`;
+  const labName = (labId) => state.labs.find((item) => item.id === labId)?.name || "历史实验室";
+
+  function showResult(result) {
+    byId("api-status").textContent = `HTTP ${result.status}`;
+    byId("api-status").style.color = result.status < 400 ? "var(--ok)" : "var(--danger)";
+    byId("api-message").textContent = ` ${result.message}`;
+    byId("result").classList.toggle("error", result.status >= 400);
+    byId("result-body").textContent = JSON.stringify(result.data, null, 2);
+  }
+
+  function perform(action, payload = {}) {
+    const result = request(currentToken, action, payload);
+    showResult(result);
+    if (result.status === 401) {
+      currentToken = null;
+      sessionStorage.removeItem(TOKEN_KEY);
+    }
+    render();
+    return result;
+  }
+
+  function roleOptions(selected) {
+    return ROLES.map((role) => `<option value="${role}" ${role === selected ? "selected" : ""}>${ROLE_NAMES[role]}</option>`).join("");
+  }
+
+  function renderAccounts() {
+    if (!findSession(currentToken) || findSession(currentToken).role !== "sys_admin") return;
+    const result = request(currentToken, "account.list");
+    byId("account-list").innerHTML = result.data.map((user) => `<tr><td><strong>${esc(user.username)}</strong></td><td>${ROLE_NAMES[user.role]}</td><td class="${user.enabled ? "enabled" : "disabled"}">${user.enabled ? "启用" : "停用"}</td><td><select aria-label="${esc(user.username)} 的新角色" data-role-for="${user.id}">${roleOptions(user.role)}</select></td><td><input type="checkbox" aria-label="启用 ${esc(user.username)}" data-enabled-for="${user.id}" ${user.enabled ? "checked" : ""}></td><td><button class="small" data-account-save="${user.id}" type="button">保存变更</button></td></tr>`).join("");
+  }
+
+  function renderLabs() {
+    const session = findSession(currentToken);
+    if (!session) return;
+    const labs = request(currentToken, "labs.list").data;
+    byId("reservation-lab").innerHTML = labs.filter((lab) => lab.enabled).map((lab) => `<option value="${lab.id}">${esc(lab.name)} · ${esc(lab.location)}</option>`).join("");
+    if (session.role === "lab_admin") {
+      byId("lab-list").innerHTML = labs.map((lab) => `<tr><td>${esc(lab.name)}</td><td>${esc(lab.location)}</td><td class="${lab.enabled ? "enabled" : "disabled"}">${lab.enabled ? "开放" : "关闭"}</td><td><button class="small secondary" data-lab-toggle="${lab.id}" data-next-enabled="${!lab.enabled}" type="button">${lab.enabled ? "关闭预约" : "开放预约"}</button></td></tr>`).join("");
+    }
+  }
+
+  function reservationRow(item, teacherView) {
+    const actions = teacherView
+      ? (item.status === "pending" ? `<button class="small" data-decision="approved" data-reservation="${item.id}" type="button">批准</button> <button class="small danger" data-decision="rejected" data-reservation="${item.id}" type="button">拒绝</button>` : "—")
+      : (['pending','approved'].includes(item.status) ? `<button class="small danger" data-cancel="${item.id}" type="button">取消本人预约</button>` : "—");
+    const identity = teacherView ? `<td>${esc(userName(item.ownerId))}</td>` : "";
+    const approver = teacherView ? "" : `<td>${item.approverId ? esc(userName(item.approverId)) : "—"}</td>`;
+    return `<tr>${identity}<td>${esc(labName(item.labId))}</td><td>${fmt(item.startAt)}<br>至 ${fmt(item.endAt)}</td><td>${esc(item.purpose)}</td><td>${STATUS_NAMES[item.status]}</td>${approver}<td>${actions}</td></tr>`;
+  }
+
+  function renderReservations() {
+    const session = findSession(currentToken);
+    if (!session || !["student","teacher"].includes(session.role)) return;
+    const records = request(currentToken, "reservation.list").data.sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+    const rows = records.map((item) => reservationRow(item, session.role === "teacher")).join("");
+    const target = session.role === "student" ? "reservation-list" : "approval-list";
+    byId(target).innerHTML = rows || `<tr><td colspan="6" class="empty">暂无预约记录</td></tr>`;
+  }
+
+  function render() {
+    let session = findSession(currentToken);
+    if (currentToken && !session) {
+      currentToken = null;
+      sessionStorage.removeItem(TOKEN_KEY);
+    }
+    const loggedIn = Boolean(session);
+    byId("login-panel").hidden = loggedIn;
+    byId("session-bar").hidden = !loggedIn;
+    byId("workbench").hidden = !loggedIn;
+    if (!loggedIn) return;
+    const user = state.users.find((item) => item.id === session.userId);
+    byId("current-user").textContent = user.username;
+    byId("current-role").textContent = ROLE_NAMES[session.role];
+    byId("current-session").textContent = `会话建立于 ${fmt(session.createdAt)}`;
+    byId("me-summary").textContent = `${user.username} 以${ROLE_NAMES[session.role]}身份访问本人工作台。接口只接受有效会话，且不会允许代替他人操作。`;
+    byId("account-panel").hidden = session.role !== "sys_admin";
+    byId("reservation-panel").hidden = session.role !== "student";
+    byId("approval-panel").hidden = session.role !== "teacher";
+    byId("lab-panel").hidden = session.role !== "lab_admin";
+    renderAccounts();
+    renderLabs();
+    renderReservations();
+  }
+
+  byId("login-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const result = login(byId("login-username").value, byId("login-password").value);
+    showResult(result);
+    if (result.status === 200) {
+      currentToken = result.data.token;
+      sessionStorage.setItem(TOKEN_KEY, currentToken);
+      byId("login-form").reset();
+    }
+    render();
+  });
+
+  byId("logout-btn").addEventListener("click", () => {
+    const result = perform("logout");
+    if (result.status === 200) {
+      currentToken = null;
+      sessionStorage.removeItem(TOKEN_KEY);
+      render();
+    }
+  });
+  byId("refresh-btn").addEventListener("click", () => perform("me"));
+
+  byId("account-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const result = perform("account.create", { username:byId("account-username").value, password:byId("account-password").value, role:byId("account-role").value, enabled:byId("account-enabled").checked });
+    if (result.status === 201) byId("account-form").reset();
+  });
+
+  byId("account-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-account-save]");
+    if (!button) return;
+    const userId = button.dataset.accountSave;
+    perform("account.update", { id:userId, role:document.querySelector(`[data-role-for="${userId}"]`).value, enabled:document.querySelector(`[data-enabled-for="${userId}"]`).checked });
+  });
+
+  byId("reservation-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const result = perform("reservation.create", { labId:byId("reservation-lab").value, startAt:new Date(byId("reservation-start").value).toISOString(), endAt:new Date(byId("reservation-end").value).toISOString(), purpose:byId("reservation-purpose").value });
+    if (result.status === 201) byId("reservation-form").reset();
+  });
+
+  byId("reservation-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-cancel]");
+    if (button) perform("reservation.cancel", { id:button.dataset.cancel });
+  });
+
+  byId("approval-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-decision]");
+    if (button) perform("reservation.decide", { id:button.dataset.reservation, decision:button.dataset.decision });
+  });
+
+  byId("lab-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const result = perform("lab.create", { name:byId("lab-name").value, location:byId("lab-location").value, enabled:byId("lab-enabled").checked });
+    if (result.status === 201) byId("lab-form").reset();
+  });
+
+  byId("lab-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-lab-toggle]");
+    if (button) perform("lab.update", { id:button.dataset.labToggle, enabled:button.dataset.nextEnabled === "true" });
+  });
+
+  globalThis.labFlowServer = Object.freeze({ login, request, snapshot:() => clone(state), revokeUserSessions:(userId) => { revokeUserSessions(userId); save(); } });
+  render();
+})();
+</script>
+</body>
+</html>

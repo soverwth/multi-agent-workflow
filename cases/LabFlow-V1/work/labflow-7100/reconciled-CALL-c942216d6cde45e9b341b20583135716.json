@@ -1,0 +1,62 @@
+{
+  "call_id": "CALL-c942216d6cde45e9b341b20583135716",
+  "attempt": {
+    "task_id": "T23",
+    "attempt_id": 1,
+    "retry_count": 0,
+    "state": "BLOCKED",
+    "started_at": "2026-12-24T01:47:01.052Z",
+    "finished_at": "2026-12-24T01:52:01.179Z",
+    "reason": "MODEL_API_TIMEOUT: 大模型 API 超过 300 秒未完成。思考模型可在模型设置里把超时调大，或改用更快的模型。",
+    "candidate_commit": null,
+    "progress": [
+      {
+        "phase": "prepare",
+        "started_at": "2026-12-24T01:47:01.052Z"
+      },
+      {
+        "phase": "model",
+        "started_at": "2026-12-24T01:47:01.126Z",
+        "model": "kimi-k3.1-pro",
+        "timeout_seconds": 300.0,
+        "token_limit": 16384,
+        "artifact_count": 22
+      }
+    ],
+    "fault": {
+      "category": "network",
+      "code": "RESULT_UNKNOWN",
+      "stage": "dispatch",
+      "evidence_ref": "TASK-RUN-1B702DDF/T23/1",
+      "recoverable": false,
+      "action": "reconcile"
+    },
+    "retry_budget": 2,
+    "repair_job": null
+  },
+  "verified_upstream": {
+    "evidence/req-v1-001/evidence.md": "2e844d5fe6a7f9b62607a7f9ad42b0f19bb09f4b2f621560ffe3ccc3eb17dc5c",
+    "evidence/req-v1-002/T16-static-review.md": "b1d633a67fb71b44711bb917c7a89884438ddd3c77608512198e7d40668ed1ff",
+    "evidence/req-v1-003/REQ-V1-003-evidence.md": "13b1b3809760dd2796607e5472441a72480934eb0d09bbf7ef2a152d7fb28be6",
+    "evidence/req-v1-004/T18.md": "64d18155da3b9a0e2422138fbea777adf921c5caf8d055d4a39e84bbdf598e72",
+    "evidence/req-v1-005/REQ-V1-005.md": "41ecf88ad634828ed70a9ff03e0add069fc65ac5f2eacd914f467356efde21cf",
+    "evidence/req-v1-006/evidence.md": "96fce0221ed75b029985a6d2648791f5d41c97cbf8c78de90c9b742656e5df60",
+    "evidence/req-v1-007/report.md": "6dd4c358aec98c6d3efb6bc7234ab3b38aa207bfbfa7cf26cb2616c7458e72e8",
+    "evidence/labflow-web-v1-v2-v3-71d56eaa/integration/integration-report-labflow-web-v1-v2-v3-71d56eaa.md": "d711f939837054adee131c47b018aa654c77045a20652e50b2b894a61812d6aa",
+    "src/api/project755990bb.py": "53c4823ab96e33740b34d9ca54fc60862c0dbc08b70c83be1de80f3f073f2730",
+    "src/api/project7d66fdc5.py": "296cbcb148a482dc448b0deee8cd5421087730a4f96ddf4f885251932c43c878",
+    "src/api/project8069dc05.py": "1caff4d284da66bf3bb3c4600949b220e47aaf58087423bdb8ada9115ea342d5",
+    "src/api/project93c5a914.py": "f0d87f8d866cfeced6ff5965e81a66a24fcdcbd21e065e653ada047375688e84",
+    "src/api/projecta87a2bee.py": "972462eda2fd58561902c60143640be67c4081a30c42a9078c6cb51cd5994194",
+    "src/api/projectb3846266.py": "9b698e42391b64d2910e1b36b3b2a812da01b743684694e3e879445e8646af56",
+    "src/api/projecte7744e1e.py": "372501430cc48afb06d3cd7bf6df694154cac15f9ed63b62c8c2afcbbbc41f98",
+    "src/mvp-project-755990bb/ds-req-v1-001.html": "5784a75fbbe6aa26c7aebee557c6f9b5aa8f6284239466bce750c77413cee92f",
+    "src/mvp-project-7d66fdc5/ds-req-v1-007.py": "98ee584c96033f369f70cf5c2a41995c27815730572af133139d312e3c5cfa48",
+    "src/mvp-project-8069dc05/ds-req-v1-003.py": "554ef28ce3f8e1e404f7e30a80dab1fd5bd1a40fa1c678ee8b2716f3a06f3093",
+    "src/mvp-project-93c5a914/ds-req-v1-006.py": "22dbfcef474fbc0c23e4c79de6f4427e08971ef74d217ff6392a7dea0245902e",
+    "src/mvp-project-a87a2bee/ds-req-v1-004.py": "2214463a1b1fcf0dc34e5320cd79d88a38d08ac88ccebb91e2acf5a3059642f9",
+    "src/mvp-project-b3846266/ds-req-v1-002.py": "b94e8326d90cd516f35643cb760f1d7f3e59309df9ef0bb3dd386686c16811e9",
+    "src/mvp-project-e7744e1e/ds-req-v1-005.py": "379f7d51a7ae66e16e528b7d6ad94af6b0283370085ae04d2f828ac5c8d7aca3"
+  },
+  "decision": "Operator requested continuation after timeout. No response, commit or delivery files. Retry T23 only. Prior provider charge unknown."
+}
