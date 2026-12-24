@@ -39,7 +39,7 @@ interface Props {
   source: DataSource;
   onOpenDiscussion: OpenDiscussion;
   onOpenRequirements: OpenDiscussion;
-  onOpenRun: (runId: string) => void;
+  onOpenRun: (runId: string, view?: 'orchestrate' | 'delivery') => void;
   onOpenArchive: (archive: ArchivedRun, stage: StageKey) => void;
   onDeleted: (entries: HistoryRecordRef[]) => void;
 }
@@ -183,7 +183,7 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRequireme
   const discussionTitles = new Map(discussionEntries.map(({ run_id, title }) => [run_id, title]));
   const taskEntries = runs.map((run): HistoryEntry => ({
     kind: 'task', run_id: run.run_id,
-    title: discussionTitles.get(run.source_discussion_run_id ?? '') || run.plan_title?.trim() || run.project_id || '任务运行',
+    title: run.case_title || discussionTitles.get(run.source_discussion_run_id ?? '') || run.plan_title?.trim() || run.project_id || '任务运行',
   }));
   const taskIds = new Set(taskEntries.map((entry) => entry.run_id));
   const archivedDiscussions = archives.filter(({ source_discussion_run_id: id }) => id && !discussionTitles.has(id));
@@ -404,6 +404,8 @@ export function HistoryView({ apiBase, source, onOpenDiscussion, onOpenRequireme
                         <td>
                           <div className="history-actions">
                             <button type="button" className="text-link" onClick={() => onOpenRun(run.run_id)}>查看执行结果</button>
+                            {run.status === 'SUCCEEDED' && run.execution_mode === 'runner' &&
+                              <button type="button" className="text-link" onClick={() => onOpenRun(run.run_id, 'delivery')}>查看交付成果</button>}
                             <button
                               type="button"
                               className="text-link history-delete"

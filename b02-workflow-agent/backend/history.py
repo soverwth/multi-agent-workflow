@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import sqlite3
 import stat
@@ -107,6 +108,10 @@ def delete_history_record(
                 path = _direct_path(pending, name, directory=directories)
                 if directories:
                     if path.is_dir():
+                        # The quarantine hash can push nested evidence files beyond MAX_PATH.
+                        # Only extend the absolute local path checked by _direct_path above.
+                        if os.name == "nt" and len(path.drive) == 2:
+                            path = Path("\\\\?\\" + str(path))
                         shutil.rmtree(path)
                 else:
                     path.unlink(missing_ok=True)

@@ -743,12 +743,13 @@ function App() {
   }, []);
 
   /** 从项目总览 / 历史项目进入某个任务运行。 */
-  const handleOpenRun = useCallback((runId: string) => {
+  const handleOpenRun = useCallback((runId: string, view: 'orchestrate' | 'delivery' = 'orchestrate') => {
     setArchivedProject(null);
+    setFeedbackTarget(undefined);
     selectTaskRun(runId);
     followTaskDiscussion();
     setSource('real');
-    setStage('orchestrate');
+    setStage(view);
   }, [followTaskDiscussion, selectTaskRun]);
 
   const startProgram = async () => {
@@ -795,7 +796,10 @@ function App() {
   }, []);
 
   const handleNavigate = useCallback((view: StageKey) => {
-    if (view === 'history') setArchivedProject(null);
+    if (view === 'history') {
+      setArchivedProject(null);
+      setSource('real');
+    }
     setStage(view);
   }, []);
 

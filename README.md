@@ -13,7 +13,7 @@
 安装 Python 3.12 或更高版本、Node.js 22.12 或更高版本，以及 npm。
 
 ```sh
-git clone https://github.com/soverwth/multi-agent-workflow.git
+git clone --branch archive/labflow-v1 https://github.com/soverwth/multi-agent-workflow.git
 cd multi-agent-workflow/frontend
 npm ci
 npm run build
@@ -24,6 +24,25 @@ python -m backend.app --host 127.0.0.1 --port 7100
 
 打开工作台，从「项目主理人」发起需求讨论，或从「规格与计划」用示例规格启动任务运行，再到「编排与执行」查看任务图。[本地工作台](http://127.0.0.1:7100/)
 
+### 在历史项目中查看 LabFlow V1
+
+本分支首次按上方命令启动时，工作台会从[案例档案](cases/LabFlow-V1/)自动导入 LabFlow V1。已有仓库切换分支后，请在 `frontend` 下重新执行 `npm ci` 和 `npm run build`，再启动后端。查看案例无需模型密钥或 Docker，也无需重新执行任务。
+
+打开 [7100 工作台](http://127.0.0.1:7100/) 的「历史项目」，按以下入口查看。
+
+| 入口 | 内容 |
+| --- | --- |
+| 需求讨论 `RUN-6C293CAD0E` | 查看过程与对话、需求与方案 |
+| LabFlow V1 · 最终返工版 | 点击「查看交付成果」，查看 7 项人工复核、验收报告，下载源码包或项目档案 |
+| LabFlow V1 · 原始执行与 T23 修复 | 点击「查看执行结果」，进入「观测与回溯」核对两次超时和原始调用记录 |
+| LabFlow V1 · 模拟初始记录 | 保留编排初始状态，最终验收以返工版为准 |
+
+也可[直接打开最终交付](http://127.0.0.1:7100/?review=TASK-RUN-0AAFEA66FB0D)。返工版继承 22 个已完成节点，重做 T23。独立运行 LabFlow 请参考[项目启动说明](cases/LabFlow-V1/work/labflow-7100/final/V1/README.md)。
+
+导入只在默认任务库和交付目录下生效。工作台会核对文件摘要，按行追加数据库记录，只创建缺失文件，保留已有项目。它不会启用归档中的修复命令、导入登录会话或调用模型。首次成功后，重启会保留后续编辑及删除。原始档案仍可离线查阅。
+
+如果没有看到案例，请查看启动日志中的 `LabFlow V1` 或 [健康检查](http://127.0.0.1:7100/api/health) 的 `restart_state.labflow`。首次成功显示 `imported`，后续显示 `already_imported`。同编号内容冲突或校验失败会显示 `skipped` 和原因，取消本次导入。保留原有工作区即可在新目录克隆本分支查看案例。
+
 后端启动可附加 `--pid-file <路径> --log-file <路径> --version <版本>` 记录进程归属与交付版本；
 这些信息由 `GET /api/health` 暴露（新增 `pid` / `cwd` / `started_at` / `version` / `log_path` / `processes` 字段，旧字段不变）。
 
@@ -31,7 +50,7 @@ python -m backend.app --host 127.0.0.1 --port 7100
 
 每次启动工作台，模型配置均为空，默认使用本地规则。要使用模型，请在「项目总览」打开「自定义模型设置」，填写服务地址、模型名称和密钥，或先点击「DeepSeek 预设」再补充密钥。保存后仅对当前服务进程生效，重启后需重新填写。[模型接入说明](docs/LLM_INTEGRATION.md)
 
-本地运行记录和交付包保存在运行环境中，仓库只保留项目代码、文档和测试所需样例。请勿提交 `work/`、数据库或导出的项目成果。[启动独立的 7210 预览](docs/LOCAL_PREVIEW.md)
+本分支中的 LabFlow 案例经过脱敏，组员自己的运行数据仍保存在本地。请勿提交本机 `work/`、数据库或模型密钥。[启动独立的 7210 预览](docs/LOCAL_PREVIEW.md)
 
 ### 成果交付
 

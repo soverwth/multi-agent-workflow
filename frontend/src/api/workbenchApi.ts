@@ -447,6 +447,7 @@ export interface DiscussionRun {
 
 export interface TaskRunSummary {
   run_id: string;
+  case_title?: string;
   plan_id?: string;
   plan_version?: string;
   plan_title?: string | null;

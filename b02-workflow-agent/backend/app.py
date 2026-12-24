@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .adapters import ROLES, LocalAgentGateway, RequirementGateway
 from .archived_history import archived_member, list_archived_runs
+from .labflow_history import RUN_TITLES, import_labflow
 from .controller import DiscussionController
 from .delivery import (
     DELIVERY_ENTRIES,
@@ -86,6 +87,9 @@ class ApplicationService:
             deliverables_root=deliverables_root,
         )
         self.observation_store = self.task_api.observation
+        imported = import_labflow(root, Path(self.task_api.db_path), self.task_api.deliverables_root)
+        if imported:
+            self.restart_report["labflow"] = imported
         self.llm_client.set_model_call_recorder(self.observation_store.record_model_call)
         self.llm_client.on_response_headers = lambda context: self.task_api.orchestrator.record_progress(
             {"run_id": context["run_id"], "task_id": context["node_id"], "attempt_id": context["attempt_id"]},
@@ -455,7 +459,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         if parts[:2] != ["api", "task-runs"]:
             return False
         if len(parts) == 2:
-            self._json(api.list_runs())
+            listing = api.list_runs()
+            if self.service.restart_report.get("labflow", {}).get("status") in ("imported", "already_imported"):
+                for run in listing["runs"]:
+                    if run["run_id"] in RUN_TITLES and run.get("source_discussion_run_id") == "RUN-6C293CAD0E":
+                        run["case_title"] = RUN_TITLES[run["run_id"]]
+            self._json(listing)
             return True
         run_id = parts[2] if len(parts) > 2 else ""
         if len(parts) == 3:
@@ -1073,6 +1082,8 @@ def main() -> None:
     startup_log(f"B02 WorkflowAgent: http://{args.host}:{args.port}/")
     startup_log(f"Project root: {root}")
     startup_log(f"Task state db: {task_db}")
+    if case := service.restart_report.get("labflow"):
+        startup_log(f"LabFlow V1: {case['status']} {case.get('reason', '')}".rstrip())
     startup_log(f"Version: {service.version}; pid: {os.getpid()}; log: {service.log_path}")
     try:
         server.serve_forever()
