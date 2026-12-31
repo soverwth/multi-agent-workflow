@@ -1,14 +1,14 @@
 # B04 运行接入实现与测试
 
-当前包含 `model_adapter`、`agent_runner` 和 `tool_executor`，支持不同产品、Agent 角色和产物的通用运行接入。工具注册、版本、权限、真实文件操作、受控命令、停止和幂等见 [tool_executor 实现与测试说明](<./B04_tool_executor_实现与测试说明.md>)；runner 接口见 [agent_runner 实现与测试说明](<./B04_agent_runner_实现与测试说明.md>)。
+当前包含 `model_adapter`、`agent_runner` 和 `tool_executor`，支持不同产品、Agent 角色和产物的通用运行接入。工具注册、版本、权限、真实文件操作、受控命令、停止和幂等见 tool_executor 实现与测试说明（历史引用，当前副本未附原文件）；runner 接口见 agent_runner 实现与测试说明（历史引用，当前副本未附原文件）。
 
-独立的校园失物招领 C1 测试产品参考后端位于 `src/b04/reference_backend`，覆盖 T03—T05；接口、运行方式及最新错误映射／U+0000 回归见 [参考后端实现与验收说明](<./B04_T03-T05_参考后端实现与验收说明.md>)。
+独立的校园失物招领 C1 测试产品参考后端位于 `src/b04/reference_backend`，覆盖 T03—T05；接口、运行方式及最新错误映射／U+0000 回归见 参考后端实现与验收说明（历史引用，当前副本未附原文件）。
 
 三模块离线闭环可运行 `python examples/tool_executor_demo.py`：模型使用确定性 mock，文件写入、结构自检和候选提交使用实际模块。命令执行要求可验证的隔离后端，未配置时返回 `TOOL_PROFILE_UNSUPPORTED`。最新联合回归及 Docker 验证范围见工具实现说明；以下 model_adapter 表格保留其最初交付的验证记录。
 
 最新源码全量回归：**592 项通过、1 项可选 Docker 集成测试跳过**（model_adapter 136、agent_runner 84、tool_executor 162、参考后端 210 项通过）。先前通用模块的分发包为 `dist/se_workflow_b04-0.3.0-py3-none-any.whl`。
 
-下文保留 model_adapter 的接口与验证说明。实现依据 [B04 协议 v0.2.1](<./B04_任务执行协议设计.md>) 和 [model_adapter 设计 v0.1.1](<./B04_model_adapter模块设计.md>)。当前分发包版本为 `0.3.0`，运行契约为 `b04.model.v0.1`／`b04.tool.v0.1`／`b04.exec.v0.2`。
+下文保留 model_adapter 的接口与验证说明。实现依据 B04 协议 v0.2.1（历史引用，当前副本未附原文件） 和 model_adapter 设计 v0.1.1（历史引用，当前副本未附原文件）。当前分发包版本为 `0.3.0`，运行契约为 `b04.model.v0.1`／`b04.tool.v0.1`／`b04.exec.v0.2`。
 
 下述 model_adapter 提供模型运行接入，支持 PM 规划、不同 Agent 角色、文本、JSON 及工具意图；实际工具执行由 tool_executor 提供，候选提交由 agent_runner 提供。产品任务分解规则和 Orchestrator 状态机由相应上层模块负责，核心代码不依赖失物招领案例。
 

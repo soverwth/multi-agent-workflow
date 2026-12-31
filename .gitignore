@@ -44,3 +44,14 @@ b02-workflow-agent/data/
 *.sqlite3-wal
 *.sqlite3-shm
 *.pid.json
+
+# Local work copies and audit output
+/multi-agent-workflow-main/
+/var/
+/audit-artifacts/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
+Thumbs.db
+~$*
