@@ -1,0 +1,2 @@
+# Preserve bytes so MANIFEST.sha256 verifies across Windows/Linux checkouts.
+* -text
