@@ -1,0 +1,231 @@
+{
+  "captured_at_utc": "2026-12-31T01:45:14.509316+00:00",
+  "capture_method": "Native Chrome full-screen, Windows Computer Use; unmodified screenshots, UI navigation and scrolling only",
+  "base_url": "http://127.0.0.1:7210/",
+  "screenshot_source": {
+    "local_directory": "../labflow-archive",
+    "branch": "archive/labflow-v1",
+    "commit": "412a98d6ccb0318ab07cca326ae6f689e0a7519d",
+    "frontend_version": "430f0fc211e1",
+    "discussion_run": "RUN-6C293CAD0E",
+    "task_run": "TASK-RUN-171C46B0D62A",
+    "case_type": "Imported historical case, not a new model execution"
+  },
+  "assets": [
+    {
+      "path": "assets/screenshots/01-platform-overview.png",
+      "title": "项目总览",
+      "description": "LabFlow 当前项目、完成进度与需求入口",
+      "sha256": "676ef8622a910c357c058b0235b309b377bda6bba9db426ab9f83c258f65e5b7",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/02-multi-role-collaboration.png",
+      "title": "需求讨论",
+      "description": "讨论状态、轮次及四位评审",
+      "sha256": "c500baab5afafa672250edab9a70392de32a673e8c2ab2b7e4809c05530dce9f",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/02b-roundtable-detail.png",
+      "title": "多角色协作圆桌",
+      "description": "产品经理、用户研究员、技术架构师、质疑者及已保存对话",
+      "sha256": "f66abd84c51df3c4cce5cf4ba02dce70650eea5d53e7f9fc6c8ef0d8206607ba",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/03-requirements-prd.png",
+      "title": "需求与方案 / PRD",
+      "description": "已确认的需求版本与进入开发条件",
+      "sha256": "e5527e485a7ae5df28fb48adca231390a8276cb8b6194ba72f3e907f50145b20",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/04-dag-orchestration.png",
+      "title": "DAG 编排与执行",
+      "description": "23 个节点、依赖边及 T23 执行详情",
+      "sha256": "1168c37077cc5e0ee785fc76b53cd74c203bdf087798de185dfe3f1fce9253f4",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/05-agent-execution.png",
+      "title": "智能体执行中心",
+      "description": "三类智能体的任务与测试要求",
+      "sha256": "5fda812e733ed4b8d80939c731ca542b3c89009cb9fdc25fcb5b9592383bbbd4",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/05b-agent-t23-evidence.png",
+      "title": "T23 执行证据",
+      "description": "任务事件、三项规定测试与 ACCEPT 结论",
+      "sha256": "e3a25711757fff39c122b4111433bda7b1167b62c559159419b95f7ed2c51e4d",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/06-test-acceptance.png",
+      "title": "测试与交付验收",
+      "description": "7/7 需求、11/11 检查、独立签名节点 1/23，复用 22 节点",
+      "sha256": "b4141424ffde49c6db70f69bcd3e5d57a2ac3c773f54c71d9daa2b15d7e38d82",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/07-delivery-report.png",
+      "title": "验收报告",
+      "description": "返工、复测、缺陷关闭与档案下载入口",
+      "sha256": "20a4195f58a7efcb849a5276fb6910bf12ba5e622ad67356ab9724bf145052a0",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/07b-source-package.png",
+      "title": "源码与成果交付",
+      "description": "真实源码包、打包清单、测试报告及验收记录",
+      "sha256": "d384f7f549e1b64fc30466904a86a25e255e15f70837ab92b5b9a82718646d68",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/08-labflow-history.png",
+      "title": "LabFlow 历史案例",
+      "description": "一条讨论与五条任务运行，分别保留原始与返工记录",
+      "sha256": "bc30f27ea6e3cf71b6be6b800ad1e8107b8ab5662beecef23c2f6fe59772a4cb",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/09-observation-traceability.png",
+      "title": "观测与回溯",
+      "description": "跨阶段时间轴及真实模型调用摘要",
+      "sha256": "f6d568814764a1ae4250b8ac061d952408ecb8ebbb42f476682f53d7b33b209f",
+      "pixels": [
+        1440,
+        900
+      ]
+    },
+    {
+      "path": "assets/screenshots/10-fix-retest.png",
+      "title": "问题与返工 / Fix & Retest",
+      "description": "LF04-owner 越权代预约失败证据、T23 定向返工与已复验记录",
+      "sha256": "c85de8a9427fdcbb8ff0f6bb4d878f6fb117f2e42d7762537359f66b53b1c187",
+      "pixels": [
+        1440,
+        900
+      ]
+    }
+  ],
+  "diagram_sources": {
+    "current_root": [
+      {
+        "path": "frontend/src/App.tsx",
+        "sha256": "fa745134fbe89dbcd678922f833fd3573218bb9c2bdf84c2374439c32c0bbf78"
+      },
+      {
+        "path": "frontend/src/constants/stages.ts",
+        "sha256": "08f81ed60277f9ae2a6fa283f70431de3cf3c1ec45c6f37672fb01c0e48336ee"
+      },
+      {
+        "path": "frontend/src/hooks/useTaskRun.ts",
+        "sha256": "14ef8117c6f0eed7caeaac9d07d2f770106b22bdb527e1abfb94bff1ef361bb6"
+      },
+      {
+        "path": "b02-workflow-agent/backend/app.py",
+        "sha256": "ec705c06f3b0894dc3271173426d05b3da5ba6c0fddc96d7248ff64052ebf0f9"
+      },
+      {
+        "path": "b02-workflow-agent/backend/task_api.py",
+        "sha256": "036729ce25fe3ebefe77b15bed7101c928eb6eafcff2b614a148a6cbc640f4f5"
+      },
+      {
+        "path": "workflow_runtime/bootstrap.py",
+        "sha256": "4d4fb664fa1cbe7ef086b33aab9a7fec9554a26970626d9c3d7838c09abb526d"
+      },
+      {
+        "path": "b04-agent-integration/src/b04/gateway_runner.py",
+        "sha256": "fb7bfb739f68fbf2886730347e94a39e28c1478ed6ba79f3865ae401da61f53c"
+      },
+      {
+        "path": "b06-quality-consensus/multiagent_quality/task_gate.py",
+        "sha256": "ffd289896cc1adafa120ae992bfa00f2a3a7e31d91f5a6044ad311693d0fa04c"
+      }
+    ],
+    "labflow_archive": [
+      {
+        "path": "frontend/src/App.tsx",
+        "sha256": "c59110f8877d2d30445df5397eefcfeeaf6565d4b081b4d8f45747d170eb0246"
+      },
+      {
+        "path": "b02-workflow-agent/backend/app.py",
+        "sha256": "56b320506b40c0d08442d27c12561f46ecf95d32ebf3a4c99fdc68ad735f8861"
+      },
+      {
+        "path": "b02-workflow-agent/backend/delivery_review.py",
+        "sha256": "7b793e5f0180a277ffeb3e52272c7d00adb882a4985872ad97c300ede7d7eea6"
+      },
+      {
+        "path": "docs/AUTOMATIC_ACCEPTANCE.md",
+        "sha256": "42acc2331041b46c8e36d0e38715ee80a92e2b55905f6f446e607cb62dc11338"
+      },
+      {
+        "path": "cases/LabFlow-V1/README.md",
+        "sha256": "2b6c66e7b7850647c494f7e8db3b956440262bf2faaa487f02e0bd91eec66717"
+      },
+      {
+        "path": "cases/LabFlow-V1/SHA256SUMS",
+        "sha256": "27b991eaf629c53f21b94d21866ebb5d7e9403ab184bc25f60f64d73ea1e76e9"
+      }
+    ]
+  },
+  "verification": {
+    "archive_verify": "450 files and SQLite exports verified; historical automatic repair 7/7 requirements and 11/11 checks",
+    "new_live_model_execution": false,
+    "new_business_acceptance_tests": false
+  },
+  "diagrams": [
+    {
+      "path": "assets/diagrams/core-workflow.png",
+      "sha256": "33e966ca360383f3691e4c835a1e0d09e8d55345cc631c87fbed95940983e72a"
+    },
+    {
+      "path": "assets/diagrams/core-workflow.svg",
+      "sha256": "9fa1b1f9c770231025078ecbbd4a23468bcec1be0312bf5110e5ccdd11d0f0fd"
+    },
+    {
+      "path": "assets/diagrams/system-architecture.png",
+      "sha256": "eee5a8a4cc389099d0d7ebcb7374c8b2eb7df391998c1af00c74e2eefc073d8f"
+    },
+    {
+      "path": "assets/diagrams/system-architecture.svg",
+      "sha256": "a099a56b7a139b8b6490332d69034f07a937094a1ab1684afc3905c9bfdf97fa"
+    }
+  ]
+}
